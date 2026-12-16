@@ -55,7 +55,7 @@ code = replaceExact(
     `// @name         ICTime Plus
 // @name:en      ICTime Plus
 // @name:zh-CN   ICTime Plus 铁牛时间与稀有链计算
-// @namespace    https://github.com/nazocthun/ic-times-plus
+// @namespace    https://github.com/nazocthun/ic-time-plus
 // @version      1.0.37-mod.25
 // @description  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:en  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
