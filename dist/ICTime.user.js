@@ -3,7 +3,7 @@
 // @name:en      ICTime Plus
 // @name:zh-CN   ICTime Plus 铁牛时间与稀有链计算
 // @namespace    https://github.com/nazocthun/ic-time-plus
-// @version      1.0.43-mod.1
+// @version      1.0.43-mod.2
 // @description  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:en  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:zh-CN  在 Milky Way Idle 中显示物品时间成本、稀有转化链规划与铁牛辅助信息（MIT 重构增强版）。
@@ -1091,7 +1091,7 @@
         return;
     }
 
-    window.__ICTIME_VERSION__ = "1.0.43-mod.1";
+    window.__ICTIME_VERSION__ = "1.0.43-mod.2";
     const previousController = window.__ICTIME_CONTROLLER__;
     if (previousController && typeof previousController.shutdown === "function") {
         previousController.shutdown();
@@ -18441,8 +18441,9 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             return state.configuredTimeCalculatorEntryMap;
         }
         const entryMap = new Map();
+        const validChestHrids = getFlatDungeonChestHridSet();
         for (const entry of state.timeCalculatorEntries || []) {
-            if (entry?.itemHrid && FLAT_DUNGEON_CHEST_HRID_SET.has(entry.itemHrid) && !entryMap.has(entry.itemHrid)) {
+            if (entry?.itemHrid && validChestHrids.has(entry.itemHrid) && !entryMap.has(entry.itemHrid)) {
                 entryMap.set(entry.itemHrid, entry);
             }
         }
