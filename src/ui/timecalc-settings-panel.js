@@ -59,9 +59,45 @@
         }).join("\n");
     }
 
-    const FLAT_DUNGEON_CHEST_HRID_SET = new Set(
-        FLAT_DUNGEON_GROUPS.flatMap((g) => [g.baseChestHrid, g.refinementChestHrid])
-    );
+    function getDynamicFlatDungeonGroups() {
+        const groups = [...FLAT_DUNGEON_GROUPS];
+        const seenBase = new Set(groups.map((g) => g.baseChestHrid));
+        const chests = typeof getDungeonTimeCatalog === "function" ? (getDungeonTimeCatalog()?.chests || {}) : {};
+        for (const [baseChestHrid, cfg] of Object.entries(chests)) {
+            if (!baseChestHrid || seenBase.has(baseChestHrid)) continue;
+            seenBase.add(baseChestHrid);
+            const zhActionName = typeof state?.localizedActionNameMap?.get === "function"
+                ? (state.localizedActionNameMap.get(`/actions/combat/${cfg.dungeonName?.toLowerCase()?.replace(/\s+/g, "_")}`) || "")
+                : "";
+            const nameEn = cfg.dungeonName || getSafePanelItemName(baseChestHrid);
+            groups.push({
+                id: baseChestHrid.replace("/items/", "").replace(/_chest$/, ""),
+                nameZh: zhActionName || getSafePanelItemName(baseChestHrid).replace(/宝箱$/u, "地牢"),
+                nameEn,
+                baseChestHrid,
+                refinementChestHrid: cfg.refinementChestItemHrid || "",
+                entryKeyHrid: cfg.entryKeyItemHrid || "",
+                chestKeyHrid: cfg.keyItemHrid || "",
+            });
+        }
+        return groups;
+    }
+
+    function getFlatDungeonChestHridSet() {
+        const set = new Set();
+        for (const g of getDynamicFlatDungeonGroups()) {
+            if (g.baseChestHrid) set.add(g.baseChestHrid);
+            if (g.refinementChestHrid) set.add(g.refinementChestHrid);
+        }
+        return set;
+    }
+
+    function isRefinementChestItemHrid(itemHrid) {
+        if (typeof getTimeCalculatorEntryType === "function") {
+            return getTimeCalculatorEntryType(itemHrid) === "refinement_chest";
+        }
+        return REFINEMENT_CHEST_ITEM_HRIDS.includes(itemHrid);
+    }
 
     function findDungeonTimeEntry(itemHrid) {
         return (state.timeCalculatorEntries || []).find((e) => e?.itemHrid === itemHrid) || null;
@@ -70,7 +106,7 @@
     function getEffectiveDungeonTimeEntry(itemHrid) {
         const existing = findDungeonTimeEntry(itemHrid);
         if (existing) return existing;
-        const isRef = REFINEMENT_CHEST_ITEM_HRIDS.includes(itemHrid);
+        const isRef = isRefinementChestItemHrid(itemHrid);
         return {
             id: "",
             itemHrid,
@@ -99,7 +135,7 @@
         let entry = findDungeonTimeEntry(itemHrid);
         let inserted = false;
         if (!entry) {
-            const isRef = REFINEMENT_CHEST_ITEM_HRIDS.includes(itemHrid);
+            const isRef = isRefinementChestItemHrid(itemHrid);
             entry = {
                 id: `chest-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
                 itemHrid,
@@ -127,8 +163,10 @@
         if (typeof ensureCombatPanelStyles === "function") {
             ensureCombatPanelStyles();
         }
+        const chestHridSet = getFlatDungeonChestHridSet();
+        const totalDungeonSlots = chestHridSet.size;
         const configuredDungeonCount = (state.timeCalculatorEntries || []).filter(
-            (e) => e && FLAT_DUNGEON_CHEST_HRID_SET.has(e.itemHrid) && parseNonNegativeDecimal(e.runMinutes) > 0
+            (e) => e && chestHridSet.has(e.itemHrid) && parseNonNegativeDecimal(e.runMinutes) > 0
         ).length;
         const bar = document.createElement("div");
         bar.className = "ict-topbar";
@@ -139,7 +177,7 @@
         seg.style.flexWrap = "wrap";
 
         const tabs = [
-            ["timecalc", isZh ? `⏱️ 地牢与时间配置${configuredDungeonCount > 0 ? ` (${configuredDungeonCount}/8)` : ""}` : `⏱️ Dungeon & Time${configuredDungeonCount > 0 ? ` (${configuredDungeonCount}/8)` : ""}`],
+            ["timecalc", isZh ? `⏱️ 地牢与时间配置${configuredDungeonCount > 0 ? ` (${configuredDungeonCount}/${totalDungeonSlots})` : ""}` : `⏱️ Dungeon & Time${configuredDungeonCount > 0 ? ` (${configuredDungeonCount}/${totalDungeonSlots})` : ""}`],
             ["combateph", isZh ? "⚔️ 战斗掉落 EPH" : "⚔️ Combat Drop EPH"],
             ["rarechain", isZh ? "⚗️ 稀有转化链" : "⚗️ Rare Chains"],
             ["settings", isZh ? "⚙️ 设置" : "⚙️ Settings"],
@@ -723,7 +761,8 @@
             "rgba(88,166,255,0.4)", "rgba(88,166,255,0.12)", "#79b8ff"
         );
         exportJsonBtn.addEventListener("click", async () => {
-            const filteredEntries = serializeTimeCalculatorEntriesForJson().filter((e) => FLAT_DUNGEON_CHEST_HRID_SET.has(e?.itemHrid));
+            const chestSet = getFlatDungeonChestHridSet();
+            const filteredEntries = serializeTimeCalculatorEntriesForJson().filter((e) => chestSet.has(e?.itemHrid));
             const json = JSON.stringify(filteredEntries, null, 2);
             try {
                 await navigator.clipboard.writeText(json);
@@ -778,16 +817,18 @@
         }
         host.appendChild(cmdCard);
 
-        // 2. Flat 4-Dungeon Cards (each with Normal T0 + Refinement T1/T2)
+        // 2. Flat Dungeon Cards (classic 4 + any dynamically discovered dungeon from game data)
         const cardsWrap = document.createElement("div");
         cardsWrap.style.cssText = "display:flex;flex-direction:column;gap:8px;";
 
-        for (const group of FLAT_DUNGEON_GROUPS) {
-            const entryKeySec = typeof calculateItemSeconds === "function" ? calculateItemSeconds(group.entryKeyHrid) : null;
-            const chestKeySec = typeof calculateItemSeconds === "function" ? calculateItemSeconds(group.chestKeyHrid) : null;
+        for (const group of getDynamicFlatDungeonGroups()) {
+            const entryKeySec = group.entryKeyHrid && typeof calculateItemSeconds === "function" ? calculateItemSeconds(group.entryKeyHrid) : null;
+            const chestKeySec = group.chestKeyHrid && typeof calculateItemSeconds === "function" ? calculateItemSeconds(group.chestKeyHrid) : null;
             const baseView = renderFlatDungeonRow(host, group.baseChestHrid, false, group, chestKeySec);
-            const refView = renderFlatDungeonRow(host, group.refinementChestHrid, true, group, chestKeySec);
-            const isAnyActive = baseView.isActive || refView.isActive;
+            const refView = group.refinementChestHrid
+                ? renderFlatDungeonRow(host, group.refinementChestHrid, true, group, chestKeySec)
+                : null;
+            const isAnyActive = baseView.isActive || Boolean(refView?.isActive);
 
             const card = document.createElement("div");
             card.className = `ict-zone-card${isAnyActive ? " is-active" : ""}`;
@@ -851,14 +892,16 @@
             }
 
             // Row 2: Refinement Chest (T1/T2) + optional inline consumables drawer
-            card.appendChild(refView.row);
-            if (refView.isExpanded) {
-                card.appendChild(buildDungeonConsumablesDrawer(
-                    host,
-                    group.refinementChestHrid,
-                    `${group.nameZh} · ${isZh ? "精炼箱子" : "Refinement Chest"}`,
-                    refView.entry
-                ));
+            if (refView) {
+                card.appendChild(refView.row);
+                if (refView.isExpanded) {
+                    card.appendChild(buildDungeonConsumablesDrawer(
+                        host,
+                        group.refinementChestHrid,
+                        `${group.nameZh} · ${isZh ? "精炼箱子" : "Refinement Chest"}`,
+                        refView.entry
+                    ));
+                }
             }
 
             cardsWrap.appendChild(card);

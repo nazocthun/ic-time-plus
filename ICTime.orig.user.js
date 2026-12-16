@@ -3,7 +3,7 @@
 // @name:en      ICTime
 // @name:zh-CN   ICTime 时间计算
 // @namespace    http://tampermonkey.net/
-// @version      1.0.37
+// @version      1.0.43
 // @description  Show item time cost and related helper info in Milky Way Idle.
 // @description:en  Show item time cost and related helper info in Milky Way Idle.
 // @description:zh-CN  在 Milky Way Idle 中显示物品时间成本及相关辅助信息。
@@ -47,20 +47,20 @@
         return `${SIMULATOR_FRAGMENT_TIME_KEY}:signature:${(hash >>> 0).toString(36)}:${signature.length}`;
     };
     const SIMULATOR_KEY_FRAGMENT_HRIDS = [
-        "blue", "white", "green", "orange", "brown", "purple", "burning", "dark", "stone",
+        "blue", "white", "green", "orange", "brown", "purple", "burning", "dark", "stone", "dragon",
     ].map((color) => `/items/${color}_key_fragment`);
     const SIMULATOR_KEY_FRAGMENT_NAME_PREFIXES = {
         blue: "蓝", white: "白", green: "绿", orange: "橙", brown: "棕",
-        purple: "紫", burning: "燃烧", dark: "暗", stone: "石",
+        purple: "紫", burning: "燃烧", dark: "暗", stone: "石", dragon: "巨龙",
     };
 
     function getSimulatorFragmentHrid(drop) {
-        const raw = String(drop?.itemHrid || "");
+        const slug = String(drop?.itemHrid || "").split("/").pop();
+        if (/^[a-z_]+_key_fragment$/.test(slug)) return `/items/${slug}`;
         const name = String(drop?.name || "").trim();
         return SIMULATOR_KEY_FRAGMENT_HRIDS.find((itemHrid) => {
             const color = itemHrid.slice(7).replace("_key_fragment", "");
-            return raw === itemHrid || raw.endsWith(itemHrid.slice(7)) ||
-                name.toLowerCase() === `${color} key fragment` ||
+            return name.toLowerCase() === `${color} key fragment` ||
                 (name.includes("钥匙碎片") && name.startsWith(SIMULATOR_KEY_FRAGMENT_NAME_PREFIXES[color]));
         }) || "";
     }
@@ -1092,7 +1092,7 @@
         return;
     }
 
-    window.__ICTIME_VERSION__ = "1.0.37";
+    window.__ICTIME_VERSION__ = "1.0.40";
     const previousController = window.__ICTIME_CONTROLLER__;
     if (previousController && typeof previousController.shutdown === "function") {
         previousController.shutdown();
@@ -1615,6 +1615,7 @@
         lastRuntimeHydrationAt: 0,
         cachedInitClientData: null,
         cachedInitClientDataRaw: "",
+        dungeonTimeCatalog: null,
         maxEnhancementByItem: null,
         localizedItemNameMap: new Map(),
         translationLoadStarted: false,
@@ -1623,7 +1624,7 @@
         timeCalculatorUiObserver: null,
         battleLootObserver: null,
         taskTimeObserver: null,
-        taskTimeRefreshFrame: 0,
+        taskTimeRefreshQueued: false,
         battleLootRefreshTimer: 0,
         battleLootTimeExcludedHrids: new Set(),
         simulatorFragmentTimeTimer: 0,
@@ -1670,6 +1671,7 @@
         activeDetailTooltip: null,
         detailPanel: null,
         detailPanelRequestId: 0,
+        detailVisibilityFrame: 0,
         enhancingPanelRef: null,
         itemTooltipDataCache: new Map(),
         cyclicSolveDepth: 0,
@@ -1980,12 +1982,6 @@
             .filter(([, config]) => config?.refinementShardItemHrid)
             .map(([chestItemHrid, config]) => [config.refinementShardItemHrid, chestItemHrid])
     );
-    const TIME_CALCULATOR_ITEM_HRIDS = [
-        ...DUNGEON_CHEST_ITEM_HRIDS,
-        ...REFINEMENT_CHEST_ITEM_HRIDS,
-        ...KEY_FRAGMENT_ITEM_HRIDS,
-    ];
-
     const ZERO_TIME_COMBAT_ESSENCE_HRIDS = new Set([
         "/items/chimerical_essence",
         "/items/sinister_essence",
@@ -2023,6 +2019,91 @@
         "/items/sinister_cape",
         "/items/enchanted_cloak",
     ].filter(Boolean));
+
+    function getDungeonTimeCatalog() {
+        const data = state.cachedInitClientData;
+        if (state.dungeonTimeCatalog?.data === data) return state.dungeonTimeCatalog;
+
+        const catalog = {
+            data,
+            chests: { ...DUNGEON_CHEST_CONFIG },
+            normalChests: new Set(DUNGEON_CHEST_ITEM_HRIDS),
+            refinementChests: new Set(REFINEMENT_CHEST_ITEM_HRIDS),
+            combatDrops: new Set(KEY_FRAGMENT_ITEM_HRIDS),
+            baseByRefinementChest: { ...REFINEMENT_CHEST_TO_BASE_CHEST_HRID },
+            baseByShard: { ...REFINEMENT_SHARD_TO_BASE_CHEST_HRID },
+            tokenShopCosts: { ...DUNGEON_TOKEN_SHOP_COSTS },
+            materials: new Set(DUNGEON_MATERIAL_ITEM_HRIDS),
+            relatedItems: new Set(DUNGEON_RELATED_ITEM_HRIDS),
+        };
+        const items = data?.itemDetailMap || {};
+        const loot = data?.openableLootDropMap || {};
+        const actions = Object.values(data?.actionDetailMap || {});
+        const shop = Object.values(data?.shopItemDetailMap || {});
+        for (const action of actions) {
+            const dungeon = action.combatZoneInfo?.dungeonInfo;
+            if (!dungeon?.keyItemHrid || !dungeon.rewardDropTable?.length) continue;
+            const normalReward = dungeon.rewardDropTable.find(({ itemHrid }) =>
+                itemHrid.endsWith("_chest") && !itemHrid.endsWith("_refinement_chest") && loot[itemHrid]?.length);
+            const chestHrid = normalReward?.itemHrid;
+            if (!chestHrid || catalog.chests[chestHrid]) continue;
+            const keyHrid = items[chestHrid]?.openKeyItemHrid || chestHrid + "_key";
+            if (!items[keyHrid]) continue;
+            const refinementReward = dungeon.rewardDropTable.find(({ itemHrid }) =>
+                itemHrid.endsWith("_refinement_chest") && loot[itemHrid]?.length);
+            const refinementChest = refinementReward?.itemHrid;
+            const shardDrops = (loot[refinementChest] || []).filter(({ itemHrid }) => itemHrid.endsWith("_refinement_shard"));
+            const shardHrid = shardDrops[0]?.itemHrid;
+            const tokenHrid = loot[chestHrid].find(({ itemHrid }) =>
+                items[itemHrid]?.categoryHrid === "/item_categories/currency" && itemHrid.endsWith("_token"))?.itemHrid || "";
+            const drops = loot[chestHrid].filter(({ itemHrid }) => itemHrid === tokenHrid ||
+                (items[itemHrid]?.categoryHrid === "/item_categories/resource" &&
+                    itemHrid !== SUNSTONE_HRID && !SUNSTONE_EQUIVALENT_GEM_HRIDS.has(itemHrid)));
+            catalog.chests[chestHrid] = {
+                dungeonName: action.name,
+                entryKeyItemHrid: dungeon.keyItemHrid,
+                keyItemHrid: keyHrid,
+                tokenItemHrid: tokenHrid,
+                normalReward,
+                refinementReward,
+                refinementChestItemHrid: refinementChest || "",
+                refinementShardItemHrid: shardHrid || "",
+                refinementShardCountPerChest: shardDrops.filter((drop) => drop.itemHrid === shardHrid)
+                    .reduce((total, drop) => total + getExpectedDropCount(drop), 0),
+                drops,
+            };
+            catalog.normalChests.add(chestHrid);
+            if (refinementChest) {
+                catalog.refinementChests.add(refinementChest);
+                catalog.baseByRefinementChest[refinementChest] = chestHrid;
+            }
+            if (shardHrid) {
+                catalog.baseByShard[shardHrid] = chestHrid;
+                catalog.materials.add(shardHrid);
+            }
+            for (const { itemHrid } of drops) catalog.materials.add(itemHrid);
+            for (const itemHrid of [dungeon.keyItemHrid, keyHrid, refinementChest, shardHrid, ...drops.map((drop) => drop.itemHrid)].filter(Boolean)) {
+                catalog.relatedItems.add(itemHrid);
+            }
+            if (tokenHrid) {
+                const costs = shop.filter((entry) => entry.itemHrid && entry.costs?.length === 1 &&
+                    entry.costs[0].itemHrid === tokenHrid && entry.costs[0].count > 0);
+                catalog.tokenShopCosts[tokenHrid] = Object.fromEntries(costs.map((entry) => [entry.itemHrid, entry.costs[0].count]));
+                for (const entry of costs) catalog.materials.add(entry.itemHrid);
+            }
+        }
+        const keyHrids = new Set(Object.values(catalog.chests).flatMap((config) => [config.keyItemHrid, config.entryKeyItemHrid]));
+        for (const action of actions) {
+            if (!action.outputItems?.some(({ itemHrid }) => keyHrids.has(itemHrid))) continue;
+            for (const { itemHrid } of action.inputItems || []) {
+                if (items[itemHrid]?.categoryHrid === "/item_categories/dungeon_key" && itemHrid.endsWith("_key_fragment")) {
+                    catalog.combatDrops.add(itemHrid);
+                }
+            }
+        }
+        state.dungeonTimeCatalog = catalog;
+        return catalog;
+    }
 
     const isZh = String(localStorage.getItem("i18nextLng") || "").toLowerCase().startsWith("zh");
     const GUILD_CREDIT_ITEM_HRIDS = new Set([
@@ -2739,7 +2820,10 @@
             if (!appState?.characterSkillMap || !appState.characterItemMap || !appState.characterItemByLocationMap) {
                 return false;
             }
-            if (!state.cachedInitClientData) loadCachedClientData();
+            if (!state.cachedInitClientData ||
+                localStorage.getItem("initClientData") !== state.cachedInitClientDataRaw) {
+                loadCachedClientData();
+            }
             updateClientData(appState);
             state.runtimeCharacterId = getCurrentCharacterId();
             updateCharacterData({
@@ -2864,7 +2948,7 @@
             return GUILD_TOKEN_ITEM_HRID;
         }
 
-        const hoveredHrid = getItemHridFromHoveredSource(tooltip);
+        const hoveredHrid = getRecentHoveredItemHrid();
         if (hoveredHrid) {
             return hoveredHrid;
         }
@@ -2937,8 +3021,8 @@
         }
     }
 
-    function getItemHridFromHoveredSource(tooltip) {
-        if (state.lastHoveredItemHrid && Date.now() - state.lastHoveredItemAt < 2000) {
+    function getRecentHoveredItemHrid(maxAge = 2000) {
+        if (state.lastHoveredItemHrid && Date.now() - state.lastHoveredItemAt < maxAge) {
             return state.lastHoveredItemHrid;
         }
         return null;
@@ -2961,10 +3045,13 @@
             state.lastHoveredBattleLootItemAt = 0;
         }
         const item = target.closest('[class*="Item_item__"]');
-        if (item) {
-            const itemHrid = extractItemHridFromElement(item);
+        const recipe = item ? null : target.closest('[class*="SkillAction_skillAction__"]');
+        const source = item || recipe;
+        if (source) {
+            const itemHrid = extractItemHridFromElement(source);
+            const nameSelector = item ? '[class*="Item_name__"]' : '[class*="SkillAction_name__"]';
             const resolvedHrid = state.itemDetailMap?.[itemHrid] ? itemHrid
-                : findItemHridByDisplayName(item.querySelector('[class*="Item_name__"]')?.textContent);
+                : findItemHridByDisplayName(source.querySelector(nameSelector)?.textContent);
             if (!state.itemDetailMap?.[resolvedHrid]) {
                 state.lastHoveredItemHrid = "";
                 state.lastHoveredItemAt = 0;
@@ -3361,12 +3448,13 @@
         return 1 + base + bonus * getEnhancementBonusMultiplier(pouch.enhancementLevel || 0);
     }
 
-    function getTeaBuffs(actionTypeHrid, excludedTeaHrid = "") {
-        const cached = !excludedTeaHrid && state.teaBuffCache.get(actionTypeHrid);
+    function getTeaBuffs(actionTypeHrid, excludedTeaHrid = "", selection = null) {
+        const useCache = !excludedTeaHrid && !selection;
+        const cached = useCache && state.teaBuffCache.get(actionTypeHrid);
         if (cached) return cached;
         const skillId = actionTypeHrid.replace("/action_types/", "");
-        const loadoutInfo = resolveSkillingLoadout(actionTypeHrid);
-        const concentration = getDrinkConcentration(actionTypeHrid);
+        const loadoutInfo = selection?.loadoutInfo ?? resolveSkillingLoadout(actionTypeHrid);
+        const concentration = selection?.concentrationMultiplier ?? getDrinkConcentration(actionTypeHrid);
         const buffs = {
             efficiencyFraction: 0,
             quantityFraction: 0,
@@ -3383,17 +3471,16 @@
             loadoutInfo,
         };
 
-        const loadoutTeaList = Array.isArray(loadoutInfo.loadout?.drinkItemHrids)
-            ? loadoutInfo.loadout.drinkItemHrids.filter(Boolean).map((itemHrid) => ({ itemHrid }))
-            : [];
-        const currentTeaList = state.actionTypeDrinkSlotsMap?.[actionTypeHrid] || [];
-        const teaList = loadoutTeaList.length > 0 ? loadoutTeaList : currentTeaList;
+        const loadoutDrinks = loadoutInfo.loadout?.drinkItemHrids;
+        const loadoutTeaList = Array.isArray(loadoutDrinks) ? loadoutDrinks.filter(Boolean) : [];
+        const teaList = selection?.itemHrids ?? (loadoutTeaList.length > 0 ? loadoutTeaList
+            : (state.actionTypeDrinkSlotsMap?.[actionTypeHrid] || []).map((tea) => tea?.itemHrid));
         for (const tea of teaList) {
-            if (!tea?.itemHrid || tea.itemHrid === excludedTeaHrid) {
+            if (!tea || tea === excludedTeaHrid) {
                 continue;
             }
-            buffs.activeTeas.push(tea.itemHrid);
-            const teaDetail = state.itemDetailMap?.[tea.itemHrid];
+            buffs.activeTeas.push(tea);
+            const teaDetail = state.itemDetailMap?.[tea];
             for (const buff of teaDetail?.consumableDetail?.buffs || []) {
                 if (buff.typeHrid === "/buff_types/artisan") {
                     buffs.lessResourceFraction += buff.flatBoost;
@@ -3426,7 +3513,7 @@
         buffs.alchemySuccessFraction *= concentration;
         buffs.skillLevelBonus *= concentration;
         buffs.actionLevelPenalty *= concentration;
-        if (!excludedTeaHrid) state.teaBuffCache.set(actionTypeHrid, buffs);
+        if (useCache) state.teaBuffCache.set(actionTypeHrid, buffs);
         return buffs;
     }
 
@@ -3466,8 +3553,8 @@
         };
     }
 
-    function getActionSummary(action, excludedTeaHrid = "") {
-        const cacheKey = excludedTeaHrid ? "" : action?.hrid || "";
+    function getActionSummary(action, excludedTeaHrid = "", teaSelection = null) {
+        const cacheKey = excludedTeaHrid || teaSelection ? "" : action?.hrid || "";
         if (cacheKey && state.actionSummaryCache.has(cacheKey)) {
             return state.actionSummaryCache.get(cacheKey);
         }
@@ -3482,7 +3569,7 @@
         const { totals, talismanBuffs } = bonuses;
         const { rareScrollFraction, taskSpeedFraction } = getNewGatheringCoverage(action, totals);
         const globalBuffs = getGlobalActionBuffs(action.type, talismanBuffs);
-        const teaBuffs = getTeaBuffs(action.type, excludedTeaHrid);
+        const teaBuffs = getTeaBuffs(action.type, excludedTeaHrid, teaSelection);
         const actionSpeedFraction =
             Number(totals[`${skillId}Speed`] || 0) +
             Number(totals.skillingSpeed || 0) +
@@ -4568,7 +4655,7 @@
                 state.itemTimeCache.set(itemHrid, dungeonMaterialPlan.secondsPerItem);
                 return dungeonMaterialPlan.secondsPerItem;
             }
-            if (DUNGEON_MATERIAL_ITEM_HRIDS.has(itemHrid) && state.itemFailureReasonCache.has(itemHrid)) {
+            if (getDungeonTimeCatalog().materials.has(itemHrid) && state.itemFailureReasonCache.has(itemHrid)) {
                 return null;
             }
 
@@ -4610,10 +4697,11 @@
 
             const action = findActionForItem(itemHrid);
             if (!action) {
-                if (DUNGEON_RELATED_ITEM_HRIDS.has(itemHrid) && state.itemFailureReasonCache.has(itemHrid)) {
+                const dungeonItems = getDungeonTimeCatalog().relatedItems;
+                if (dungeonItems.has(itemHrid) && state.itemFailureReasonCache.has(itemHrid)) {
                     return null;
                 }
-                if (DUNGEON_RELATED_ITEM_HRIDS.has(itemHrid)) {
+                if (dungeonItems.has(itemHrid)) {
                     state.itemFailureReasonCache.set(
                         itemHrid,
                         isZh ? "地牢成品暂不参与时间计算" : "Dungeon equipment is not timed yet"
@@ -5109,8 +5197,49 @@
             if (!routes.has(materialHrid)) routes.set(materialHrid, []);
             routes.get(materialHrid).push(directRoute);
         }
+        addCombatMaterialTransmutePools(materials, directRoutes, routes, itemDetailMap);
         state.combatMaterialTransmuteIndex = { monsters, actionDetailMap, itemDetailMap, routes };
         return routes.get(itemHrid);
+    }
+
+    function addCombatMaterialTransmutePools(materials, directRoutes, routes, itemDetailMap) {
+        const outputsBySource = new Map();
+        for (const hrid of materials) {
+            if (getCombatMaterialTimeHrid(hrid) !== hrid || findActionForItem(hrid) ||
+                ZERO_TIME_COMBAT_ESSENCE_HRIDS.has(hrid)) continue;
+            const table = itemDetailMap[hrid].alchemyDetail?.transmuteDropTable;
+            if (!table?.length) continue;
+            const outputs = new Map();
+            for (const drop of table) {
+                const count = getExpectedDropCount(drop);
+                const outputHrid = getCombatMaterialTimeHrid(drop.itemHrid);
+                if (count > 0) outputs.set(outputHrid, (outputs.get(outputHrid) || 0) + count);
+            }
+            outputsBySource.set(hrid, outputs);
+        }
+
+        const reachable = (start) => {
+            const visited = new Set([start]);
+            for (const source of visited) {
+                for (const output of outputsBySource.get(source).keys()) {
+                    if (outputsBySource.has(output)) visited.add(output);
+                }
+            }
+            return visited;
+        };
+        const remaining = new Set(outputsBySource.keys());
+        for (const source of remaining) {
+            const members = new Set([...reachable(source)].filter((hrid) => reachable(hrid).has(source)));
+            for (const hrid of members) remaining.delete(hrid);
+            // Close the equations only for cycles with a route to the separately priced sage material.
+            if (members.size < 2 || ![...members].some((hrid) => directRoutes.has(hrid))) continue;
+            const pool = { members, outputsBySource, craftedRoutes: new Map() };
+            for (const hrid of members) {
+                const previousRoutes = routes.get(hrid) || [];
+                pool.craftedRoutes.set(hrid, previousRoutes.filter((route) => route.action));
+                routes.set(hrid, [{ pool }, ...previousRoutes]);
+            }
+        }
     }
 
     function getCombatMaterialTransmuteTimePlan(itemHrid) {
@@ -5118,33 +5247,46 @@
         if (state.computingCombatMaterialTimes.has(itemHrid)) return null;
         const routes = getCombatMaterialTransmuteRoutes(itemHrid);
         if (!routes) return null;
-        state.computingCombatMaterialTimes.add(itemHrid);
+        const pool = routes[0].pool;
+        const activeHrids = pool?.members || [itemHrid];
+        for (const hrid of activeHrids) state.computingCombatMaterialTimes.add(hrid);
         try {
+            if (pool) {
+                const key = pool.members.values().next().value;
+                const plans = runCalculationRequest(`combat-material-pool:${key}`, () => buildCombatMaterialPoolTimePlans(pool));
+                const plan = plans?.get(itemHrid);
+                if (plan) return plan;
+            }
             return runCalculationRequest(
                 `combat-material-transmute:${itemHrid}`,
-                () => buildCombatMaterialTransmuteTimePlan(itemHrid, routes)
+                () => buildCombatMaterialTransmuteTimePlan(itemHrid, pool ? routes.slice(1) : routes)
             );
         } finally {
-            state.computingCombatMaterialTimes.delete(itemHrid);
+            for (const hrid of activeHrids) state.computingCombatMaterialTimes.delete(hrid);
         }
     }
 
-    function buildCombatMaterialTransmuteTimePlan(itemHrid, routes) {
-        const transmuteAction = state.actionDetailMap?.["/actions/alchemy/transmute"];
-        if (!transmuteAction) return null;
-        const summary = getActionSummary(transmuteAction);
-        const transmuteSeconds = summary.seconds + getPerActionCostBreakdown(itemHrid, transmuteAction, summary).teaSecondsTotal;
-        const stack = new Set([itemHrid]);
+    function getCombatMaterialTransmuteCatalysts() {
         const catalysts = [{ catalystHrid: "", catalystSeconds: 0 }];
         for (const catalystHrid of Object.keys(TRANSMUTE_CATALYST_SUCCESS_BONUSES)) {
             const catalystSeconds = runCalculationRequest(`item:${catalystHrid}`, () => calculateItemSeconds(catalystHrid), catalystHrid);
             if (Number.isFinite(catalystSeconds) && catalystSeconds > 0) catalysts.push({ catalystHrid, catalystSeconds });
         }
+        return catalysts;
+    }
 
+    function buildCombatMaterialTransmuteTimePlan(itemHrid, routes, stack = new Set([itemHrid])) {
+        if (!routes.length) return null;
+        const transmuteAction = state.actionDetailMap?.["/actions/alchemy/transmute"];
+        if (!transmuteAction) return null;
+        const summary = getActionSummary(transmuteAction);
+        const transmuteSeconds = summary.seconds + getPerActionCostBreakdown(itemHrid, transmuteAction, summary).teaSecondsTotal;
+        const catalysts = getCombatMaterialTransmuteCatalysts();
         let best = null;
         for (const { sourceHrid, action } of routes) {
             const targetHrid = action ? "/items/philosophers_stone" : "/items/crushed_philosophers_stone";
             const alchemy = state.itemDetailMap[sourceHrid].alchemyDetail;
+            if (!alchemy?.transmuteDropTable?.length) continue;
             const drops = alchemy.transmuteDropTable;
             const targetCount = drops.reduce((sum, drop) => sum + (drop.itemHrid === targetHrid ? getExpectedDropCount(drop) : 0), 0);
             const returnCount = drops.reduce((sum, drop) => sum + (drop.itemHrid === sourceHrid ? getExpectedDropCount(drop) : 0), 0);
@@ -5165,12 +5307,75 @@
                 const knownSeconds = craft.seconds * netSourceCount + success * catalystSeconds * (1 - summary.conservationFraction) + transmuteSeconds / efficiency;
                 const expectedTargetCount = success * targetCount;
                 // Compare the break-even value of each unit of raw material actually consumed.
-                const unitSeconds = (expectedTargetCount * targetSeconds - knownSeconds) / (netSourceCount * craft.count);
-                if (!Number.isFinite(unitSeconds) || unitSeconds <= (best?.unitSeconds || 0)) continue;
-                best = { kind: "combat_material_transmute", sourceHrid, targetHrid, catalystHrid, success, unitSeconds, crafted: Boolean(action) };
+                const netSeconds = (expectedTargetCount * targetSeconds - knownSeconds) / (netSourceCount * craft.count);
+                if (!Number.isFinite(netSeconds) || netSeconds <= (best?.netSeconds ?? -Infinity)) continue;
+                best = { kind: "combat_material_transmute", sourceHrid, targetHrid, catalystHrid, success,
+                    netSeconds, unitSeconds: Math.max(0, netSeconds), crafted: Boolean(action) };
             }
         }
         return best;
+    }
+
+    function buildCombatMaterialPoolTimePlans({ members, outputsBySource, craftedRoutes }) {
+        const action = state.actionDetailMap?.["/actions/alchemy/transmute"];
+        if (!action) return null;
+        const summary = getActionSummary(action);
+        const catalysts = getCombatMaterialTransmuteCatalysts();
+        const rewardPrices = new Map();
+        const choices = [...members].map((sourceHrid) => {
+            const outputs = [...outputsBySource.get(sourceHrid)];
+            const reusable = outputs.filter(([hrid]) => members.has(hrid));
+            const reusableCount = reusable.reduce((total, [, count]) => total + count, 0);
+            const rewards = outputs.filter(([hrid]) => !members.has(hrid)).flatMap(([itemHrid, count]) => {
+                if (!rewardPrices.has(itemHrid)) {
+                    rewardPrices.set(itemHrid, runCalculationRequest(`item:${itemHrid}`, () => calculateItemSeconds(itemHrid), itemHrid));
+                }
+                const unitSeconds = rewardPrices.get(itemHrid);
+                return unitSeconds > 0 && Number.isFinite(unitSeconds) ? [{ itemHrid, count, unitSeconds }] : [];
+            });
+            const rewardSeconds = rewards.reduce((total, { count, unitSeconds }) => total + count * unitSeconds, 0);
+            const alchemy = state.itemDetailMap[sourceHrid].alchemyDetail;
+            const bulkCount = Number(alchemy.bulkMultiplier || 1);
+            const efficiency = 1 + getAlchemyDecomposeEfficiencyFraction(sourceHrid, summary);
+            const actionSeconds = (summary.seconds + getPerActionCostBreakdown(sourceHrid, action, summary).teaSecondsTotal) / efficiency;
+            const baseSuccess = getAlchemyTransmuteSuccessChance(sourceHrid, summary);
+            return {
+                sourceHrid, reusable, rewards, rewardSeconds,
+                crafted: buildCombatMaterialTransmuteTimePlan(sourceHrid, craftedRoutes.get(sourceHrid), members),
+                routes: catalysts.flatMap(({ catalystHrid, catalystSeconds }) => {
+                    const success = clamp01(baseSuccess + getAlchemyTransmuteCatalystSuccessBonus(catalystHrid));
+                    if (!(success > 0) || !(success * reusableCount < bulkCount)) return [];
+                    const knownSeconds = actionSeconds + success * catalystSeconds * (1 - summary.conservationFraction);
+                    return [{ catalystHrid, success, knownSeconds, bulkCount }];
+                }),
+            };
+        });
+        if (!choices.some(({ rewards, crafted }) => rewards.length || crafted?.unitSeconds > 0)) return null;
+
+        // Each raw route pays for the input batch with its expected outputs, including
+        // the value of materials in this same pool. Choose the best route for each member.
+        let prices = new Map();
+        for (let iteration = 0; iteration < 512; iteration += 1) {
+            const plans = new Map();
+            for (const { sourceHrid, reusable, rewards, rewardSeconds, crafted, routes } of choices) {
+                const recycled = reusable.map(([itemHrid, count]) => ({ itemHrid, count, unitSeconds: prices.get(itemHrid) || 0 }));
+                const recycledSeconds = recycled.reduce((total, { count, unitSeconds }) => total + count * unitSeconds, 0);
+                let best = crafted;
+                for (const { catalystHrid, success, knownSeconds, bulkCount } of routes) {
+                    const netSeconds = (success * (rewardSeconds + recycledSeconds) - knownSeconds) / bulkCount;
+                    if (!Number.isFinite(netSeconds) || netSeconds <= (best?.netSeconds ?? -Infinity)) continue;
+                    best = {
+                        kind: "combat_material_transmute", sourceHrid, catalystHrid, success,
+                        netSeconds, unitSeconds: Math.max(0, netSeconds),
+                        poolOutput: { rewards, recycled, knownSeconds },
+                    };
+                }
+                if (best) plans.set(sourceHrid, best);
+            }
+            if ([...plans].every(([hrid, plan]) => Math.abs(plan.unitSeconds - (prices.get(hrid) || 0)) < 1e-9)) return plans;
+            prices = new Map([...plans].map(([hrid, plan]) => [hrid, plan.unitSeconds]));
+        }
+        return null;
     }
 
     function getCombatMaterialCraftCost(itemHrid, sourceHrid, action, stack) {
@@ -5426,6 +5631,16 @@
 
     function getMissingConfiguredTimeReason(itemHrid) {
         const itemName = getLocalizedItemName(itemHrid, state.itemDetailMap?.[itemHrid]?.name || itemHrid);
+        if (getDungeonTimeCatalog().combatDrops.has(itemHrid)) {
+            return isZh
+                ? `请在时间计算中填写${itemName}的24小时产量，或从战斗模拟器导入`
+                : `Enter a 24-hour yield for ${itemName} in Time Calculator or import it from the combat simulator`;
+        }
+        if (getTimeCalculatorEntryType(itemHrid)) {
+            return isZh
+                ? `请在时间计算中填写${itemName}的通关耗时，或从战斗模拟器导入`
+                : `Enter the clear time for ${itemName} in Time Calculator or import it from the combat simulator`;
+        }
         return isZh
             ? `缺少${itemName}数据，已截断`
             : `Truncated: missing ${itemName} data`;
@@ -5763,7 +5978,7 @@
         const materialCatalystHrid = "/items/catalyst_of_transmutation";
         const equipmentCatalystHrid = "/items/prime_catalyst";
         const excluded = new Set([targetHrid, stoneHrid, shardHrid, SUNSTONE_HRID,
-            ...SUNSTONE_EQUIVALENT_GEM_HRIDS, DUNGEON_CHEST_CONFIG[chestItemHrid]?.keyItemHrid]);
+            ...SUNSTONE_EQUIVALENT_GEM_HRIDS, getDungeonTimeCatalog().chests[chestItemHrid]?.keyItemHrid]);
         const rewards = new Map();
         const drops = state.cachedInitClientData?.openableLootDropMap?.[chestItemHrid] || [];
         for (const drop of drops) {
@@ -5869,18 +6084,16 @@
         if (findActionForItem(itemHrid)) {
             return null;
         }
-        if (!DUNGEON_MATERIAL_ITEM_HRIDS.has(itemHrid)) {
+        const catalog = getDungeonTimeCatalog();
+        if (!catalog.materials.has(itemHrid)) {
             return null;
         }
-        const refinementBaseChestItemHrid = REFINEMENT_SHARD_TO_BASE_CHEST_HRID[itemHrid] || "";
+        const refinementBaseChestItemHrid = catalog.baseByShard[itemHrid];
         if (refinementBaseChestItemHrid) {
-            const config = DUNGEON_CHEST_CONFIG[refinementBaseChestItemHrid];
+            const config = catalog.chests[refinementBaseChestItemHrid];
             const entry = config?.refinementChestItemHrid ? getConfiguredTimeCalculatorEntry(config.refinementChestItemHrid) : null;
             if (!entry) {
-                /*
-                state.itemFailureReasonCache.set(itemHrid, isZh ? "鏈厤缃簿鐐煎疂绠辨椂闂达紝宸叉埅鏂? : "Truncated: missing refinement chest time");
-                */
-                state.itemFailureReasonCache.set(itemHrid, "Truncated: missing refinement chest time");
+                state.itemFailureReasonCache.set(itemHrid, getMissingConfiguredTimeReason(config.refinementChestItemHrid));
                 return null;
             }
             const summary = getTimeCalculatorEntrySummary(entry);
@@ -5938,10 +6151,20 @@
         }
         let bestPlan = null;
         let failureReason = "";
-        for (const [chestItemHrid, config] of Object.entries(DUNGEON_CHEST_CONFIG)) {
+        for (const [chestItemHrid, config] of Object.entries(catalog.chests)) {
+            const directExpected = (config.drops || [])
+                .filter((drop) => drop.itemHrid === itemHrid)
+                .reduce((total, drop) => total + getExpectedDropCount(drop), 0);
+            const tokenExpected = (config.drops || [])
+                .filter((drop) => drop.itemHrid === config.tokenItemHrid)
+                .reduce((total, drop) => total + getExpectedDropCount(drop), 0);
+            const tokenCost = Number(catalog.tokenShopCosts[config.tokenItemHrid]?.[itemHrid] || 0);
+            const shopExpected = tokenCost > 0 ? tokenExpected / tokenCost : 0;
+            const baseExpected = directExpected + shopExpected;
+            if (!Number.isFinite(baseExpected) || baseExpected <= 0) continue;
             const entry = getConfiguredTimeCalculatorEntry(chestItemHrid);
             if (!entry) {
-                failureReason = isZh ? "未配置对应宝箱时间，已截断" : "Truncated: missing chest time";
+                failureReason = getMissingConfiguredTimeReason(chestItemHrid);
                 continue;
             }
             const summary = getTimeCalculatorEntrySummary(entry);
@@ -5956,18 +6179,6 @@
             const keySeconds = calculateItemSeconds(config.keyItemHrid);
             if (!Number.isFinite(keySeconds) || keySeconds <= 0) {
                 failureReason = getDependencyFailureReason(config.keyItemHrid);
-                continue;
-            }
-            const directExpected = (config.drops || [])
-                .filter((drop) => drop.itemHrid === itemHrid)
-                .reduce((total, drop) => total + getExpectedDropCount(drop), 0);
-            const tokenExpected = (config.drops || [])
-                .filter((drop) => drop.itemHrid === config.tokenItemHrid)
-                .reduce((total, drop) => total + getExpectedDropCount(drop), 0);
-            const tokenCost = Number(DUNGEON_TOKEN_SHOP_COSTS?.[config.tokenItemHrid]?.[itemHrid] || 0);
-            const shopExpected = tokenCost > 0 ? tokenExpected / tokenCost : 0;
-            const baseExpected = directExpected + shopExpected;
-            if (!Number.isFinite(baseExpected) || baseExpected <= 0) {
                 continue;
             }
             const openCost = getDungeonMaterialOpenCost(chestItemHrid, summary.secondsPerChest, config.keyItemHrid, keySeconds);
@@ -6078,6 +6289,20 @@
         };
     }
 
+    function getActionSecondsWithTea(itemHrid, action, summary, inputPrices, outputPrices, useDirectOutput, teaSeconds, selfTeaCount) {
+        const grossOutput = useDirectOutput
+            ? getDirectDisplayOutputCountPerAction(action, itemHrid, summary) * (1 + summary.efficiencyFraction)
+            : getEffectiveOutputCountPerAction(action, itemHrid, summary);
+        const outputCount = grossOutput - selfTeaCount;
+        if (!(outputCount > 0)) return null;
+        const inputSeconds = getAdjustedInputs(action, summary).reduce(
+            (total, input) => total + input.count * inputPrices.get(input.itemHrid), 0
+        );
+        const offsets = getProcessingOutputOffsets(itemHrid, action, summary, (hrid) => outputPrices.get(hrid));
+        const offsetSeconds = offsets.reduce((total, offset) => total + offset.totalSeconds, 0);
+        return Math.max(0, summary.seconds + inputSeconds + teaSeconds - offsetSeconds) / outputCount;
+    }
+
     function getActionTeaBenefits(itemHrid, action, summary, unitSeconds, costs, processingOffsets, useDirectOutput = false) {
         if (!Number.isFinite(unitSeconds) || !(unitSeconds > 0) || !(summary.seconds > 0)) return [];
         const inputPrices = new Map(costs.inputs.map((input) => [input.itemHrid, input.secondsPerItem]));
@@ -6086,21 +6311,12 @@
             const withoutTea = getActionSummary(action, teaItemHrid);
             const actionTimeRatio = withoutTea.seconds / summary.seconds;
             const selfTeaCount = teaItemHrid === itemHrid ? 0 : costs.selfTeaCoefficient * actionTimeRatio;
-            const outputWithEfficiency = useDirectOutput
-                ? getDirectDisplayOutputCountPerAction(action, itemHrid, withoutTea) * (1 + withoutTea.efficiencyFraction)
-                : getEffectiveOutputCountPerAction(action, itemHrid, withoutTea);
-            const outputCount = outputWithEfficiency - selfTeaCount;
-            if (!(outputCount > 0)) return [];
-
-            const inputSeconds = getAdjustedInputs(action, withoutTea).reduce(
-                (total, input) => total + input.count * inputPrices.get(input.itemHrid), 0
-            );
             const remainingTeaSeconds = costs.teas.reduce(
                 (total, tea) => total + (tea.itemHrid === teaItemHrid ? 0 : tea.totalSeconds), 0
             ) * actionTimeRatio;
-            const offsets = getProcessingOutputOffsets(itemHrid, action, withoutTea, (hrid) => outputPrices.get(hrid));
-            const offsetSeconds = offsets.reduce((total, offset) => total + offset.totalSeconds, 0);
-            const seconds = Math.max(0, withoutTea.seconds + inputSeconds + remainingTeaSeconds - offsetSeconds) / outputCount;
+            const seconds = getActionSecondsWithTea(
+                itemHrid, action, withoutTea, inputPrices, outputPrices, useDirectOutput, remainingTeaSeconds, selfTeaCount
+            );
             return Number.isFinite(seconds) ? [{ itemHrid: teaItemHrid, savedSeconds: seconds - unitSeconds }] : [];
         });
     }
@@ -6176,6 +6392,8 @@
             inputs,
             teas: costs.teas,
             teaBenefits: getActionTeaBenefits(itemHrid, action, summary, unitSeconds, costs, processingOffsets, useDirectOutput),
+            teaComparisonInputs: inputs === costs.inputs ? undefined : costs.inputs,
+            teaUseDirectOutput: useDirectOutput,
             outputs,
             rareCount,
             inputSecondsTotal,
@@ -6186,6 +6404,33 @@
         };
     }
 
+    function getAlchemySecondsWithTea(breakdown, summary, teaSeconds) {
+        if (!(breakdown.successChance > 0)) return null;
+        const sourceHrid = breakdown.sourceItemHrid;
+        const isTransmute = breakdown.alchemyMode === "transmute";
+        const catalystHrid = breakdown.catalystItemHrid;
+        const catalystBonus = isTransmute
+            ? getAlchemyTransmuteCatalystSuccessBonus(catalystHrid, breakdown.catalystSuccessBonus)
+            : 0;
+        const success = isTransmute
+            ? clamp01(getAlchemyTransmuteSuccessChance(sourceHrid, summary) + catalystBonus)
+            : clamp01(getAlchemyDecomposeSuccessChance(sourceHrid, summary) * (catalystHrid ? 1.25 : 1));
+        const efficiencyRatio = (1 + getAlchemyDecomposeEfficiencyFraction(sourceHrid, summary)) /
+            (1 + breakdown.efficiencyFraction);
+        const successfulOutputRatio = efficiencyRatio * success / breakdown.successChance;
+        const attachedOutput = breakdown.attachedRareOutput;
+        const outputCount = attachedOutput
+            ? (attachedOutput.direct - attachedOutput.fromOtherOutputs) * successfulOutputRatio +
+                attachedOutput.fromInput * efficiencyRatio
+            : breakdown.expectedOutputCount * successfulOutputRatio;
+
+        // Keep the route and its item prices fixed while changing this action's teas.
+        const cost = summary.seconds + teaSeconds + breakdown.sourceTotalSeconds * efficiencyRatio;
+        const catalystTime = (breakdown.catalyst?.totalSeconds ?? 0) * successfulOutputRatio;
+        const returnedTime = breakdown.offsetSecondsTotal * successfulOutputRatio;
+        return outputCount > 0 ? Math.max(0, cost + catalystTime - returnedTime) / outputCount : null;
+    }
+
     function getAlchemyTeaBenefits(plan, breakdown) {
         if (!plan.action || !(breakdown.actionSeconds > 0) || !(breakdown.successChance > 0)) return [];
         const summary = getActionSummary(plan.action);
@@ -6193,40 +6438,100 @@
         for (const tea of breakdown.teas) {
             prices.set(tea.itemHrid, (prices.get(tea.itemHrid) ?? 0) + tea.totalSeconds);
         }
-        const sourceHrid = breakdown.sourceItemHrid;
-        const isTransmute = breakdown.alchemyMode === "transmute";
-        const catalystBonus = isTransmute
-            ? getAlchemyTransmuteCatalystSuccessBonus(plan.catalystItemHrid, plan.catalystSuccessBonus)
-            : 0;
-        const decomposeCatalystMultiplier = plan.catalystItemHrid ? 1.25 : 1;
         return [...new Set(summary.teaBuffs.activeTeas)].map((itemHrid) => {
             const withoutTea = getActionSummary(plan.action, itemHrid);
-            const success = isTransmute
-                ? clamp01(getAlchemyTransmuteSuccessChance(sourceHrid, withoutTea) + catalystBonus)
-                : clamp01(getAlchemyDecomposeSuccessChance(sourceHrid, withoutTea) * decomposeCatalystMultiplier);
-            const efficiencyRatio = (1 + getAlchemyDecomposeEfficiencyFraction(sourceHrid, withoutTea)) /
-                (1 + breakdown.efficiencyFraction);
-            const successfulOutputRatio = efficiencyRatio * success / breakdown.successChance;
-            const attachedOutput = breakdown.attachedRareOutput;
-            const outputCount = attachedOutput
-                ? (attachedOutput.direct - attachedOutput.fromOtherOutputs) * successfulOutputRatio +
-                    attachedOutput.fromInput * efficiencyRatio
-                : breakdown.expectedOutputCount * successfulOutputRatio;
-
-            // Hold the chosen route and unit prices fixed. Inputs are spent on every
-            // attempt, while catalysts and returned items scale with successful output.
             const teaCost = prices.get(itemHrid);
             const teaTime = (breakdown.teaSecondsTotal - (teaCost ?? 0)) * withoutTea.seconds / breakdown.actionSeconds;
-            const cost = withoutTea.seconds + teaTime + breakdown.sourceTotalSeconds * efficiencyRatio;
-            const catalystTime = (breakdown.catalyst?.totalSeconds ?? 0) * successfulOutputRatio;
-            const returnedTime = breakdown.offsetSecondsTotal * successfulOutputRatio;
-            const unitSeconds = outputCount > 0 ? Math.max(0, cost + catalystTime - returnedTime) / outputCount : null;
+            const unitSeconds = getAlchemySecondsWithTea(breakdown, withoutTea, teaTime);
             return {
                 itemHrid,
                 totalSeconds: teaCost ?? null,
                 savedSeconds: Number.isFinite(unitSeconds) ? unitSeconds - breakdown.unitSeconds : null,
             };
         });
+    }
+
+    function getItemTeaRecommendation(itemHrid, breakdown) {
+        if (!["action", "alchemy"].includes(breakdown?.kind) || !(breakdown.unitSeconds > 0)) return null;
+        if (!state.calculationScopeDepth) {
+            return runCalculationRequest(`tea-recommendation:${itemHrid}`, () => getItemTeaRecommendation(itemHrid, breakdown));
+        }
+        const action = state.actionDetailMap?.[breakdown.actionHrid];
+        if (!action) return null;
+        const summary = getActionSummary(action);
+        const active = summary.teaBuffs.activeTeas;
+        const teaUnitsPerAction = summary.seconds / Math.max(summary.teaBuffs.durationSeconds || 300, 1);
+        if (!(teaUnitsPerAction > 0)) return null;
+        const isAlchemy = breakdown.kind === "alchemy";
+        const currentPrices = new Map(breakdown.teas.map((row) => [row.itemHrid, row.totalSeconds / teaUnitsPerAction]));
+        const selfTea = isAlchemy ? "" : itemHrid;
+        if (active.some((hrid) => hrid !== selfTea && !currentPrices.has(hrid))) return null;
+
+        const stack = new Set([itemHrid]);
+        const skillLevelBuff = `/buff_types/${action.type.split("/").pop()}_level`;
+        const candidates = [];
+        for (const [hrid, item] of Object.entries(state.itemDetailMap)) {
+            const drink = item.consumableDetail;
+            if (item.categoryHrid !== "/item_categories/drink" || !drink?.usableInActionTypeMap?.[action.type] || !drink.buffs?.length) continue;
+            let price = hrid === selfTea ? 0 : currentPrices.get(hrid);
+            if (price == null) {
+                if (itemDependsOnCurrentRecipe(hrid, itemHrid)) {
+                    const relation = getDependentTeaTimeRelation(hrid, itemHrid, stack);
+                    if (relation) price = relation.baseSeconds + relation.targetSecondsCoefficient * breakdown.unitSeconds;
+                } else {
+                    price = calculateItemSeconds(hrid, stack);
+                }
+            }
+            if (!Number.isFinite(price) || price < 0) continue;
+            const groups = new Set(drink.buffs.map((buff) => buff.uniqueHrid).filter(Boolean));
+            if (drink.buffs.some((buff) => buff.typeHrid === skillLevelBuff)) groups.add("professional-tea");
+            candidates.push({ hrid, price, groups });
+        }
+        if (!candidates.length) return null;
+
+        const inputs = breakdown.teaComparisonInputs || breakdown.inputs || [];
+        const inputPrices = new Map(inputs.map((input) => [input.itemHrid, input.secondsPerItem]));
+        const outputPrices = new Map((breakdown.processingOffsets || []).map((offset) => [offset.itemHrid, offset.unitSeconds]));
+        const processedHrid = PROCESSABLE_ITEM_MAP.get(SPECIAL_GATHERING_BYPRODUCTS[itemHrid] || itemHrid);
+        if (!isAlchemy && processedHrid && !outputPrices.has(processedHrid) &&
+            candidates.some(({ hrid }) => state.itemDetailMap[hrid].consumableDetail.buffs.some((buff) => buff.typeHrid === "/buff_types/processing"))) {
+            const seconds = calculateItemSeconds(processedHrid);
+            if (Number.isFinite(seconds) && seconds > 0) outputPrices.set(processedHrid, seconds);
+        }
+        const estimate = (trial, teaCost, containsSelfTea) => isAlchemy
+            ? getAlchemySecondsWithTea(breakdown, trial, teaCost)
+            : getActionSecondsWithTea(itemHrid, action, trial, inputPrices, outputPrices, breakdown.teaUseDirectOutput,
+                teaCost, containsSelfTea ? trial.seconds / Math.max(trial.teaBuffs.durationSeconds || 300, 1) : 0);
+        const tolerance = 1e-8 * Math.max(1, breakdown.unitSeconds);
+        const current = estimate(summary, breakdown.teaSecondsTotal, active.includes(selfTea));
+        if (!Number.isFinite(current) || Math.abs(current - breakdown.unitSeconds) > tolerance) return null;
+
+        let best = null;
+        const selection = { ...summary.teaBuffs, itemHrids: [] };
+        const usedGroups = new Set();
+        function search(start, price) {
+            const remaining = 3 - selection.itemHrids.length;
+            if (!remaining) {
+                const trial = getActionSummary(action, "", selection);
+                const cost = price * (trial.seconds / Math.max(trial.teaBuffs.durationSeconds || 300, 1));
+                const seconds = estimate(trial, cost, selection.itemHrids.includes(selfTea));
+                if (Number.isFinite(seconds) && seconds < (best?.unitSeconds ?? current) - tolerance) {
+                    best = { itemHrids: [...selection.itemHrids], unitSeconds: seconds };
+                }
+                return;
+            }
+            for (let index = start; index <= candidates.length - remaining; index += 1) {
+                const { hrid, price: candidatePrice, groups } = candidates[index];
+                if ([...groups].some((group) => usedGroups.has(group))) continue;
+                for (const group of groups) usedGroups.add(group);
+                selection.itemHrids.push(hrid);
+                search(index + 1, price + candidatePrice);
+                selection.itemHrids.pop();
+                for (const group of groups) usedGroups.delete(group);
+            }
+        }
+        search(0, 0);
+        return best ? { ...best, currentSeconds: current, savedSeconds: current - best.unitSeconds } : null;
     }
 
     function getStructuredSpecialBreakdown(itemHrid, includeTeaBenefits = false) {
@@ -6265,6 +6570,8 @@
             teas: plan.teas || [],
             outputs: effectiveOutputCount > 0 ? [{ itemHrid, label: isZh ? "期望产出" : "Expected output", count: effectiveOutputCount, effectiveCount: effectiveOutputCount }] : [],
             catalyst: catalystItemHrid && catalystTotal > 0 ? { itemHrid: catalystItemHrid, totalSeconds: catalystTotal } : null,
+            catalystItemHrid,
+            catalystSuccessBonus: plan.catalystSuccessBonus,
             inputSecondsTotal: sourceTotal,
             teaSecondsTotal: Number(plan.teaSecondsTotal || 0),
             positiveSecondsTotal: Number(plan.actionSeconds || 0) + sourceTotal + catalystTotal + Number(plan.teaSecondsTotal || 0),
@@ -6358,7 +6665,7 @@
     function getTimeShareEntryConsumableContributions(entry, summary, stack, memo) {
         const result = new Map();
         const itemType = summary?.itemType || getTimeCalculatorEntryType(entry?.itemHrid);
-        const hours = itemType === "fragment" ? 24 : Number(summary?.runMinutes || 0) / 60;
+        const hours = itemType === "combat_drop" ? 24 : Number(summary?.runMinutes || 0) / 60;
         for (const consumable of [...(entry?.foods || []), ...(entry?.drinks || [])]) {
             const count = Number(consumable?.perHour || 0) * Math.max(0, hours);
             if (!(count > 0) || !consumable?.itemHrid) continue;
@@ -6471,7 +6778,7 @@
             const summary = getTimeCalculatorEntrySummary(entry);
             if (summary && !summary.failureReason) {
                 const expectedCount = Math.max(0.0001, Number(summary.expectedChestCount || 1));
-                const totalRunSeconds = Number(summary.itemType === "fragment" ? 24 * 60 * 60 : summary.runSeconds || 0);
+                const totalRunSeconds = Number(summary.itemType === "combat_drop" ? 24 * 60 * 60 : summary.runSeconds || 0);
                 addTimeShareContribution(raw, "combat", totalRunSeconds / expectedCount);
                 mergeTimeShareContribution(raw, getTimeShareEntryConsumableContributions(entry, summary, nextStack, memoMap), 1 / expectedCount);
                 if (summary.dungeonEntryKeyHrid && Number(summary.dungeonEntryKeyContributionSeconds || 0) > 0) {
@@ -6555,7 +6862,7 @@
     function getStructuredDungeonMaterialBreakdown(itemHrid) {
         const plan = getDungeonMaterialPlan(itemHrid);
         if (!plan) return null;
-        const isRefinementShard = Boolean(REFINEMENT_SHARD_TO_BASE_CHEST_HRID[itemHrid]);
+        const isRefinementShard = Boolean(getDungeonTimeCatalog().baseByShard[itemHrid]);
         return {
             kind: "dungeon_material",
             itemHrid,
@@ -6590,7 +6897,7 @@
         if (!entry) return null;
         const summary = getTimeCalculatorEntrySummary(entry);
         if (!summary || summary.failureReason || !(summary.secondsPerChest > 0)) return null;
-        const hours = summary.itemType === "fragment" ? 24 : Number(summary.runMinutes || 0) / 60;
+        const hours = summary.itemType === "combat_drop" ? 24 : Number(summary.runMinutes || 0) / 60;
         const makeConsumables = (items, type) => (items || []).map((item) => {
             const secondsPerItem = Number(calculateItemSeconds(item.itemHrid) || 0);
             const count = Number(item.perHour || 0) * hours;
@@ -7324,9 +7631,9 @@
         const timeCalculatorEntry = getConfiguredTimeCalculatorEntry(itemHrid);
         if (timeCalculatorEntry) {
             const summary = getTimeCalculatorEntrySummary(timeCalculatorEntry);
-            if (summary.itemType === "fragment") {
+            if (summary.itemType === "combat_drop") {
                 return [
-                    isZh ? `24小时碎片${formatNumber(summary.quantityPer24h)}` : `24h qty ${formatNumber(summary.quantityPer24h)}`,
+                    isZh ? `24小时产量${formatNumber(summary.quantityPer24h)}` : `24h qty ${formatNumber(summary.quantityPer24h)}`,
                     isZh ? `食物${formatAutoDuration(summary.foodSeconds)}` : `food ${formatAutoDuration(summary.foodSeconds)}`,
                     isZh ? `饮料${formatAutoDuration(summary.drinkSeconds)}` : `drink ${formatAutoDuration(summary.drinkSeconds)}`,
                 ].join(" | ");
@@ -8232,20 +8539,28 @@
         return Math.max(0, Number(room?.level || 0));
     }
 
+    const enhancingDetailSelector = '[class*="SkillActionDetail_enhancingComponent__"]';
+
     function getEnhancingPanel() {
-        if (state.enhancingPanelRef?.isConnected) {
-            return state.enhancingPanelRef;
-        }
-        const candidates = Array.from(document.querySelectorAll("div")).filter((element) => {
-            const text = element.innerText || "";
-            return text.includes("推荐等级") && text.includes("目标等级") && text.includes("保护") && text.includes("成功率");
-        });
-        if (!candidates.length) {
+        const root = document.querySelector(enhancingDetailSelector);
+        if (!root) {
             state.enhancingPanelRef = null;
             return null;
         }
-        candidates.sort((left, right) => (left.innerText || "").length - (right.innerText || "").length);
-        state.enhancingPanelRef = candidates[0] || null;
+        if (state.enhancingPanelRef && root.contains(state.enhancingPanelRef)) {
+            return state.enhancingPanelRef;
+        }
+        let best = root;
+        let bestLength = Infinity;
+        for (const element of [root, ...root.querySelectorAll("div")]) {
+            const text = element.textContent || "";
+            if (text.length < bestLength && text.includes("推荐等级") && text.includes("目标等级") &&
+                text.includes("保护") && text.includes("成功率")) {
+                best = element;
+                bestLength = text.length;
+            }
+        }
+        state.enhancingPanelRef = best;
         return state.enhancingPanelRef;
     }
 
@@ -8253,28 +8568,25 @@
         if (!(target instanceof Element)) {
             return false;
         }
-        const panel = getEnhancingPanel();
-        if (!panel || !panel.isConnected) {
-            return false;
-        }
-        if (panel.contains(target)) {
+        if (target.closest(enhancingDetailSelector)) {
             return true;
         }
         const clickable = target.closest("button, [role='button'], input, select, textarea, label");
         const text = ((clickable && clickable.textContent) || target.textContent || "").trim();
-        return text === "强化" || text === "当前行动";
+        return (text === "强化" || text === "当前行动") && Boolean(getEnhancingPanel());
     }
 
+    let itemsSpriteBaseHref;
     function getItemsSpriteBaseHref() {
-        const itemUse = Array.from(document.querySelectorAll("use")).find((node) => {
-            const value = node.getAttribute("href") || node.getAttribute("xlink:href") || "";
-            return value.includes("items_sprite") && value.includes("#");
-        });
+        if (itemsSpriteBaseHref) return itemsSpriteBaseHref;
+        const spriteUse = 'use[*|href*="items_sprite"][*|href*="#"]';
+        const itemUse = document.querySelector(`[class*="Item_item__"] ${spriteUse}`) ?? document.querySelector(spriteUse);
         if (!itemUse) {
             return `${location.origin}/static/media/items_sprite.svg`;
         }
         const value = itemUse.getAttribute("href") || itemUse.getAttribute("xlink:href") || "";
-        return value.split("#")[0];
+        itemsSpriteBaseHref = value.split("#")[0];
+        return itemsSpriteBaseHref;
     }
 
     function getIconHrefByItemHrid(itemHrid) {
@@ -8488,10 +8800,9 @@
 
     function isDungeonRelatedItemHrid(itemHrid) {
         const normalized = String(itemHrid || "").replace(/_refined$/, "");
-        return DUNGEON_RELATED_ITEM_HRIDS.has(itemHrid) ||
-            DUNGEON_RELATED_ITEM_HRIDS.has(normalized) ||
-            DUNGEON_MATERIAL_ITEM_HRIDS.has(itemHrid) ||
-            DUNGEON_MATERIAL_ITEM_HRIDS.has(normalized);
+        const catalog = getDungeonTimeCatalog();
+        return catalog.relatedItems.has(itemHrid) || catalog.relatedItems.has(normalized) ||
+            catalog.materials.has(itemHrid) || catalog.materials.has(normalized);
     }
 
     function isDungeonEquipmentItemHrid(itemHrid) {
@@ -9556,20 +9867,25 @@
         return 5;
     }
 
-    function getRefinementExpectedCountByTier(tier) {
-        return Number(REFINEMENT_TIER_EXPECTED_COUNTS[normalizeDungeonTier(tier)] || 0);
+    function getRefinementExpectedCountByTier(tier, itemHrid) {
+        const difficulty = normalizeDungeonTier(tier);
+        const reward = getDungeonChestConfigByAnyItem(itemHrid)?.refinementReward;
+        if (!reward) return REFINEMENT_TIER_EXPECTED_COUNTS[difficulty] || 0;
+        const dropRate = clamp01(reward.dropRate + difficulty * (reward.dropRatePerDifficultyTier || 0));
+        return getExpectedDropCount({ ...reward, dropRate });
     }
 
     function getBaseDungeonChestHrid(itemHrid) {
-        if (DUNGEON_CHEST_CONFIG[itemHrid]) {
+        const catalog = getDungeonTimeCatalog();
+        if (catalog.normalChests.has(itemHrid)) {
             return itemHrid;
         }
-        return REFINEMENT_CHEST_TO_BASE_CHEST_HRID[itemHrid] || REFINEMENT_SHARD_TO_BASE_CHEST_HRID[itemHrid] || "";
+        return catalog.baseByRefinementChest[itemHrid] || catalog.baseByShard[itemHrid] || "";
     }
 
     function getDungeonChestConfigByAnyItem(itemHrid) {
         const baseChestItemHrid = getBaseDungeonChestHrid(itemHrid);
-        return baseChestItemHrid ? DUNGEON_CHEST_CONFIG[baseChestItemHrid] || null : null;
+        return getDungeonTimeCatalog().chests[baseChestItemHrid] || null;
     }
 
     function getRefinementChestOpenKeyHrid(itemHrid) {
@@ -9590,18 +9906,19 @@
     }
 
     function isTimeCalculatorSupportedItem(itemHrid) {
-        return TIME_CALCULATOR_ITEM_HRIDS.includes(itemHrid);
+        return Boolean(getTimeCalculatorEntryType(itemHrid));
     }
 
     function getTimeCalculatorEntryType(itemHrid) {
-        if (DUNGEON_CHEST_ITEM_HRIDS.includes(itemHrid)) {
+        const catalog = getDungeonTimeCatalog();
+        if (catalog.normalChests.has(itemHrid)) {
             return "chest";
         }
-        if (REFINEMENT_CHEST_ITEM_HRIDS.includes(itemHrid)) {
+        if (catalog.refinementChests.has(itemHrid)) {
             return "refinement_chest";
         }
-        if (KEY_FRAGMENT_ITEM_HRIDS.includes(itemHrid)) {
-            return "fragment";
+        if (catalog.combatDrops.has(itemHrid)) {
+            return "combat_drop";
         }
         return "";
     }
@@ -9769,12 +10086,13 @@
     }
 
     function normalizeTimeCalculatorEntry(entry, index = 0) {
-        if (!entry || !isTimeCalculatorSupportedItem(entry.itemHrid || entry.chestItemHrid)) {
+        const itemHrid = entry?.itemHrid || entry?.chestItemHrid;
+        if (typeof itemHrid !== "string" || !itemHrid.startsWith("/items/")) {
             return null;
         }
         return {
             id: String(entry.id || `chest-${Date.now()}-${index}`),
-            itemHrid: entry.itemHrid || entry.chestItemHrid,
+            itemHrid,
             collapsed: Boolean(entry.collapsed),
             dungeonTier: normalizeDungeonTier(entry.dungeonTier),
             partyCount: normalizeDungeonPartyCount(entry.partyCount),
@@ -9842,7 +10160,7 @@
                 ...entry,
                 id: `chest-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 6)}`,
             }, index))
-            .filter(Boolean);
+            .filter((entry) => entry && isTimeCalculatorSupportedItem(entry.itemHrid));
         loadTimeCalculatorData();
         state.timeCalculatorEntries = entries;
         saveTimeCalculatorData();
@@ -10202,7 +10520,8 @@
     }
 
     function getTimeCalculatorItemOptions() {
-        return TIME_CALCULATOR_ITEM_HRIDS
+        const catalog = getDungeonTimeCatalog();
+        return [...catalog.normalChests, ...catalog.refinementChests, ...catalog.combatDrops]
             .filter((itemHrid) => state.itemDetailMap?.[itemHrid])
             .map((itemHrid) => ({
                 itemHrid,
@@ -10261,8 +10580,8 @@
 
     function inferSimulatorRefinementTierFromDrops(drops) {
         for (const drop of drops || []) {
-            const itemHrid = findItemHridByDisplayName(drop?.name);
-            if (REFINEMENT_SHARD_ITEM_HRIDS.includes(itemHrid)) {
+            const itemHrid = drop?.itemHrid || findItemHridByDisplayName(drop?.name);
+            if (getDungeonTimeCatalog().baseByShard[itemHrid]) {
                 return 2;
             }
         }
@@ -10326,7 +10645,8 @@
         });
         const lootItems = matched.nonRandomDrops.map((drop) => {
             const itemHrid = drop.itemHrid || findItemHridByDisplayName(drop.name);
-            if (!itemHrid || isTimeCalculatorSupportedItem(itemHrid)) return null;
+            const entryType = getTimeCalculatorEntryType(itemHrid);
+            if (!itemHrid || entryType.endsWith("chest") || getSimulatorFragmentHrid({ itemHrid, name: drop.name })) return null;
             const seconds = calculateItemSeconds(itemHrid);
             return Number.isFinite(seconds) && seconds > 0
                 ? { itemHrid, name: drop.name, secondsPerItem: seconds } : null;
@@ -10352,6 +10672,9 @@
 
     function mapDungeonNameToChestHrid(dungeonName) {
         const text = String(dungeonName || "").trim().toLowerCase();
+        for (const [chestHrid, { dungeonName: name }] of Object.entries(getDungeonTimeCatalog().chests)) {
+            if (name && text.includes(name.toLowerCase())) return chestHrid;
+        }
         if (text.includes("\u79d8\u6cd5\u8981\u585e") || text.includes("enchanted fortress")) {
             return "/items/enchanted_chest";
         }
@@ -10454,12 +10777,15 @@
 
     function upsertTimeCalculatorEntry(payload) {
         const existing = state.timeCalculatorEntries.find((entry) => entry.itemHrid === payload.itemHrid);
+        const itemType = getTimeCalculatorEntryType(payload.itemHrid);
+        const isRefinement = itemType === "refinement_chest";
+        const isChest = itemType === "chest" || isRefinement;
         if (existing) {
             existing.collapsed = typeof payload.collapsed === "boolean" ? payload.collapsed : Boolean(existing.collapsed);
-            existing.dungeonTier = payload.itemHrid && REFINEMENT_CHEST_ITEM_HRIDS.includes(payload.itemHrid)
+            existing.dungeonTier = isRefinement
                 ? normalizeDungeonTier(payload.dungeonTier || existing.dungeonTier || 1)
                 : 0;
-            existing.partyCount = payload.itemHrid && (DUNGEON_CHEST_ITEM_HRIDS.includes(payload.itemHrid) || REFINEMENT_CHEST_ITEM_HRIDS.includes(payload.itemHrid))
+            existing.partyCount = isChest
                 ? normalizeDungeonPartyCount(payload.partyCount || existing.partyCount || 5)
                 : 5;
             existing.runMinutes = parseNonNegativeDecimal(payload.runMinutes);
@@ -10472,10 +10798,10 @@
             id: payload.id || `entry-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             itemHrid: payload.itemHrid,
             collapsed: typeof payload.collapsed === "boolean" ? payload.collapsed : false,
-            dungeonTier: payload.itemHrid && REFINEMENT_CHEST_ITEM_HRIDS.includes(payload.itemHrid)
+            dungeonTier: isRefinement
                 ? normalizeDungeonTier(payload.dungeonTier || 1)
                 : 0,
-            partyCount: payload.itemHrid && (DUNGEON_CHEST_ITEM_HRIDS.includes(payload.itemHrid) || REFINEMENT_CHEST_ITEM_HRIDS.includes(payload.itemHrid))
+            partyCount: isChest
                 ? normalizeDungeonPartyCount(payload.partyCount || 5)
                 : 5,
             runMinutes: parseNonNegativeDecimal(payload.runMinutes),
@@ -10487,6 +10813,7 @@
     }
 
     function getConfiguredTimeCalculatorEntry(itemHrid) {
+        if (!isTimeCalculatorSupportedItem(itemHrid)) return null;
         return getConfiguredTimeCalculatorEntryMap().get(itemHrid) || null;
     }
 
@@ -10533,8 +10860,11 @@
         }
         const { foods, drinks } = buildSimulatorConsumables(matched.consumables);
         let importedCount = 0;
-        const chestItemHrid = mappedChestItemHrid || "";
-        const chestConfig = chestItemHrid ? DUNGEON_CHEST_CONFIG[chestItemHrid] : null;
+        const chestItemHrid = mappedChestItemHrid || (matched.nonRandomDrops || []).map((drop) => {
+            const itemHrid = drop?.itemHrid || findItemHridByDisplayName(drop?.name);
+            return getTimeCalculatorEntryType(itemHrid).endsWith("chest") ? getBaseDungeonChestHrid(itemHrid) : "";
+        }).find(Boolean) || "";
+        const chestConfig = getDungeonTimeCatalog().chests[chestItemHrid];
         const inferredRefinementTier = inferSimulatorRefinementTierFromDrops(matched.nonRandomDrops);
         const dungeonTier = Math.max(
             parseSimulatorDungeonTierValue(snapshot?.dungeonTier, snapshot?.dungeonName),
@@ -10579,13 +10909,13 @@
 
         const durationHours = Math.max(0.0001, parseNonNegativeDecimal(matched.durationHours || 24));
         for (const drop of matched.nonRandomDrops || []) {
-            const fragmentHrid = drop?.itemHrid || findItemHridByDisplayName(drop.name);
-            if (!KEY_FRAGMENT_ITEM_HRIDS.includes(fragmentHrid)) {
+            const itemHrid = drop?.itemHrid || findItemHridByDisplayName(drop?.name);
+            if (!getDungeonTimeCatalog().combatDrops.has(itemHrid) || !(parseNonNegativeDecimal(drop.count) > 0)) {
                 continue;
             }
             upsertTimeCalculatorEntry({
                 id: `fragment-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-                itemHrid: fragmentHrid,
+                itemHrid,
                 runMinutes: 0,
                 quantityPer24h: parseNonNegativeDecimal(drop.count) * (24 / durationHours),
                 foods: foods.map((item) => ({ ...item, id: `food-${Date.now()}-${Math.random().toString(36).slice(2, 6)}` })),
@@ -10628,7 +10958,7 @@
             if (!Number.isFinite(itemSeconds) || itemSeconds <= 0) {
                 return total;
             }
-            const hours = itemType === "fragment" ? 24 : (runMinutes / 60);
+            const hours = itemType === "combat_drop" ? 24 : (runMinutes / 60);
             return total + itemSeconds * parseNonNegativeDecimal(item.perHour) * hours;
         }, 0);
         const drinkSeconds = (entry?.drinks || []).reduce((total, item) => {
@@ -10636,11 +10966,11 @@
             if (!Number.isFinite(itemSeconds) || itemSeconds <= 0) {
                 return total;
             }
-            const hours = itemType === "fragment" ? 24 : (runMinutes / 60);
+            const hours = itemType === "combat_drop" ? 24 : (runMinutes / 60);
             return total + itemSeconds * parseNonNegativeDecimal(item.perHour) * hours;
         }, 0);
-        if (itemType === "fragment") {
-            const expectedChestCount = Math.max(0.0001, quantityPer24h);
+        if (itemType === "combat_drop") {
+            const hasYield = quantityPer24h > 0;
             const baseSeconds = 24 * 60 * 60;
             const totalSeconds = baseSeconds + foodSeconds + drinkSeconds;
             return {
@@ -10648,17 +10978,17 @@
                 runMinutes,
                 runSeconds,
                 quantityPer24h,
-                failureReason: dungeonEntryKeyFailureReason,
+                failureReason: hasYield ? "" : getMissingConfiguredTimeReason(entry.itemHrid),
                 dungeonEntryKeyHrid,
                 dungeonEntryKeySeconds: Number.isFinite(dungeonEntryKeySeconds) ? dungeonEntryKeySeconds : 0,
                 dungeonEntryKeyContributionSeconds: 0,
                 foodSeconds,
-                foodContributionSeconds: totalSeconds > 0 ? (foodSeconds / expectedChestCount) : 0,
+                foodContributionSeconds: hasYield ? foodSeconds / quantityPer24h : 0,
                 drinkSeconds,
-                drinkContributionSeconds: totalSeconds > 0 ? (drinkSeconds / expectedChestCount) : 0,
+                drinkContributionSeconds: hasYield ? drinkSeconds / quantityPer24h : 0,
                 totalSeconds,
-                expectedChestCount,
-                secondsPerChest: totalSeconds / expectedChestCount,
+                expectedChestCount: quantityPer24h,
+                secondsPerChest: hasYield ? totalSeconds / quantityPer24h : 0,
                 dungeonTier: 0,
                 partyCount,
                 partyMultiplier: 1,
@@ -10674,7 +11004,7 @@
         const baseSeconds = runSeconds + foodSeconds + drinkSeconds + dungeonEntryKeySeconds;
         if (itemType === "refinement_chest") {
             const dungeonTier = normalizeDungeonTier(entry?.dungeonTier || 1);
-            const refinementBaseCount = getRefinementExpectedCountByTier(dungeonTier);
+            const refinementBaseCount = getRefinementExpectedCountByTier(dungeonTier, entry.itemHrid);
             if (!refinementBaseCount) {
                 return {
                     itemType,
@@ -10790,7 +11120,8 @@
                     chestQuantityMultiplier,
                 };
             }
-            const normalExpectedCount = chestQuantityMultiplier;
+            const normalExpectedCount = chestQuantityMultiplier *
+                (getExpectedDropCount(getDungeonChestConfigByAnyItem(entry.itemHrid)?.normalReward) || 1);
             const refinementExpectedCount = Math.max(0.0001, refinementBaseCount * chestQuantityMultiplier);
             const baseChestRunSeconds = Math.max(0, Number(baseChestSummary.runSeconds || 0));
             const baseChestFoodSeconds = Math.max(0, Number(baseChestSummary.foodSeconds || 0));
@@ -10868,7 +11199,8 @@
             };
         }
 
-        const expectedChestCount = chestQuantityMultiplier;
+        const expectedChestCount = chestQuantityMultiplier *
+            (getExpectedDropCount(getDungeonChestConfigByAnyItem(entry.itemHrid)?.normalReward) || 1);
         return {
             itemType,
             runMinutes,
@@ -11227,28 +11559,29 @@
         collapsedSummary.style.fontSize = "0.82rem";
         collapsedSummary.style.lineHeight = "1.35";
         collapsedSummary.style.textAlign = "left";
-        collapsedSummary.textContent = summary.itemType === "fragment"
-            ? `${isZh ? "获得一个耗时" : "Time per fragment"}：${formatAutoDuration(summary.secondsPerChest)}`
+        collapsedSummary.textContent = summary.itemType === "combat_drop"
+            ? `${isZh ? "获得一个耗时" : "Time per item"}：${formatAutoDuration(summary.secondsPerChest)}`
             : `${isZh ? "获得一个耗时" : "Time per chest"}：${formatAutoDuration(summary.secondsPerChest)}`;
         card.appendChild(collapsedSummary);
         /*
-        collapsedSummary.textContent = summary.itemType === "fragment"
-            ? `${isZh ? "鑾峰緱涓€涓€楁椂" : "Time per fragment"}锛?{formatAutoDuration(summary.secondsPerChest)}`
+        collapsedSummary.textContent = summary.itemType === "combat_drop"
+            ? `${isZh ? "鑾峰緱涓€涓€楁椂" : "Time per item"}锛?{formatAutoDuration(summary.secondsPerChest)}`
             : summary.itemType === "refinement_chest"
                 ? `${isZh ? "鑾峰緱涓€涓簿鐐煎疂绠辨椂闂? : "Time per refinement chest"}锛?{formatAutoDuration(summary.secondsPerChest)}`
                 : `${isZh ? "鑾峰緱涓€涓€楁椂" : "Time per chest"}锛?{formatAutoDuration(summary.secondsPerChest)}`;
 
         */
-        collapsedSummary.textContent = summary.itemType === "fragment"
-            ? `Time per fragment: ${formatAutoDuration(summary.secondsPerChest)}`
+        collapsedSummary.textContent = summary.itemType === "combat_drop"
+            ? `Time per item: ${formatAutoDuration(summary.secondsPerChest)}`
             : summary.itemType === "refinement_chest"
                 ? `Time per refinement chest: ${formatAutoDuration(summary.secondsPerChest)}`
                 : `Time per chest: ${formatAutoDuration(summary.secondsPerChest)}`;
-        collapsedSummary.textContent = summary.itemType === "fragment"
-            ? `${isZh ? "\u83b7\u5f97\u4e00\u4e2a\u788e\u7247\u8017\u65f6" : "Time per fragment"}: ${formatAutoDuration(summary.secondsPerChest)}`
+        collapsedSummary.textContent = summary.itemType === "combat_drop"
+            ? `${isZh ? "\u5355\u4e2a\u8017\u65f6" : "Time per item"}: ${formatAutoDuration(summary.secondsPerChest)}`
             : summary.itemType === "refinement_chest"
                 ? `${isZh ? "\u83b7\u5f97\u4e00\u4e2a\u7cbe\u70bc\u7bb1\u5b50\u8017\u65f6" : "Time per refinement chest"}: ${formatAutoDuration(summary.secondsPerChest)}`
                 : `${isZh ? "\u83b7\u5f97\u4e00\u4e2a\u5b9d\u7bb1\u8017\u65f6" : "Time per chest"}: ${formatAutoDuration(summary.secondsPerChest)}`;
+        if (summary.failureReason) collapsedSummary.textContent = summary.failureReason;
 
         if (entry.collapsed) {
             return card;
@@ -11263,11 +11596,11 @@
         card.appendChild(timeRow);
 
         const timeLabel = document.createElement("div");
-        timeLabel.textContent = summary.itemType === "fragment"
-            ? (isZh ? "24小时碎片数量" : "24h fragment qty")
+        timeLabel.textContent = summary.itemType === "combat_drop"
+            ? (isZh ? "24小时产量" : "24h yield")
             : (isZh ? "单次地牢时间(分钟)" : "Dungeon time (min)");
-        timeLabel.textContent = summary.itemType === "fragment"
-            ? (isZh ? "24\u5c0f\u65f6\u788e\u7247\u6570\u91cf" : "24h fragment qty")
+        timeLabel.textContent = summary.itemType === "combat_drop"
+            ? (isZh ? "24\u5c0f\u65f6\u4ea7\u91cf" : "24h yield")
             : (isZh ? "\u5355\u6b21\u5730\u7262\u65f6\u95f4(\u5206\u949f)" : "Dungeon time (min)");
         timeLabel.style.flex = "1";
         timeRow.appendChild(timeLabel);
@@ -11277,7 +11610,7 @@
         timeInput.min = "0";
         timeInput.step = "any";
         timeInput.inputMode = "decimal";
-        timeInput.value = String(parseNonNegativeDecimal(summary.itemType === "fragment" ? entry.quantityPer24h || 0 : entry.runMinutes || 0));
+        timeInput.value = String(parseNonNegativeDecimal(summary.itemType === "combat_drop" ? entry.quantityPer24h || 0 : entry.runMinutes || 0));
         timeInput.style.background = "#dde2f8";
         timeInput.style.color = "#000000";
         timeInput.style.border = "none";
@@ -11286,12 +11619,12 @@
         timeInput.style.width = "96px";
         let lastCommittedTimeValue = timeInput.value;
         const commitTimeInput = () => {
-            if (summary.itemType === "fragment") {
+            if (summary.itemType === "combat_drop") {
                 entry.quantityPer24h = parseNonNegativeDecimal(timeInput.value);
             } else {
                 entry.runMinutes = parseNonNegativeDecimal(timeInput.value);
             }
-            timeInput.value = String(summary.itemType === "fragment" ? entry.quantityPer24h : entry.runMinutes);
+            timeInput.value = String(summary.itemType === "combat_drop" ? entry.quantityPer24h : entry.runMinutes);
             lastCommittedTimeValue = timeInput.value;
             saveTimeCalculatorData();
             if (document.activeElement === timeInput) {
@@ -11395,9 +11728,9 @@
         summaryBlock.style.fontSize = "0.78rem";
         summaryBlock.style.lineHeight = "1.35";
         summaryBlock.style.textAlign = "left";
-        summaryBlock.innerHTML = summary.itemType === "fragment"
+        summaryBlock.innerHTML = summary.itemType === "combat_drop"
             ? [
-                `${isZh ? "单碎片时间" : "Time/fragment"}：${formatAutoDuration(summary.secondsPerChest)}`,
+                `${isZh ? "单碎片时间" : "Time/item"}：${formatAutoDuration(summary.secondsPerChest)}`,
                 `${isZh ? "食物时间" : "Food time"}：${formatAutoDuration(summary.foodSeconds)}`,
                 `${isZh ? "饮料时间" : "Drink time"}：${formatAutoDuration(summary.drinkSeconds)}`,
             ].join("<br>")
@@ -11409,9 +11742,9 @@
                 `${isZh ? "饮料时间" : "Drink time"}：${formatAutoDuration(summary.drinkSeconds)}`,
             ].join("<br>");
         card.appendChild(summaryBlock);
-        summaryBlock.innerHTML = summary.itemType === "fragment"
+        summaryBlock.innerHTML = summary.itemType === "combat_drop"
             ? [
-                `${isZh ? "\u5355\u788e\u7247\u65f6\u95f4" : "Time/fragment"}: ${formatAutoDuration(summary.secondsPerChest)}`,
+                `${isZh ? "\u5355\u4e2a\u8017\u65f6" : "Time/item"}: ${formatAutoDuration(summary.secondsPerChest)}`,
                 `${isZh ? "\u98df\u7269\u65f6\u95f4" : "Food time"}: ${formatAutoDuration(summary.foodSeconds)}`,
                 `${isZh ? "\u996e\u6599\u65f6\u95f4" : "Drink time"}: ${formatAutoDuration(summary.drinkSeconds)}`,
             ].join("<br>")
@@ -11420,7 +11753,7 @@
                 `${isZh ? "\u98df\u7269\u65f6\u95f4" : "Food time"}: ${formatAutoDuration(summary.foodContributionSeconds || 0)}`,
                 `${isZh ? "\u996e\u6599\u65f6\u95f4" : "Drink time"}: ${formatAutoDuration(summary.drinkContributionSeconds || 0)}`,
             ].join("<br>");
-        if (summary.itemType !== "fragment") {
+        if (summary.itemType !== "combat_drop") {
             summaryBlock.innerHTML = [
                 `${isZh ? "鍦扮墷閽ュ寵鏃堕棿" : "Entry key time"}锛?{formatAutoDuration(summary.dungeonEntryKeyContributionSeconds || 0)}`,
                 `${isZh ? "椋熺墿鏃堕棿" : "Food time"}锛?{formatAutoDuration(summary.foodContributionSeconds || 0)}`,
@@ -11428,9 +11761,9 @@
             ].join("<br>");
         }
 
-        summaryBlock.innerHTML = summary.itemType === "fragment"
+        summaryBlock.innerHTML = summary.itemType === "combat_drop"
             ? [
-                `${isZh ? "\u5355\u788e\u7247\u65f6\u95f4" : "Time/fragment"}: ${formatAutoDuration(summary.secondsPerChest)}`,
+                `${isZh ? "\u5355\u4e2a\u8017\u65f6" : "Time/item"}: ${formatAutoDuration(summary.secondsPerChest)}`,
                 `${isZh ? "\u98df\u7269\u65f6\u95f4" : "Food time"}: ${formatAutoDuration(summary.foodSeconds)}`,
                 `${isZh ? "\u996e\u6599\u65f6\u95f4" : "Drink time"}: ${formatAutoDuration(summary.drinkSeconds)}`,
             ].join("<br>")
@@ -11958,7 +12291,7 @@
 
         addControls.appendChild(createTimeCalculatorSearchControl(
             getTimeCalculatorItemOptions(),
-            isZh ? "搜索宝箱或钥匙碎片..." : "Search chest or key fragment...",
+            isZh ? "搜索宝箱或钥匙碎片..." : "Search chests or combat drops...",
             isZh ? "加入" : "Add",
             (itemHrid) => {
                 if (state.timeCalculatorEntries.some((entry) => entry.itemHrid === itemHrid)) {
@@ -11968,7 +12301,7 @@
                     id: `chest-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
                     itemHrid,
                     collapsed: false,
-                    dungeonTier: REFINEMENT_CHEST_ITEM_HRIDS.includes(itemHrid) ? 1 : 0,
+                    dungeonTier: getTimeCalculatorEntryType(itemHrid) === "refinement_chest" ? 1 : 0,
                     partyCount: 5,
                     runMinutes: 0,
                     quantityPer24h: 0,
@@ -11991,7 +12324,7 @@
 
         const addSearchInput = addControls.querySelector("input");
         if (addSearchInput) {
-            addSearchInput.placeholder = isZh ? "\u641c\u7d22\u5b9d\u7bb1/\u7cbe\u70bc\u7bb1\u5b50/\u94a5\u5319\u788e\u7247..." : "Search chest or key fragment...";
+            addSearchInput.placeholder = isZh ? "\u641c\u7d22\u5b9d\u7bb1\u6216\u6218\u6597\u6389\u843d..." : "Search chests or combat drops...";
         }
         const addSearchButton = addControls.querySelector("button");
         if (addSearchButton) {
@@ -12004,7 +12337,9 @@
         entriesHost.style.flexDirection = "column";
         container.appendChild(entriesHost);
         for (const entry of state.timeCalculatorEntries) {
-            entriesHost.appendChild(createTimeCalculatorEntryCard(entry));
+            if (isTimeCalculatorSupportedItem(entry.itemHrid)) {
+                entriesHost.appendChild(createTimeCalculatorEntryCard(entry));
+            }
         }
         enableTimeCalculatorPointerSort(entriesHost);
     }
@@ -13404,8 +13739,15 @@
             }
         }
         const seconds = calculateItemSeconds(itemHrid);
-        const zeroTimeDungeonMaterial = seconds === 0 && DUNGEON_MATERIAL_ITEM_HRIDS.has(itemHrid) &&
+        const zeroTimeDungeonMaterial = seconds === 0 && getDungeonTimeCatalog().materials.has(itemHrid) &&
             !ZERO_TIME_COMBAT_ESSENCE_HRIDS.has(itemHrid) ? getStructuredDungeonMaterialBreakdown(itemHrid) : null;
+        const zeroTimeTransmute = seconds === 0 && !zeroTimeDungeonMaterial && !findActionForItem(itemHrid)
+            ? getCombatMaterialTransmuteTimePlan(itemHrid) : null;
+        if (zeroTimeTransmute?.unitSeconds === 0) {
+            const data = { itemHrid, seconds, structuredBreakdown: zeroTimeTransmute };
+            state.itemTooltipDataCache.set(cacheKey, data);
+            return data;
+        }
         if (!zeroTimeDungeonMaterial && (!Number.isFinite(seconds) || seconds <= 0)) {
             let data = null;
             if (skillingScrollText) {
@@ -13476,6 +13818,10 @@
     }
 
     function hideIctimeDetailPanel() {
+        if (state.detailVisibilityFrame) {
+            cancelAnimationFrame(state.detailVisibilityFrame);
+            state.detailVisibilityFrame = 0;
+        }
         state.detailPanelRequestId += 1;
         state.detailPanel?.remove();
         state.detailPanel = null;
@@ -13483,13 +13829,18 @@
         state.activeBattleLootItemHrid = "";
     }
 
-    function isIctimeTooltipVisible(tooltip) {
-        if (!tooltip?.isConnected || tooltip.getClientRects().length === 0) return false;
+    function getVisibleIctimeTooltipRect(tooltip) {
+        if (!tooltip?.isConnected) return null;
+        const rect = tooltip.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return null;
         const style = getComputedStyle(tooltip);
         const opacity = Number.parseFloat(style.opacity);
-        if (style.display === "none" || style.visibility === "hidden" || (Number.isFinite(opacity) && opacity <= 0.01)) return false;
-        const rect = tooltip.getBoundingClientRect();
-        return rect.width > 0 && rect.height > 0;
+        if (style.visibility === "hidden" || (Number.isFinite(opacity) && opacity <= 0.01)) return null;
+        return rect;
+    }
+
+    function isIctimeTooltipVisible(tooltip) {
+        return Boolean(getVisibleIctimeTooltipRect(tooltip));
     }
 
     function closeStaleAutoDetailPanel() {
@@ -13497,10 +13848,18 @@
         if (!isIctimeTooltipVisible(state.activeDetailTooltip)) hideIctimeDetailPanel();
     }
 
+    function queueIctimeDetailVisibilityCheck() {
+        if (state.detailVisibilityFrame || !state.detailPanel || state.detailShortcutHeld || !isAutoShowTimePanelEnabled()) return;
+        state.detailVisibilityFrame = requestAnimationFrame(() => {
+            state.detailVisibilityFrame = 0;
+            closeStaleAutoDetailPanel();
+        });
+    }
+
     function positionIctimeDetailPanel(panel, tooltip) {
-        if (!panel?.isConnected || !isIctimeTooltipVisible(tooltip)) return false;
-        const rect = tooltip.getBoundingClientRect();
-        if (rect.left <= 1 && rect.top <= 1) return false;
+        if (!panel?.isConnected) return false;
+        const rect = getVisibleIctimeTooltipRect(tooltip);
+        if (!rect || rect.left <= 1 && rect.top <= 1) return false;
         const gap = 10;
         const columnCount = Math.max(1, Number(panel.dataset.ictimeColumnCount || (panel.dataset.ictimeWide === "true" ? 2 : 1)) || 1);
         const desiredWidth = columnCount >= 3 ? 1170 : columnCount === 2 ? 780 : 390;
@@ -13751,8 +14110,27 @@
         }
         if (breakdown.kind === "combat_material_transmute") {
             appendIctimeMetricGrid(panel, breakdown);
+            if (breakdown.netSeconds <= 0) {
+                const lostSeconds = -breakdown.netSeconds;
+                const lossTime = lostSeconds > 0 && lostSeconds < 0.01
+                    ? `${formatPreciseNumber(lostSeconds)}${isZh ? "秒" : " s"}`
+                    : formatAutoDuration(lostSeconds);
+                appendIctimeRowsSection(panel, lostSeconds > 0
+                    ? (isZh ? "转化会亏损时间" : "Transmutation loses time")
+                    : (isZh ? "转化无净收益" : "Transmutation breaks even"), [{
+                    name: lostSeconds > 0
+                        ? (isZh ? "每个材料净亏损" : "Net time lost per item")
+                        : (isZh ? "每个材料净收益" : "Net gain per item"),
+                    value: lossTime,
+                    color: "#ffbc7d",
+                }], "#ffbc7d");
+            }
             const sourceName = getSafePanelItemName(breakdown.sourceHrid);
-            const targetName = getSafePanelItemName(breakdown.targetHrid);
+            const output = breakdown.poolOutput;
+            const targetName = output
+                ? output.rewards.map(({ itemHrid }) => getSafePanelItemName(itemHrid)).join(" / ") ||
+                    (isZh ? "同组材料" : "Materials in the same pool")
+                : getSafePanelItemName(breakdown.targetHrid);
             const catalystName = breakdown.catalystHrid
                 ? getSafePanelItemName(breakdown.catalystHrid)
                 : (isZh ? "无催化剂" : "No catalyst");
@@ -13766,8 +14144,32 @@
                     catalystName,
                     `${isZh ? "成功率" : "Success"} ${formatPercent(breakdown.success * 100, 2)}`,
                 ].filter(Boolean).join(" · "),
-                value: formatAutoDuration(breakdown.unitSeconds),
+                value: breakdown.unitSeconds > 0 ? formatAutoDuration(breakdown.unitSeconds) : "",
             }], "#71d7a0");
+            if (output) {
+                const makeOutputRow = ({ itemHrid, count, unitSeconds }, recycled) => {
+                    const expectedCount = breakdown.success * count;
+                    const name = getSafePanelItemName(itemHrid);
+                    return {
+                        itemHrid,
+                        name: recycled
+                            ? (isZh ? `期望返还 ${name}` : `Expected return of ${name}`)
+                            : (isZh ? `${name}期望` : `Expected ${name}`),
+                        sub: `${formatPreciseNumber(expectedCount)} × ${formatAutoDuration(unitSeconds)}`,
+                        value: formatAutoDuration(expectedCount * unitSeconds),
+                    };
+                };
+                const rows = [
+                    ...output.rewards.map((reward) => makeOutputRow(reward, false)),
+                    ...output.recycled.map((reward) => makeOutputRow(reward, true)),
+                    {
+                        itemHrid: breakdown.catalystHrid,
+                        name: isZh ? "转化耗时（含茶和催化剂）" : "Transmutation time (including tea and catalyst)",
+                        value: formatAutoDuration(output.knownSeconds),
+                    },
+                ];
+                appendIctimeRowsSection(panel, isZh ? "每份转化消耗与产出" : "Transmutation per input batch", rows, "#8aa4ff");
+            }
             return true;
         }
         if (breakdown.kind === "sunstone") {
@@ -14295,18 +14697,18 @@
 
     function renderIctimeDungeonBreakdown(panel, breakdown) {
         appendIctimeMetricGrid(panel, breakdown);
-        const outputLabel = breakdown.itemType === "fragment" ? (isZh ? "24小时期望数量" : "Expected per 24h") : (isZh ? "每轮期望数量" : "Expected per run");
+        const outputLabel = breakdown.itemType === "combat_drop" ? (isZh ? "24小时期望数量" : "Expected per 24h") : (isZh ? "每轮期望数量" : "Expected per run");
         appendIctimeRowsSection(panel, isZh ? "地牢产出" : "Dungeon output", [{
             itemHrid: "",
             name: outputLabel,
-            sub: breakdown.itemType === "fragment"
+            sub: breakdown.itemType === "combat_drop"
                 ? (isZh ? "时间计算器中配置的每日数量" : "Configured daily quantity")
                 : `${isZh ? "队伍" : "Party"} ${breakdown.partyCount}${isZh ? "人" : ""} · ${isZh ? "宝箱倍率" : "Chest multiplier"} ×${formatNumber(breakdown.chestQuantityMultiplier)}`,
             value: formatNumber(breakdown.expectedCount),
             color: "#71d7a0",
         }], "#71d7a0");
         const rows = [];
-        rows.push({ itemHrid: "", name: breakdown.itemType === "fragment" ? (isZh ? "统计周期" : "Period") : (isZh ? "地牢用时" : "Dungeon time"), sub: breakdown.itemType === "fragment" ? (isZh ? "固定按24小时" : "Fixed 24 hours") : "", value: formatAutoDuration(breakdown.runSeconds || 86400), color: "#9fb5ff" });
+        rows.push({ itemHrid: "", name: breakdown.itemType === "combat_drop" ? (isZh ? "统计周期" : "Period") : (isZh ? "地牢用时" : "Dungeon time"), sub: breakdown.itemType === "combat_drop" ? (isZh ? "固定按24小时" : "Fixed 24 hours") : "", value: formatAutoDuration(breakdown.runSeconds || 86400), color: "#9fb5ff" });
         if (breakdown.entryKey) rows.push({ itemHrid: breakdown.entryKey.itemHrid, name: getSafePanelItemName(breakdown.entryKey.itemHrid), sub: isZh ? "入场钥匙成本 · 已计入宝箱倍率" : "Entry key cost · chest multiplier included", value: formatAutoDuration(breakdown.entryKey.totalSeconds), color: "#9fb5ff" });
         for (const item of breakdown.consumables || []) {
             const typeLabel = item.type === "food" ? (isZh ? "食物" : "Food") : (isZh ? "饮料" : "Drink");
@@ -14573,6 +14975,33 @@
         if (renderData.loadoutText) appendIctimeRowsSection(panel, isZh ? "来源与配装" : "Source and loadout", [{ itemHrid, name: isZh ? "当前计算来源" : "Current source", sub: renderData.loadoutText, value: "", color: "#9fb5ff" }], "#9fb5ff");
     }
 
+    function appendIctimeTeaRecommendation(panel, itemHrid, breakdown) {
+        const recommendation = getItemTeaRecommendation(itemHrid, breakdown);
+        if (!recommendation) return false;
+        const rows = recommendation.itemHrids.map((hrid) => ({
+            itemHrid: hrid, name: getSafePanelItemName(hrid),
+        }));
+        const saved = recommendation.savedSeconds;
+        const savedTime = saved < 0.01
+            ? `${formatPreciseNumber(saved)}${isZh ? "秒" : " s"}`
+            : formatAutoDuration(saved);
+        const current = formatAutoDuration(recommendation.currentSeconds);
+        const proposed = formatAutoDuration(recommendation.unitSeconds);
+        let comparison = `${current} → ${proposed}`;
+        if (current === proposed) {
+            const precision = Math.max(0, 1 - Math.floor(Math.log10(saved)));
+            comparison = `${recommendation.currentSeconds.toFixed(precision)} → ${recommendation.unitSeconds.toFixed(precision)}${isZh ? "秒" : " s"}`;
+        }
+        rows.push({
+            name: isZh ? "单件净耗时" : "Net time per item",
+            sub: comparison,
+            value: isZh ? `省 ${savedTime}` : `${savedTime} saved`,
+            color: "#71d7a0",
+        });
+        appendIctimeRowsSection(panel, isZh ? "推荐用茶" : "Recommended teas", rows, "#71d7a0");
+        return true;
+    }
+
     function renderIctimeDetailPanelContent(panel, itemHrid, renderData, displayedQuantity = 0) {
         panel.querySelectorAll("section, .ictime-detail-columns, .ictime-detail-page-tabs, .ictime-detail-pages, .ictime-quantity-total-card").forEach((section) => section.remove());
         panel.dataset.ictimeDisplayedQuantity = String(Number(displayedQuantity || 0));
@@ -14609,12 +15038,13 @@
         appendIctimeSupplementRows(supplementColumn, itemHrid, renderData);
         if (!renderData.structuredBreakdown) appendIctimeDetailSection(supplementColumn, isZh ? "其他" : "Other", renderData.extraText);
         const timeShareColumn = createIctimePanelColumn("ictime-detail-time-share");
+        const hasTeaRecommendation = appendIctimeTeaRecommendation(timeShareColumn, itemHrid, renderData.structuredBreakdown);
         const hasTimeShare = appendIctimeTimeShareSection(timeShareColumn, itemHrid, Number(renderData.enhancementLevel || 0));
-        const hasSupplements = Boolean(supplementColumn.children.length);
+        const hasThirdColumn = hasTeaRecommendation || hasTimeShare;
+        const hasSupplements = hasTeaRecommendation || Boolean(supplementColumn.children.length);
         supplementColumn.style.display = hasSupplements ? "block" : "none";
-        timeShareColumn.style.display = hasTimeShare ? "block" : "none";
-        if (hasTimeShare) columns.appendChild(timeShareColumn);
-        const columnCount = 1 + (hasSupplements ? 1 : 0) + (hasTimeShare ? 1 : 0);
+        if (hasThirdColumn) columns.appendChild(timeShareColumn);
+        const columnCount = 1 + (hasSupplements ? 1 : 0) + (hasThirdColumn ? 1 : 0);
         panel.dataset.ictimeWide = columnCount > 1 ? "true" : "false";
         panel.dataset.ictimeColumnCount = String(columnCount);
         columns.style.gridTemplateColumns = columnCount > 1 && window.innerWidth >= 920
@@ -14657,11 +15087,13 @@
     function showIctimeDetailPanel(tooltip) {
         if ((!state.detailShortcutHeld && !isAutoShowTimePanelEnabled()) || !tooltip?.isConnected) return;
         const tooltipHrid = tooltip.dataset.ictimeItemHrid || getItemHridFromTooltip(tooltip);
-        const itemHrid = !tooltipHrid && isAutoShowTimePanelEnabled() && state.lastHoveredItemHrid && Date.now() - state.lastHoveredItemAt < 1200
-            ? state.lastHoveredItemHrid
-            : tooltipHrid;
+        const itemHrid = tooltipHrid || (isAutoShowTimePanelEnabled() && getRecentHoveredItemHrid(1200));
         if (!itemHrid) return;
-        if (isAutoShowTimePanelEnabled() && state.lastHoveredItemHrid && Date.now() - state.lastHoveredItemAt < 1200 && state.lastHoveredItemHrid !== itemHrid) return;
+        const isOtherItemHovered = () => {
+            const hoveredHrid = getRecentHoveredItemHrid(1200);
+            return isAutoShowTimePanelEnabled() && hoveredHrid && hoveredHrid !== itemHrid;
+        };
+        if (isOtherItemHovered()) return;
         const enhancementLevel = getItemEnhancementLevelFromTooltip(tooltip);
         const panelKey = `${itemHrid}#${Math.max(0, Number(enhancementLevel || 0))}`;
         const calculationRevision = String(state.calculationRevision);
@@ -14677,6 +15109,10 @@
             return;
         }
         const cachedRenderData = state.itemTooltipDataCache.get(panelKey);
+        // Keep the automatic preview light while the pointer crosses items.
+        const hoverWait = !state.detailShortcutHeld && state.lastHoveredItemHrid === itemHrid
+            ? Math.max(0, 160 - (Date.now() - state.lastHoveredItemAt))
+            : 0;
         const tooltipItemName = Array.from(tooltip.querySelectorAll("div.ItemTooltipText_name__2JAHA span"))
             .map((node) => (node.textContent || "").trim())
             .find(Boolean) || "";
@@ -14719,7 +15155,9 @@
         state.activeBattleLootItemHrid = getBattleLootTooltipHrid(itemHrid);
         updateBattleLootPanelStatus(panel, itemHrid);
         const displayedQuantity = getTooltipDisplayedQuantity(tooltip);
-        if (cachedRenderData !== undefined) renderIctimeDetailPanelContent(panel, itemHrid, cachedRenderData, displayedQuantity);
+        if (cachedRenderData !== undefined && !hoverWait) {
+            renderIctimeDetailPanelContent(panel, itemHrid, cachedRenderData, displayedQuantity);
+        }
         const revealWhenPositioned = (attempt = 0) => {
             if (state.detailPanelRequestId !== requestId || !panel.isConnected) return;
             if (positionIctimeDetailPanel(panel, tooltip)) {
@@ -14729,16 +15167,16 @@
             if (attempt < 8) requestAnimationFrame(() => revealWhenPositioned(attempt + 1));
         };
         requestAnimationFrame(() => revealWhenPositioned());
-        if (cachedRenderData !== undefined) return;
+        if (cachedRenderData !== undefined && !hoverWait) return;
         setTimeout(() => {
             if ((!state.detailShortcutHeld && !isAutoShowTimePanelEnabled()) || state.detailPanelRequestId !== requestId || !panel.isConnected) return;
-            if (isAutoShowTimePanelEnabled() && state.lastHoveredItemHrid && state.lastHoveredItemHrid !== itemHrid) return;
-            const renderData = getTooltipRenderData(itemHrid, enhancementLevel);
+            if (isOtherItemHovered()) return;
+            const renderData = cachedRenderData ?? getTooltipRenderData(itemHrid, enhancementLevel);
             if ((!state.detailShortcutHeld && !isAutoShowTimePanelEnabled()) || state.detailPanelRequestId !== requestId || !panel.isConnected) return;
-            if (isAutoShowTimePanelEnabled() && state.lastHoveredItemHrid && state.lastHoveredItemHrid !== itemHrid) return;
+            if (isOtherItemHovered()) return;
             renderIctimeDetailPanelContent(panel, itemHrid, renderData, getTooltipDisplayedQuantity(tooltip));
             if (positionIctimeDetailPanel(panel, tooltip)) panel.style.visibility = "visible";
-        }, 30);
+        }, Math.max(cachedRenderData === undefined ? 30 : 0, hoverWait));
     }
 
     function decorateTooltip(tooltip) {
@@ -15037,6 +15475,7 @@
 
     const TASK_LIST_SELECTOR = '[class*="TasksPanel_taskList__"]';
     const TASK_ROW_SELECTOR = '[class*="RandomTask_randomTask__"]';
+    const TASK_DECORATION_SELECTOR = ".ictime-task-time, .mwi-personal-task-art, .mwi-personal-task-dungeons";
 
     function getTaskRowQuest(row) {
         const key = Reflect.ownKeys(row).find((name) => typeof name === "string" && name.startsWith("__reactFiber$"));
@@ -15135,10 +15574,11 @@
     }
 
     function queueTaskTimeRefresh() {
-        if (state.isShutDown || state.taskTimeRefreshFrame) return;
-        state.taskTimeRefreshFrame = requestAnimationFrame(() => {
-            state.taskTimeRefreshFrame = 0;
-            runUiGuarded("updateTaskTimeRows", updateTaskTimeRows);
+        if (state.isShutDown || state.taskTimeRefreshQueued) return;
+        state.taskTimeRefreshQueued = true;
+        queueMicrotask(() => {
+            state.taskTimeRefreshQueued = false;
+            if (!state.isShutDown) runUiGuarded("updateTaskTimeRows", updateTaskTimeRows);
         });
     }
 
@@ -15147,8 +15587,13 @@
         const observer = new MutationObserver((mutations) => {
             if (mutations.some((mutation) => {
                 const target = mutation.target instanceof Element ? mutation.target : mutation.target.parentElement;
-                if (target?.closest(".ictime-task-time")) return false;
-                if (target?.closest(TASK_LIST_SELECTOR)) return true;
+                if (target?.closest(TASK_DECORATION_SELECTOR)) return false;
+                if (target?.closest(TASK_LIST_SELECTOR)) {
+                    return mutation.type === "characterData" ||
+                        [...mutation.addedNodes, ...mutation.removedNodes].some(node =>
+                            node.nodeType === Node.TEXT_NODE || node instanceof Element &&
+                            !node.matches(TASK_DECORATION_SELECTOR));
+                }
                 return Array.from(mutation.addedNodes).some((node) =>
                     node instanceof Element && (node.matches(TASK_LIST_SELECTOR) || node.querySelector(TASK_LIST_SELECTOR)));
             })) queueTaskTimeRefresh();
@@ -15173,13 +15618,10 @@
                     }
                     if (addedNode.classList.contains("MuiTooltip-popper")) {
                         runUiGuarded("observeTooltips", () => decorateTooltip(addedNode));
-                        if ((state.detailShortcutHeld || isAutoShowTimePanelEnabled()) && addedNode.dataset.ictimeItemHrid) {
-                            showIctimeDetailPanel(addedNode);
-                        }
                     }
                 }
             }
-            closeStaleAutoDetailPanel();
+            queueIctimeDetailVisibilityCheck();
         });
         observer.observe(document.body, { childList: true, subtree: true });
         state.tooltipObserver = observer;
@@ -15221,8 +15663,6 @@
         state.isShutDown = true;
         state.taskTimeObserver?.disconnect();
         state.taskTimeObserver = null;
-        if (state.taskTimeRefreshFrame) cancelAnimationFrame(state.taskTimeRefreshFrame);
-        state.taskTimeRefreshFrame = 0;
         document.querySelectorAll(".ictime-task-time").forEach((node) => node.remove());
         state.tooltipObserver?.disconnect();
         state.tooltipObserver = null;
@@ -15295,12 +15735,11 @@
                         invalidateDetailPanelForHoveredItem(state.lastHoveredItemHrid);
                         queueTooltipRefresh();
                     }
-                    queueMicrotask(closeStaleAutoDetailPanel);
+                    queueIctimeDetailVisibilityCheck();
                 });
             }, { capture: true, passive: true, signal: state.eventAbortController.signal });
-            document.addEventListener("mouseout", () => {
-                requestAnimationFrame(closeStaleAutoDetailPanel);
-            }, { capture: true, passive: true, signal: state.eventAbortController.signal });
+            document.addEventListener("mouseout", queueIctimeDetailVisibilityCheck,
+                { capture: true, passive: true, signal: state.eventAbortController.signal });
             document.addEventListener("input", enhancingEventHandler, { capture: true, signal: state.eventAbortController.signal });
             document.addEventListener("change", enhancingEventHandler, { capture: true, signal: state.eventAbortController.signal });
             document.addEventListener("click", enhancingEventHandler, { capture: true, signal: state.eventAbortController.signal });
@@ -15334,7 +15773,7 @@
                     state.detailShortcutHeld = false;
                     if (!isAutoShowTimePanelEnabled()) hideIctimeDetailPanel();
                 }
-                if (isAutoShowTimePanelEnabled()) requestAnimationFrame(closeStaleAutoDetailPanel);
+                queueIctimeDetailVisibilityCheck();
             }, { capture: true, passive: true, signal: state.eventAbortController.signal });
             window.addEventListener("blur", () => {
                 state.detailShortcutHeld = false;
@@ -15413,6 +15852,7 @@
         getItemCalculationDetail,
         getTooltipRenderData,
         getStructuredTooltipBreakdown,
+        getItemTeaRecommendation,
         getConsumableValueDetailNormalized,
         getConfiguredTimeCalculatorEntry,
         showIctimeDetailPanel,

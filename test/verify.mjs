@@ -740,7 +740,7 @@ for (const marker of [
     "normalizeCombatZoneEntry",
     "applySimTierWinnerToZone",
     "computeZoneBestDropsForParty1",
-    "KEY_FRAGMENT_ITEM_HRIDS.includes(itemHrid)",
+    "getDungeonTimeCatalog().combatDrops.has(itemHrid)",
     "chestKeyHrid",
     "bindImeDebouncedInput",
     "wrapClearableSearchInput",
@@ -1253,6 +1253,13 @@ for (const marker of [
 
     const calcFnBlock = extract("function calculateItemSeconds(itemHrid, stack = new Set(), grossGathering = false)", "    function formatSignedPercent");
     let mockCombatDropSec = null;
+    let mockDragonFragSec = null;
+    let mockCombatTransmutePlan = null;
+    const test21DungeonCatalog = {
+        combatDrops: new Set(["/items/dragon_key_fragment"]),
+        materials: new Set(),
+        relatedItems: new Set(),
+    };
     const test21Actions = new Map([
         ["/items/test_gobo_hat", {
             hrid: "/actions/tailoring/test_gobo_hat",
@@ -1275,6 +1282,7 @@ for (const marker of [
         processingOffsetsCache: new Map(),
         itemDetailMap: {
             "/items/gobo_rag": { name: "Gobo Rag" },
+            "/items/dragon_key_fragment": { name: "Dragon Key Fragment" },
             "/items/test_gobo_hat": { name: "Test Gobo Hat" },
             "/items/coin": { name: "Coin" },
             "/items/labyrinth_essence": { name: "Labyrinth Essence" },
@@ -1292,15 +1300,15 @@ for (const marker of [
         "TASK_SHOP_VALUE_ITEM_HRIDS", "getTaskShopTimePlan",
         "LOOT_CONTAINER_HRIDS", "LABYRINTH_TOKEN_HRID", "getLabyrinthTokenTimePlan", "getLootContainerTimePlan",
         "getConfiguredTimeCalculatorEntry", "getTimeCalculatorEntrySummary",
-        "KEY_FRAGMENT_ITEM_HRIDS", "getCombatZoneDropTimePlan",
+        "getDungeonTimeCatalog", "getCombatZoneDropTimePlan",
         "isTimeCalculatorSupportedItem", "getMissingConfiguredTimeReason",
         "getGeneralShopPurchaseTimeInfo", "getGeneralShopPurchaseInfo",
-        "getDungeonMaterialPlan", "DUNGEON_MATERIAL_ITEM_HRIDS",
+        "getDungeonMaterialPlan",
         "getFixedDecomposePlan", "FIXED_DECOMPOSE_SOURCE_RULES",
         "getRareChainTimePlan", "getFixedTransmutePlan", "FIXED_TRANSMUTE_SOURCE_RULES",
         "getFixedAttachedRareTooltipPlan", "FIXED_ATTACHED_RARE_TOOLTIP_SOURCE_RULES",
         "getEssenceDecomposePlan", "ESSENCE_DECOMPOSE_RULES",
-        "findActionForItem", "DUNGEON_RELATED_ITEM_HRIDS",
+        "findActionForItem",
         "getCombatMaterialTransmuteTimePlan",
         "LABYRINTH_SHOE_ZERO_ENHANCEMENT_MATERIAL_ITEM_HRIDS", "getLocalizedItemName",
         "calculateProcessingPair", "getActionSummary", "PROCESSABLE_ITEM_MAP", "SPECIAL_GATHERING_BYPRODUCTS", "isProductionAction",
@@ -1341,14 +1349,21 @@ for (const marker of [
         () => null,
         () => null,
         () => ({}),
-        [],
-        (hrid) => (hrid === "/items/gobo_rag" && mockCombatDropSec != null ? { kind: "combat_zone_drop", secondsPerItem: mockCombatDropSec } : null),
+        () => test21DungeonCatalog,
+        (hrid) => {
+            if (hrid === "/items/gobo_rag" && mockCombatDropSec != null) {
+                return { kind: "combat_zone_drop", secondsPerItem: mockCombatDropSec };
+            }
+            if (hrid === "/items/dragon_key_fragment" && mockDragonFragSec != null) {
+                return { kind: "combat_zone_drop", secondsPerItem: mockDragonFragSec };
+            }
+            return null;
+        },
         () => false,
         (hrid) => `missing ${hrid}`,
         () => null,
         () => null,
         () => null,
-        new Set(),
         () => null,
         {},
         () => null,
@@ -1359,8 +1374,7 @@ for (const marker of [
         () => null,
         {},
         (hrid) => test21Actions.get(hrid) || null,
-        new Set(),
-        () => null,
+        () => mockCombatTransmutePlan,
         new Set(["/items/labyrinth_essence"]),
         (hrid, fallback) => fallback || hrid,
         () => null,
@@ -1414,6 +1428,59 @@ for (const marker of [
     assertClose("Crafted item after combat EPH configured (s)", hatPriced, 250, 1e-6);
 
     console.log("  [PASS CHECK] Unconfigured combat/special materials priced as infinite (null / ∞) & exempt items preserved");
+
+    // 22. Verify upstream ICTime v1.0.43 rebase + multiplicative catalyst & infinite-time protections
+    if (!src.includes("// @version      1.0.43-mod.1") || !src.includes('window.__ICTIME_VERSION__ = "1.0.43-mod.1"')) {
+        throw new Error("Expected version 1.0.43-mod.1 metadata in dist/ICTime.user.js");
+    }
+    for (const marker1043 of [
+        "function getDungeonTimeCatalog()",
+        "function getItemTeaRecommendation(",
+        "function buildCombatMaterialPoolTimePlans(",
+        'dragon: "巨龙"',
+        "SkillAction_skillAction__",
+        "queueIctimeDetailVisibilityCheck",
+        "getDynamicFlatDungeonGroups",
+    ]) {
+        if (!src.includes(marker1043)) {
+            throw new Error(`Missing upstream v1.0.43 / merged marker in bundle: ${marker1043}`);
+        }
+    }
+    for (const forbiddenFlat of [
+        "getAlchemyTransmuteSuccessChance(sourceHrid, summary) + catalystBonus",
+        "getAlchemyTransmuteSuccessChance(sourceHrid, withoutTea) + catalystBonus",
+        "+ getAlchemyTransmuteCatalystSuccessBonus(",
+    ]) {
+        if (src.includes(forbiddenFlat)) {
+            throw new Error(`Found unpatched flat catalyst addition from upstream 1.0.43: ${forbiddenFlat}`);
+        }
+    }
+
+    // Unprofitable 1.0.43 combat transmute pool/plan ({ netSeconds: -12, unitSeconds: 0 }) must still price as null (∞)
+    mockCombatDropSec = null;
+    mockCombatTransmutePlan = { kind: "combat_material_transmute", netSeconds: -12, unitSeconds: 0 };
+    test21State.itemTimeCache.clear();
+    test21State.itemFailureReasonCache.clear();
+    const unprofRag = calcItemSeconds21("/items/gobo_rag");
+    if (unprofRag !== null) {
+        throw new Error(`Expected unprofitable transmute plan (unitSeconds=0) to fall back to null (∞), got ${unprofRag}`);
+    }
+    mockCombatTransmutePlan = null;
+
+    // Dynamic key fragment (dragon_key_fragment) requires Combat EPH (null without EPH, finite with EPH)
+    test21State.itemTimeCache.clear();
+    test21State.itemFailureReasonCache.clear();
+    const dragonMissing = calcItemSeconds21("/items/dragon_key_fragment");
+    if (dragonMissing !== null) {
+        throw new Error(`Expected unconfigured dragon_key_fragment to return null, got ${dragonMissing}`);
+    }
+    mockDragonFragSec = 450;
+    test21State.itemTimeCache.clear();
+    test21State.itemFailureReasonCache.clear();
+    const dragonPriced = calcItemSeconds21("/items/dragon_key_fragment");
+    assertClose("Dynamic dragon_key_fragment with Combat EPH (s)", dragonPriced, 450, 1e-6);
+
+    console.log("  [PASS CHECK] Upstream v1.0.43 improvements merged cleanly with mod protections");
 }
 
 console.log("\nALL REFACTORED ICTIME-MOD VERIFICATION TESTS PASSED!");

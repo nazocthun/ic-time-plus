@@ -47,7 +47,7 @@ code = replaceExact(
 // @name:en      ICTime
 // @name:zh-CN   ICTime 时间计算
 // @namespace    http://tampermonkey.net/
-// @version      1.0.37
+// @version      1.0.43
 // @description  Show item time cost and related helper info in Milky Way Idle.
 // @description:en  Show item time cost and related helper info in Milky Way Idle.
 // @description:zh-CN  在 Milky Way Idle 中显示物品时间成本及相关辅助信息。
@@ -56,7 +56,7 @@ code = replaceExact(
 // @name:en      ICTime Plus
 // @name:zh-CN   ICTime Plus 铁牛时间与稀有链计算
 // @namespace    https://github.com/nazocthun/ic-time-plus
-// @version      1.0.37-mod.25
+// @version      1.0.43-mod.1
 // @description  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:en  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:zh-CN  在 Milky Way Idle 中显示物品时间成本、稀有转化链规划与铁牛辅助信息（MIT 重构增强版）。
@@ -66,8 +66,8 @@ code = replaceExact(
 
 code = replaceExact(
     code,
-    `    window.__ICTIME_VERSION__ = "1.0.37";`,
-    `    window.__ICTIME_VERSION__ = "1.0.37-mod.25";`,
+    `    window.__ICTIME_VERSION__ = "1.0.40";`,
+    `    window.__ICTIME_VERSION__ = "1.0.43-mod.1";`,
     "runtime-version"
 );
 
@@ -630,22 +630,35 @@ code = replaceExact(
 code = replaceExact(
     code,
     `        const isTransmute = breakdown.alchemyMode === "transmute";
+        const catalystHrid = breakdown.catalystItemHrid;
         const catalystBonus = isTransmute
-            ? getAlchemyTransmuteCatalystSuccessBonus(plan.catalystItemHrid, plan.catalystSuccessBonus)
+            ? getAlchemyTransmuteCatalystSuccessBonus(catalystHrid, breakdown.catalystSuccessBonus)
             : 0;
-        const decomposeCatalystMultiplier = plan.catalystItemHrid ? 1.25 : 1;
-        return [...new Set(summary.teaBuffs.activeTeas)].map((itemHrid) => {
-            const withoutTea = getActionSummary(plan.action, itemHrid);
-            const success = isTransmute
-                ? clamp01(getAlchemyTransmuteSuccessChance(sourceHrid, withoutTea) + catalystBonus)
-                : clamp01(getAlchemyDecomposeSuccessChance(sourceHrid, withoutTea) * decomposeCatalystMultiplier);`,
+        const success = isTransmute
+            ? clamp01(getAlchemyTransmuteSuccessChance(sourceHrid, summary) + catalystBonus)
+            : clamp01(getAlchemyDecomposeSuccessChance(sourceHrid, summary) * (catalystHrid ? 1.25 : 1));`,
     `        const isTransmute = breakdown.alchemyMode === "transmute";
-        return [...new Set(summary.teaBuffs.activeTeas)].map((itemHrid) => {
-            const withoutTea = getActionSummary(plan.action, itemHrid);
-            const success = isTransmute
-                ? getAlchemyTransmuteSuccessChance(sourceHrid, withoutTea, plan.catalystItemHrid || "", plan.catalystSuccessBonus || 0)
-                : getAlchemyDecomposeSuccessChance(sourceHrid, withoutTea, plan.catalystItemHrid || "");`,
+        const catalystHrid = breakdown.catalystItemHrid;
+        const success = isTransmute
+            ? getAlchemyTransmuteSuccessChance(sourceHrid, summary, catalystHrid || "", breakdown.catalystSuccessBonus || 0)
+            : getAlchemyDecomposeSuccessChance(sourceHrid, summary, catalystHrid || "");`,
     "callsite-tea-benefits"
+);
+
+code = replaceExact(
+    code,
+    `            const baseSuccess = getAlchemyTransmuteSuccessChance(sourceHrid, summary);
+            return {
+                sourceHrid, reusable, rewards, rewardSeconds,
+                crafted: buildCombatMaterialTransmuteTimePlan(sourceHrid, craftedRoutes.get(sourceHrid), members),
+                routes: catalysts.flatMap(({ catalystHrid, catalystSeconds }) => {
+                    const success = clamp01(baseSuccess + getAlchemyTransmuteCatalystSuccessBonus(catalystHrid));`,
+    `            return {
+                sourceHrid, reusable, rewards, rewardSeconds,
+                crafted: buildCombatMaterialTransmuteTimePlan(sourceHrid, craftedRoutes.get(sourceHrid), members),
+                routes: catalysts.flatMap(({ catalystHrid, catalystSeconds }) => {
+                    const success = getAlchemyTransmuteSuccessChance(sourceHrid, summary, catalystHrid);`,
+    "callsite-combat-pool"
 );
 
 code = replaceExact(
@@ -713,7 +726,7 @@ code = replaceExact(
                 state.itemFailureReasonCache.set(itemHrid, reason);
                 return null;
             }`,
-    `            if (KEY_FRAGMENT_ITEM_HRIDS.includes(itemHrid)) {
+    `            if (getDungeonTimeCatalog().combatDrops.has(itemHrid)) {
                 const combatZoneDropPlan = getCombatZoneDropTimePlan(itemHrid);
                 if (combatZoneDropPlan) {
                     state.itemFailureReasonCache.delete(itemHrid);
@@ -762,7 +775,7 @@ code = replaceExact(
                 state.itemTimeCache.set(itemHrid, 0);
                 return 0;`,
     `                const transmutePlan = getCombatMaterialTransmuteTimePlan(itemHrid);
-                if (transmutePlan) {
+                if (transmutePlan && Number.isFinite(transmutePlan.unitSeconds) && transmutePlan.unitSeconds > 0) {
                     state.itemTimeCache.set(itemHrid, transmutePlan.unitSeconds);
                     return transmutePlan.unitSeconds;
                 }
@@ -1265,8 +1278,13 @@ code = replaceExact(
         const observer = new MutationObserver((mutations) => {
             if (mutations.some((mutation) => {
                 const target = mutation.target instanceof Element ? mutation.target : mutation.target.parentElement;
-                if (target?.closest(".ictime-task-time")) return false;
-                if (target?.closest(TASK_LIST_SELECTOR)) return true;
+                if (target?.closest(TASK_DECORATION_SELECTOR)) return false;
+                if (target?.closest(TASK_LIST_SELECTOR)) {
+                    return mutation.type === "characterData" ||
+                        [...mutation.addedNodes, ...mutation.removedNodes].some(node =>
+                            node.nodeType === Node.TEXT_NODE || node instanceof Element &&
+                            !node.matches(TASK_DECORATION_SELECTOR));
+                }
                 return Array.from(mutation.addedNodes).some((node) =>
                     node instanceof Element && (node.matches(TASK_LIST_SELECTOR) || node.querySelector(TASK_LIST_SELECTOR)));
             })) queueTaskTimeRefresh();
@@ -1301,13 +1319,10 @@ code = replaceExact(
                     }
                     if (addedNode.classList.contains("MuiTooltip-popper")) {
                         runUiGuarded("observeTooltips", () => decorateTooltip(addedNode));
-                        if ((state.detailShortcutHeld || isAutoShowTimePanelEnabled()) && addedNode.dataset.ictimeItemHrid) {
-                            showIctimeDetailPanel(addedNode);
-                        }
                     }
                 }
             }
-            closeStaleAutoDetailPanel();
+            queueIctimeDetailVisibilityCheck();
         });
         observer.observe(document.body, { childList: true, subtree: true });
         state.tooltipObserver = observer;
@@ -1319,11 +1334,8 @@ code = replaceExact(
             for (let i = 0; i < addedTooltips.length; i += 1) {
                 const node = addedTooltips[i];
                 runUiGuarded("observeTooltips", () => decorateTooltip(node));
-                if ((state.detailShortcutHeld || isAutoShowTimePanelEnabled()) && node.dataset.ictimeItemHrid) {
-                    showIctimeDetailPanel(node);
-                }
             }
-            closeStaleAutoDetailPanel();
+            queueIctimeDetailVisibilityCheck();
         });
     }`,
     "hub-tooltips"

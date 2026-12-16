@@ -28,9 +28,9 @@
                 const rawTarget = mutation.target;
                 const elTarget = rawTarget instanceof Element ? rawTarget : rawTarget?.parentElement;
 
-                // Fast skip mutations caused by ICTime's own injected DOM nodes
+                // Fast skip mutations caused by ICTime's own injected DOM or known external task overlays
                 if (elTarget?.classList) {
-                    if (elTarget.closest?.(".ictime-battle-loot-time, .ictime-task-time, .ictime-rare-chain-panel, .ictime-combat-eph-panel")) {
+                    if (elTarget.closest?.(".ictime-battle-loot-time, .ictime-task-time, .mwi-personal-task-art, .mwi-personal-task-dungeons, .ictime-rare-chain-panel, .ictime-combat-eph-panel")) {
                         continue;
                     }
                 }
