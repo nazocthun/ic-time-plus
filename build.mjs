@@ -1,0 +1,1388 @@
+#!/usr/bin/env node
+/**
+ * Zero-dependency bundler for ICTime-Mod (MIT License).
+ * Applies formula fixes, consolidates DOM observers into DomMutationHub,
+ * injects the unified TransmuteChainEngine & RareChainPanel modules, and
+ * emits a single-file Tampermonkey userscript at dist/ICTime.user.js.
+ */
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+function read(rel) {
+    return fs.readFileSync(path.join(__dirname, rel), "utf8");
+}
+
+function replaceExact(src, target, replacement, label) {
+    const idx = src.indexOf(target);
+    if (idx === -1) {
+        throw new Error(`[build] Anchor not found for: ${label}`);
+    }
+    if (src.indexOf(target, idx + 1) !== -1) {
+        throw new Error(`[build] Anchor matched multiple times for: ${label}`);
+    }
+    return src.slice(0, idx) + replacement + src.slice(idx + target.length);
+}
+
+let code = read("ICTime.orig.user.js");
+const domHubCode = read("src/core/dom-hub.js");
+const combatDropEngineCode = read("src/core/combat-drop-engine.js");
+const shykaiSimChunksCode = read("src/vendor/shykai-combat-sim-chunks.js");
+const combatSimEngineCode = read("src/core/combat-sim-engine.js");
+const transmuteEngineCode = read("src/core/transmute-engine.js");
+const combatEphPanelCode = read("src/ui/combat-eph-panel.js");
+const rareChainPanelCode = read("src/ui/rare-chain-panel.js");
+const timecalcSettingsPanelCode = read("src/ui/timecalc-settings-panel.js");
+
+// Normalize CRLF -> LF for clean patching
+const hadCRLF = code.includes("\r\n");
+if (hadCRLF) code = code.replace(/\r\n/g, "\n");
+
+// 1. Metadata & MIT header (unique @name & @namespace to avoid collision with upstream ICTime)
+code = replaceExact(
+    code,
+    `// @name         ICTime
+// @name:en      ICTime
+// @name:zh-CN   ICTime 时间计算
+// @namespace    http://tampermonkey.net/
+// @version      1.0.37
+// @description  Show item time cost and related helper info in Milky Way Idle.
+// @description:en  Show item time cost and related helper info in Milky Way Idle.
+// @description:zh-CN  在 Milky Way Idle 中显示物品时间成本及相关辅助信息。
+// @author       dakonglong`,
+    `// @name         ICTime Plus
+// @name:en      ICTime Plus
+// @name:zh-CN   ICTime Plus 铁牛时间与稀有链计算
+// @namespace    https://github.com/nazocthun/ic-times-plus
+// @version      1.0.37-mod.25
+// @description  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
+// @description:en  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
+// @description:zh-CN  在 Milky Way Idle 中显示物品时间成本、稀有转化链规划与铁牛辅助信息（MIT 重构增强版）。
+// @author       nazocthun forked from dakonglong`,
+    "header-meta"
+);
+
+code = replaceExact(
+    code,
+    `    window.__ICTIME_VERSION__ = "1.0.37";`,
+    `    window.__ICTIME_VERSION__ = "1.0.37-mod.25";`,
+    "runtime-version"
+);
+
+code = replaceExact(
+    code,
+    `// @run-at       document-start
+// @downloadURL https://update.greasyfork.org/scripts/573779/ICTime.user.js
+// @updateURL https://update.greasyfork.org/scripts/573779/ICTime.meta.js
+// ==/UserScript==`,
+    `// @run-at       document-start
+// (Disabled upstream @downloadURL/@updateURL to protect local MIT fork)
+// ==/UserScript==`,
+    "header-urls"
+);
+
+// 2. Fix catalyst constants (0.075/0.125 flat -> 0.15/0.25 multiplicative ratio)
+code = replaceExact(
+    code,
+    `    const FIXED_ATTACHED_RARE_TOOLTIP_SOURCE_RULES = {
+        "/items/butter_of_proficiency": {
+            sourceItemHrid: "/items/holy_sword",
+            fallbackSourceItemHrids: ["/items/holy_bulwark"],
+            catalystItemHrid: "/items/catalyst_of_transmutation",
+            catalystSuccessBonus: 0.075,
+        },
+        "/items/thread_of_expertise": {
+            sourceItemHrid: "/items/umbral_tunic",
+            fallbackSourceItemHrids: ["/items/radiant_robe_top"],
+            catalystItemHrid: "/items/catalyst_of_transmutation",
+            catalystSuccessBonus: 0.075,
+        },
+        "/items/branch_of_insight": {
+            sourceItemHrid: "/items/arcane_crossbow",
+            fallbackSourceItemHrids: ["/items/arcane_bow"],
+            catalystItemHrid: "/items/catalyst_of_transmutation",
+            catalystSuccessBonus: 0.075,
+        },
+    };
+
+    const TRANSMUTE_CATALYST_SUCCESS_BONUSES = {
+        "/items/catalyst_of_transmutation": 0.075,
+        "/items/prime_catalyst": 0.125,
+    };`,
+    `    const FIXED_ATTACHED_RARE_TOOLTIP_SOURCE_RULES = {
+        "/items/butter_of_proficiency": {
+            sourceItemHrid: "/items/holy_sword",
+            fallbackSourceItemHrids: ["/items/holy_bulwark"],
+            catalystItemHrid: "/items/catalyst_of_transmutation",
+            catalystSuccessBonus: 0.15,
+        },
+        "/items/thread_of_expertise": {
+            sourceItemHrid: "/items/umbral_tunic",
+            fallbackSourceItemHrids: ["/items/radiant_robe_top"],
+            catalystItemHrid: "/items/catalyst_of_transmutation",
+            catalystSuccessBonus: 0.15,
+        },
+        "/items/branch_of_insight": {
+            sourceItemHrid: "/items/arcane_crossbow",
+            fallbackSourceItemHrids: ["/items/arcane_bow"],
+            catalystItemHrid: "/items/catalyst_of_transmutation",
+            catalystSuccessBonus: 0.15,
+        },
+    };
+
+    const TRANSMUTE_CATALYST_SUCCESS_BONUSES = {
+        "/items/catalyst_of_transmutation": 0.15,
+        "/items/prime_catalyst": 0.25,
+    };`,
+    "catalyst-constants"
+);
+
+// 2b. Extend live MWI client bundle i18n parser with combat action & monster Chinese names
+code = replaceExact(
+    code,
+    `        localizedItemNameMap: new Map(),`,
+    `        localizedItemNameMap: new Map(),
+        localizedActionNameMap: new Map(),
+        localizedMonsterNameMap: new Map(),`,
+    "state-localized-maps"
+);
+
+code = replaceExact(
+    code,
+    `    function parseLocalizedItemNamesFromScript(scriptText) {
+        if (typeof scriptText !== "string" || !scriptText.includes('"/items/')) {
+            return 0;
+        }
+        let added = 0;
+        const regex = /"((?:\\\\\\/|\\/)items\\/[^"]+)":\\s*"((?:\\\\.|[^"\\\\])*)"/g;
+        let match;
+        while ((match = regex.exec(scriptText))) {
+            const rawKey = match[1].replace(/\\\\\\//g, "/");
+            const decodedValue = decodeEscapedJsonString(match[2]);
+            if (!rawKey.startsWith("/items/") || !decodedValue) {
+                continue;
+            }
+            if (/^[\\x00-\\x7F]+$/.test(decodedValue)) {
+                continue;
+            }
+            // The client lists item names before descriptions under the same keys.
+            if (state.localizedItemNameMap.has(rawKey)) continue;
+            state.localizedItemNameMap.set(rawKey, decodedValue);
+            added += 1;
+        }
+        return added;
+    }
+
+    async function loadLocalizedItemNames() {
+        if (!isZh || state.translationLoadStarted || state.localizedItemNameMap.size > 0) {
+            return;
+        }
+        state.translationLoadStarted = true;
+        try {
+            const scriptUrls = Array.from(document.querySelectorAll("script[src]"))
+                .map((node) => node.src)
+                .filter((src) => src && src.startsWith(location.origin) && src.endsWith(".js"));
+            let added = 0;
+            for (const src of scriptUrls) {
+                if (state.localizedItemNameMap.size > 500) {
+                    break;
+                }
+                try {
+                    const response = await fetch(src, { credentials: "same-origin", cache: "force-cache" });
+                    if (!response.ok) {
+                        continue;
+                    }
+                    const text = await response.text();
+                    added += parseLocalizedItemNamesFromScript(text);
+                } catch (_error) {
+                    continue;
+                }
+            }
+            if (added > 0) {
+                refreshOpenTooltips();
+            }
+        } finally {
+            state.translationLoadStarted = false;
+        }
+    }`,
+    `    function parseLocalizedItemNamesFromScript(scriptText) {
+        if (
+            typeof scriptText !== "string"
+            || (!scriptText.includes('"/items/') && !scriptText.includes('"/actions/combat/') && !scriptText.includes('"/monsters/'))
+        ) {
+            return 0;
+        }
+        let added = 0;
+        const regex = /"((?:\\\\\\/|\\/)items\\/[^"]+)":\\s*"((?:\\\\.|[^"\\\\])*)"/g;
+        let match;
+        while ((match = regex.exec(scriptText))) {
+            const rawKey = match[1].replace(/\\\\\\//g, "/");
+            const decodedValue = decodeEscapedJsonString(match[2]);
+            if (!rawKey.startsWith("/items/") || !decodedValue) {
+                continue;
+            }
+            if (/^[\\x00-\\x7F]+$/.test(decodedValue)) {
+                continue;
+            }
+            // The client lists item names before descriptions under the same keys.
+            if (state.localizedItemNameMap.has(rawKey)) continue;
+            state.localizedItemNameMap.set(rawKey, decodedValue);
+            added += 1;
+        }
+        const combatRegex = /"((?:\\\\\\/|\\/)actions\\/combat\\/[^"]+)":\\s*"((?:\\\\.|[^"\\\\])*)"/g;
+        while ((match = combatRegex.exec(scriptText))) {
+            const rawKey = match[1].replace(/\\\\\\//g, "/");
+            const decodedValue = decodeEscapedJsonString(match[2]);
+            if (!rawKey.startsWith("/actions/combat/") || !decodedValue) continue;
+            if (!/[\\u4e00-\\u9fff]/.test(decodedValue)) continue;
+            if (state.localizedActionNameMap.has(rawKey)) continue;
+            state.localizedActionNameMap.set(rawKey, decodedValue);
+            added += 1;
+        }
+        const monsterRegex = /"((?:\\\\\\/|\\/)monsters\\/[^"]+)":\\s*"((?:\\\\.|[^"\\\\])*)"/g;
+        while ((match = monsterRegex.exec(scriptText))) {
+            const rawKey = match[1].replace(/\\\\\\//g, "/");
+            const decodedValue = decodeEscapedJsonString(match[2]);
+            if (!rawKey.startsWith("/monsters/") || !decodedValue) continue;
+            if (!/[\\u4e00-\\u9fff]/.test(decodedValue)) continue;
+            if (state.localizedMonsterNameMap.has(rawKey)) continue;
+            state.localizedMonsterNameMap.set(rawKey, decodedValue);
+            added += 1;
+        }
+        return added;
+    }
+
+    async function loadLocalizedItemNames() {
+        if (!isZh || state.translationLoadStarted || (state.localizedItemNameMap.size > 0 && state.localizedActionNameMap.size > 0)) {
+            return;
+        }
+        state.translationLoadStarted = true;
+        try {
+            const scriptUrls = Array.from(document.querySelectorAll("script[src]"))
+                .map((node) => node.src)
+                .filter((src) => src && src.startsWith(location.origin) && src.endsWith(".js"));
+            let added = 0;
+            for (const src of scriptUrls) {
+                if (state.localizedItemNameMap.size > 500 && state.localizedActionNameMap.size > 20) {
+                    break;
+                }
+                try {
+                    const response = await fetch(src, { credentials: "same-origin", cache: "force-cache" });
+                    if (!response.ok) {
+                        continue;
+                    }
+                    const text = await response.text();
+                    added += parseLocalizedItemNamesFromScript(text);
+                } catch (_error) {
+                    continue;
+                }
+            }
+            if (added > 0) {
+                _cachedCombatZonesRef = null;
+                state.combatDropPlanMapCache = null;
+                refreshOpenTooltips();
+                const combatPanel = document.querySelector(".ictime-combat-eph-panel");
+                if (combatPanel?.isConnected && typeof renderCombatEphSubPanel === "function") {
+                    renderCombatEphSubPanel(combatPanel);
+                }
+            }
+        } finally {
+            state.translationLoadStarted = false;
+        }
+    }`,
+    "i18n-combat-actions"
+);
+
+// 3. Add rareChainPlanCache & actionTypeFoodSlotsMap to state and clearCaches()
+code = replaceExact(
+    code,
+    `        actionTypeDrinkSlotsMap: null,`,
+    `        actionTypeDrinkSlotsMap: null,
+        actionTypeFoodSlotsMap: null,`,
+    "state-food-slots"
+);
+
+code = replaceExact(
+    code,
+    `                actionTypeDrinkSlotsMap: appState.actionTypeDrinkSlotsDict,`,
+    `                actionTypeDrinkSlotsMap: appState.actionTypeDrinkSlotsDict,
+                actionTypeFoodSlotsMap: appState.actionTypeFoodSlotsDict || appState.actionTypeFoodSlotsMap || null,`,
+    "hydrate-food-slots"
+);
+
+code = replaceExact(
+    code,
+    `        fixedTransmutePlanCache: new Map(),`,
+    `        fixedTransmutePlanCache: new Map(),
+        rareChainPlanCache: new Map(),
+        combatDropPlanMapCache: null,
+        computingPhiloFallbackPlan: false,
+        lastCalcFingerprint: "",`,
+    "state-cache"
+);
+
+code = replaceExact(
+    code,
+    `        state.fixedTransmutePlanCache.clear();`,
+    `        state.fixedTransmutePlanCache.clear();
+        state.rareChainPlanCache.clear();
+        state.combatDropPlanMapCache = null;`,
+    "clear-caches"
+);
+
+code = replaceExact(
+    code,
+    `        state.cyclicSolveDepth = 0;
+        state.outputActionCache = null;
+        state.maxEnhancementByItem = null;`,
+    `        state.cyclicSolveDepth = 0;
+        state.maxEnhancementByItem = null;`,
+    "clear-caches-keep-output-action"
+);
+
+code = replaceExact(
+    code,
+    `            fixedTransmutePlanCache: state.fixedTransmutePlanCache,`,
+    `            fixedTransmutePlanCache: state.fixedTransmutePlanCache,
+            rareChainPlanCache: state.rareChainPlanCache,
+            combatDropPlanMapCache: state.combatDropPlanMapCache,
+            computingPhiloFallbackPlan: state.computingPhiloFallbackPlan,`,
+    "snapshot-cache"
+);
+
+code = replaceExact(
+    code,
+    `        state.fixedTransmutePlanCache = new Map();`,
+    `        state.fixedTransmutePlanCache = new Map();
+        state.rareChainPlanCache = new Map();
+        state.combatDropPlanMapCache = null;
+        state.computingPhiloFallbackPlan = false;`,
+    "isolate-cache-reset"
+);
+
+code = replaceExact(
+    code,
+    `            state.fixedTransmutePlanCache = snapshot.fixedTransmutePlanCache;`,
+    `            state.fixedTransmutePlanCache = snapshot.fixedTransmutePlanCache;
+            state.rareChainPlanCache = snapshot.rareChainPlanCache;
+            state.combatDropPlanMapCache = snapshot.combatDropPlanMapCache;
+            state.computingPhiloFallbackPlan = snapshot.computingPhiloFallbackPlan;`,
+    "isolate-cache-restore"
+);
+
+// 3b. Optimize updateClientData & updateCharacterData to avoid 1-second full cache invalidations on XP/resource ticks
+code = replaceExact(
+    code,
+    `        const actionDetailMap = normalizeActionDetailMap(obj);
+        const itemDetailMap = normalizeItemDetailMap(obj);
+        const shopItemDetailMap = normalizeShopItemDetailMap(obj);
+        if (actionDetailMap) {
+            state.actionDetailMap = actionDetailMap;
+        }
+        if (itemDetailMap) {
+            state.itemDetailMap = itemDetailMap;
+            state.itemNameToHrid.clear();
+            for (const [itemHrid, item] of Object.entries(itemDetailMap)) {
+                if (item?.name) {
+                    state.itemNameToHrid.set(item.name, itemHrid);
+                }
+            }
+        }
+        if (shopItemDetailMap) {
+            state.shopItemDetailMap = shopItemDetailMap;
+        }
+        if (obj.enhancementLevelTotalBonusMultiplierTable) {
+            state.enhancementLevelTotalBonusMultiplierTable = obj.enhancementLevelTotalBonusMultiplierTable;
+        }
+        if (obj.talismanModifierDetailMap) {
+            state.talismanModifierDetailMap = obj.talismanModifierDetailMap;
+        }
+        if (isZh) {
+            loadLocalizedItemNames();
+        }
+    }
+
+    function updateCharacterData(obj, { refreshTooltips = true } = {}) {
+        Object.assign(state, obj);
+        state.characterSkills = getContainerValues(obj.characterSkillMap);
+        state.characterItems = getContainerValues(obj.characterItemMap);
+        clearCaches();
+        if (state.timeCalculatorContainer?.isConnected &&
+            state.timeCalculatorLoadedCharacterId !== null &&
+            state.timeCalculatorLoadedCharacterId !== getCurrentCharacterId()) {
+            rerenderTimeCalculatorPanel();
+        }
+        if (refreshTooltips) refreshOpenTooltips();
+    }`,
+    `        const actionDetailMap = normalizeActionDetailMap(obj);
+        const itemDetailMap = normalizeItemDetailMap(obj);
+        const shopItemDetailMap = normalizeShopItemDetailMap(obj);
+        const actionChanged = Boolean(actionDetailMap && actionDetailMap !== state.actionDetailMap);
+        const itemChanged = Boolean(itemDetailMap && (itemDetailMap !== state.itemDetailMap || state.itemNameToHrid.size === 0));
+        if (actionChanged) {
+            state.actionDetailMap = actionDetailMap;
+            clearStructuralCaches();
+        }
+        if (itemChanged) {
+            state.itemDetailMap = itemDetailMap;
+            state.itemNameToHrid.clear();
+            for (const [itemHrid, item] of Object.entries(itemDetailMap)) {
+                if (item?.name) {
+                    state.itemNameToHrid.set(item.name, itemHrid);
+                }
+            }
+        }
+        if (shopItemDetailMap) {
+            state.shopItemDetailMap = shopItemDetailMap;
+        }
+        if (obj.enhancementLevelTotalBonusMultiplierTable) {
+            state.enhancementLevelTotalBonusMultiplierTable = obj.enhancementLevelTotalBonusMultiplierTable;
+        }
+        if (obj.talismanModifierDetailMap) {
+            state.talismanModifierDetailMap = obj.talismanModifierDetailMap;
+        }
+        if (isZh && (itemChanged || state.localizedItemNameMap.size === 0)) {
+            loadLocalizedItemNames();
+        }
+    }
+
+    function updateCharacterData(obj, { refreshTooltips = true } = {}) {
+        Object.assign(state, obj);
+        state.characterSkills = getContainerValues(obj.characterSkillMap);
+        state.characterItems = getContainerValues(obj.characterItemMap);
+        const nextFp = computeCharacterCalcFingerprint(obj);
+        if (nextFp !== state.lastCalcFingerprint) {
+            state.lastCalcFingerprint = nextFp;
+            clearCaches();
+            if (state.timeCalculatorContainer?.isConnected &&
+                state.timeCalculatorLoadedCharacterId !== null &&
+                state.timeCalculatorLoadedCharacterId !== getCurrentCharacterId()) {
+                rerenderTimeCalculatorPanel();
+            }
+            if (refreshTooltips) refreshOpenTooltips();
+        }
+    }`,
+    "smart-hydration"
+);
+
+// 4. Fix Alchemy success-rate & under-level penalty formulas (0.5 -> 0.9, unified multiplicative stacking)
+code = replaceExact(
+    code,
+    `    function getAlchemyDecomposeSuccessChance(sourceItemHrid, actionSummary) {
+        const sourceItem = state.itemDetailMap?.[sourceItemHrid];
+        if (!sourceItem || !actionSummary) {
+            return 0;
+        }
+        const itemLevel = Math.max(1, Number(sourceItem.itemLevel || 0));
+        const effectiveLevel = Math.max(0, Number(actionSummary.effectiveLevel || getSkillLevel("/skills/alchemy")));
+        const levelMultiplier = effectiveLevel >= itemLevel
+            ? 1
+            : Math.max(0, 1 - 0.5 * (1 - effectiveLevel / itemLevel));
+        const baseChance = 0.6 * levelMultiplier;
+        const multipliedChance = baseChance * (1 + Number(actionSummary.alchemySuccessFraction || 0));
+        return clamp01(multipliedChance + Number(actionSummary.successRateFraction || 0));
+    }
+
+    function getAlchemyTransmuteSuccessChance(sourceItemHrid, actionSummary) {
+        const sourceItem = state.itemDetailMap?.[sourceItemHrid];
+        if (!sourceItem || !actionSummary) {
+            return 0;
+        }
+        const itemLevel = Math.max(1, Number(sourceItem.itemLevel || 0));
+        const effectiveLevel = Math.max(0, Number(actionSummary.effectiveLevel || getSkillLevel("/skills/alchemy")));
+        const levelMultiplier = effectiveLevel >= itemLevel
+            ? 1
+            : Math.max(0, 1 - 0.5 * (1 - effectiveLevel / itemLevel));
+        const baseChance = Number(sourceItem.alchemyDetail?.transmuteSuccessRate || 0) * levelMultiplier;
+        const multipliedChance = baseChance * (1 + Number(actionSummary.alchemySuccessFraction || 0));
+        return clamp01(multipliedChance + Number(actionSummary.successRateFraction || 0));
+    }
+
+    function getAlchemyCoinifySuccessChance(sourceItemHrid, actionSummary) {
+        const sourceItem = state.itemDetailMap?.[sourceItemHrid];
+        if (!sourceItem || !actionSummary) {
+            return 0;
+        }
+        const baseChance = 0.7;
+        const multipliedChance = baseChance * (1 + Number(actionSummary.alchemySuccessFraction || 0));
+        return clamp01(multipliedChance + Number(actionSummary.successRateFraction || 0));
+    }`,
+    `    function getAlchemyUnderLevelPenalty(itemLevel, effectiveLevel) {
+        const safeItemLevel = Math.max(1, Number(itemLevel || 0));
+        const safeEffectiveLevel = Math.max(0, Number(effectiveLevel || 0));
+        return safeEffectiveLevel >= safeItemLevel
+            ? 0
+            : (0.9 / safeItemLevel) * (safeEffectiveLevel - safeItemLevel);
+    }
+
+    function getAlchemyDecomposeSuccessChance(sourceItemHrid, actionSummary, catalystItemHrid = "") {
+        const sourceItem = state.itemDetailMap?.[sourceItemHrid];
+        if (!sourceItem || !actionSummary) {
+            return 0;
+        }
+        const itemLevel = Math.max(1, Number(sourceItem.itemLevel || 0));
+        const effectiveLevel = Math.max(0, Number(actionSummary.effectiveLevel || getSkillLevel("/skills/alchemy")));
+        const levelPenalty = getAlchemyUnderLevelPenalty(itemLevel, effectiveLevel);
+        const catalystBonus = catalystItemHrid === "/items/catalyst_of_decomposition"
+            ? 0.15
+            : catalystItemHrid === "/items/prime_catalyst"
+                ? 0.25
+                : 0;
+        const multiplier = Math.max(0, 1 + catalystBonus + Number(actionSummary.alchemySuccessFraction || 0) + levelPenalty);
+        return clamp01(0.6 * multiplier + Number(actionSummary.successRateFraction || 0));
+    }
+
+    function getAlchemyTransmuteSuccessChance(sourceItemHrid, actionSummary, catalystItemHrid = "", fallbackCatalystBonus = 0) {
+        const sourceItem = state.itemDetailMap?.[sourceItemHrid];
+        if (!sourceItem || !actionSummary) {
+            return 0;
+        }
+        const itemLevel = Math.max(1, Number(sourceItem.itemLevel || 0));
+        const effectiveLevel = Math.max(0, Number(actionSummary.effectiveLevel || getSkillLevel("/skills/alchemy")));
+        const levelPenalty = getAlchemyUnderLevelPenalty(itemLevel, effectiveLevel);
+        const catalystBonus = getAlchemyTransmuteCatalystSuccessBonus(catalystItemHrid, fallbackCatalystBonus);
+        const baseChance = Number(sourceItem.alchemyDetail?.transmuteSuccessRate || 0);
+        const multiplier = Math.max(0, 1 + catalystBonus + Number(actionSummary.alchemySuccessFraction || 0) + levelPenalty);
+        return clamp01(baseChance * multiplier + Number(actionSummary.successRateFraction || 0));
+    }
+
+    function getAlchemyCoinifySuccessChance(sourceItemHrid, actionSummary, catalystItemHrid = "") {
+        const sourceItem = state.itemDetailMap?.[sourceItemHrid];
+        if (!sourceItem || !actionSummary) {
+            return 0;
+        }
+        const itemLevel = Math.max(1, Number(sourceItem.itemLevel || 0));
+        const effectiveLevel = Math.max(0, Number(actionSummary.effectiveLevel || getSkillLevel("/skills/alchemy")));
+        const levelPenalty = getAlchemyUnderLevelPenalty(itemLevel, effectiveLevel);
+        const catalystBonus = catalystItemHrid === "/items/catalyst_of_coinification"
+            ? 0.15
+            : catalystItemHrid === "/items/prime_catalyst"
+                ? 0.25
+                : 0;
+        const multiplier = Math.max(0, 1 + catalystBonus + Number(actionSummary.alchemySuccessFraction || 0) + levelPenalty);
+        return clamp01(0.7 * multiplier + Number(actionSummary.successRateFraction || 0));
+    }`,
+    "alchemy-success-fns"
+);
+
+// 5. Inject modular core & UI blocks right after getAlchemyTransmuteCatalystSuccessBonus
+code = replaceExact(
+    code,
+    `    function getAlchemyDecomposeEnhancingEssenceOutput(itemLevel, enhancementLevel) {`,
+    `${domHubCode}\n\n${combatDropEngineCode}\n\n${shykaiSimChunksCode}\n\n${combatSimEngineCode}\n\n${transmuteEngineCode}\n\n${combatEphPanelCode}\n\n${rareChainPanelCode}\n\n${timecalcSettingsPanelCode}\n\n    function getAlchemyDecomposeEnhancingEssenceOutput(itemLevel, enhancementLevel) {`,
+    "inject-modules"
+);
+
+// 6. Update all 9 catalyst call sites
+code = replaceExact(
+    code,
+    `        const actionSummary = getActionSummary(decomposeAction);
+        const catalystMultiplier = catalystItemHrid === "/items/catalyst_of_decomposition"
+            ? 1.15
+            : catalystItemHrid === "/items/prime_catalyst"
+                ? 1.25
+                : 1;
+        const successChance = clamp01(getAlchemyDecomposeSuccessChance(itemHrid, actionSummary) * catalystMultiplier);`,
+    `        const actionSummary = getActionSummary(decomposeAction);
+        const successChance = getAlchemyDecomposeSuccessChance(itemHrid, actionSummary, catalystItemHrid);`,
+    "callsite-decompose-essence"
+);
+
+code = replaceExact(
+    code,
+    `        const mirrorSuccess = clamp01(getAlchemyTransmuteSuccessChance(MIRROR_OF_PROTECTION_HRID, summary) + getAlchemyTransmuteCatalystSuccessBonus(catalystHrid));`,
+    `        const mirrorSuccess = getAlchemyTransmuteSuccessChance(MIRROR_OF_PROTECTION_HRID, summary, catalystHrid);`,
+    "callsite-gem-mirror"
+);
+
+code = replaceExact(
+    code,
+    `            const catalyst = index === solarIndex ? catalystHrid : "";
+            const success = clamp01(getAlchemyTransmuteSuccessChance(itemHrid, summary) + getAlchemyTransmuteCatalystSuccessBonus(catalyst));`,
+    `            const catalyst = index === solarIndex ? catalystHrid : "";
+            const success = getAlchemyTransmuteSuccessChance(itemHrid, summary, catalyst);`,
+    "callsite-gem-loop"
+);
+
+code = replaceExact(
+    code,
+    `            const efficiency = action ? 1 : 1 + getAlchemyDecomposeEfficiencyFraction(sourceHrid, summary);
+            const baseSuccess = getAlchemyTransmuteSuccessChance(sourceHrid, summary);
+            const bulkCount = Number(alchemy.bulkMultiplier || 1);
+            for (const { catalystHrid, catalystSeconds } of catalysts) {
+                const success = clamp01(baseSuccess + getAlchemyTransmuteCatalystSuccessBonus(catalystHrid));`,
+    `            const efficiency = action ? 1 : 1 + getAlchemyDecomposeEfficiencyFraction(sourceHrid, summary);
+            const bulkCount = Number(alchemy.bulkMultiplier || 1);
+            for (const { catalystHrid, catalystSeconds } of catalysts) {
+                const success = getAlchemyTransmuteSuccessChance(sourceHrid, summary, catalystHrid);`,
+    "callsite-combat-mat"
+);
+
+code = replaceExact(
+    code,
+    `                const success = clamp01(getAlchemyTransmuteSuccessChance(itemHrid, summary) + getAlchemyTransmuteCatalystSuccessBonus(catalystHrid));`,
+    `                const success = getAlchemyTransmuteSuccessChance(itemHrid, summary, catalystHrid);`,
+    "callsite-dungeon-mat"
+);
+
+code = replaceExact(
+    code,
+    `        const isTransmute = breakdown.alchemyMode === "transmute";
+        const catalystBonus = isTransmute
+            ? getAlchemyTransmuteCatalystSuccessBonus(plan.catalystItemHrid, plan.catalystSuccessBonus)
+            : 0;
+        const decomposeCatalystMultiplier = plan.catalystItemHrid ? 1.25 : 1;
+        return [...new Set(summary.teaBuffs.activeTeas)].map((itemHrid) => {
+            const withoutTea = getActionSummary(plan.action, itemHrid);
+            const success = isTransmute
+                ? clamp01(getAlchemyTransmuteSuccessChance(sourceHrid, withoutTea) + catalystBonus)
+                : clamp01(getAlchemyDecomposeSuccessChance(sourceHrid, withoutTea) * decomposeCatalystMultiplier);`,
+    `        const isTransmute = breakdown.alchemyMode === "transmute";
+        return [...new Set(summary.teaBuffs.activeTeas)].map((itemHrid) => {
+            const withoutTea = getActionSummary(plan.action, itemHrid);
+            const success = isTransmute
+                ? getAlchemyTransmuteSuccessChance(sourceHrid, withoutTea, plan.catalystItemHrid || "", plan.catalystSuccessBonus || 0)
+                : getAlchemyDecomposeSuccessChance(sourceHrid, withoutTea, plan.catalystItemHrid || "");`,
+    "callsite-tea-benefits"
+);
+
+code = replaceExact(
+    code,
+    `        const successChance = clamp01(getAlchemyDecomposeSuccessChance(sourceItemHrid, actionSummary) * (catalystItemHrid ? 1.25 : 1));`,
+    `        const successChance = getAlchemyDecomposeSuccessChance(sourceItemHrid, actionSummary, catalystItemHrid);`,
+    "callsite-fixed-decompose"
+);
+
+code = replaceExact(
+    code,
+    `        const actionSummary = getActionSummary(transmuteAction);
+        const successChance = clamp01(getAlchemyTransmuteSuccessChance(sourceItemHrid, actionSummary) + getAlchemyTransmuteCatalystSuccessBonus(rule.catalystItemHrid || ""));`,
+    `        const actionSummary = getActionSummary(transmuteAction);
+        const successChance = getAlchemyTransmuteSuccessChance(sourceItemHrid, actionSummary, rule.catalystItemHrid || "");`,
+    "callsite-fixed-transmute"
+);
+
+code = replaceExact(
+    code,
+    `        const actionSummary = getActionSummary(transmuteAction);
+        const baseSuccessChance = getAlchemyTransmuteSuccessChance(sourceItemHrid, actionSummary);
+        const catalystSuccessBonus = getAlchemyTransmuteCatalystSuccessBonus(
+            rule.catalystItemHrid || "",
+            rule.catalystSuccessBonus || 0
+        );
+        const successChance = clamp01(baseSuccessChance + catalystSuccessBonus);`,
+    `        const actionSummary = getActionSummary(transmuteAction);
+        const baseSuccessChance = getAlchemyTransmuteSuccessChance(sourceItemHrid, actionSummary);
+        const catalystSuccessBonus = getAlchemyTransmuteCatalystSuccessBonus(
+            rule.catalystItemHrid || "",
+            rule.catalystSuccessBonus || 0
+        );
+        const successChance = getAlchemyTransmuteSuccessChance(
+            sourceItemHrid,
+            actionSummary,
+            rule.catalystItemHrid || "",
+            rule.catalystSuccessBonus || 0
+        );`,
+    "callsite-attached-rare"
+);
+
+// 7. Wire getRareChainTimePlan into calculateItemSeconds & getStructuredSpecialBreakdown
+code = replaceExact(
+    code,
+    `            const fixedTransmutePlan = getFixedTransmutePlan(itemHrid, stack);
+            if (fixedTransmutePlan) {`,
+    `            const rareChainPlan = getRareChainTimePlan(itemHrid, stack);
+            if (rareChainPlan) {
+                state.itemFailureReasonCache.delete(itemHrid);
+                state.itemTimeCache.set(itemHrid, rareChainPlan.totalSeconds);
+                return rareChainPlan.totalSeconds;
+            }
+
+            const fixedTransmutePlan = getFixedTransmutePlan(itemHrid, stack);
+            if (fixedTransmutePlan) {`,
+    "hook-calculateItemSeconds"
+);
+
+// 7b. Hook Combat Zone EPH drop-time into calculateItemSeconds, Tooltip breakdown, and Shift detail card
+code = replaceExact(
+    code,
+    `            if (isTimeCalculatorSupportedItem(itemHrid)) {
+                const reason = getMissingConfiguredTimeReason(itemHrid);
+                state.itemFailureReasonCache.set(itemHrid, reason);
+                return null;
+            }`,
+    `            if (KEY_FRAGMENT_ITEM_HRIDS.includes(itemHrid)) {
+                const combatZoneDropPlan = getCombatZoneDropTimePlan(itemHrid);
+                if (combatZoneDropPlan) {
+                    state.itemFailureReasonCache.delete(itemHrid);
+                    state.itemTimeCache.set(itemHrid, combatZoneDropPlan.secondsPerItem);
+                    return combatZoneDropPlan.secondsPerItem;
+                }
+                state.itemFailureReasonCache.set(
+                    itemHrid,
+                    isZh ? "请在「战斗掉落 EPH」配置对应星球以计算钥匙碎片" : "Configure Combat Drop EPH for key fragment"
+                );
+                return null;
+            }
+
+            if (isTimeCalculatorSupportedItem(itemHrid)) {
+                const reason = getMissingConfiguredTimeReason(itemHrid);
+                state.itemFailureReasonCache.set(itemHrid, reason);
+                return null;
+            }`,
+    "hook-key-fragment-combat-eph"
+);
+
+code = replaceExact(
+    code,
+    `                const transmutePlan = getCombatMaterialTransmuteTimePlan(itemHrid);
+                if (transmutePlan) {`,
+    `                const combatZoneDropPlan = getCombatZoneDropTimePlan(itemHrid);
+                if (combatZoneDropPlan) {
+                    state.itemFailureReasonCache.delete(itemHrid);
+                    state.itemTimeCache.set(itemHrid, combatZoneDropPlan.secondsPerItem);
+                    return combatZoneDropPlan.secondsPerItem;
+                }
+                const transmutePlan = getCombatMaterialTransmuteTimePlan(itemHrid);
+                if (transmutePlan) {`,
+    "hook-combat-drop-calc"
+);
+
+// 7c. Treat any remaining non-action unconfigured combat/special source as infinite time (null) instead of 0s
+code = replaceExact(
+    code,
+    `                const transmutePlan = getCombatMaterialTransmuteTimePlan(itemHrid);
+                if (transmutePlan) {
+                    state.itemTimeCache.set(itemHrid, transmutePlan.unitSeconds);
+                    return transmutePlan.unitSeconds;
+                }
+                state.itemFailureReasonCache.delete(itemHrid);
+                state.itemTimeCache.set(itemHrid, 0);
+                return 0;`,
+    `                const transmutePlan = getCombatMaterialTransmuteTimePlan(itemHrid);
+                if (transmutePlan) {
+                    state.itemTimeCache.set(itemHrid, transmutePlan.unitSeconds);
+                    return transmutePlan.unitSeconds;
+                }
+                if (itemHrid === "/items/coin" || LABYRINTH_SHOE_ZERO_ENHANCEMENT_MATERIAL_ITEM_HRIDS.has(itemHrid)) {
+                    state.itemFailureReasonCache.delete(itemHrid);
+                    state.itemTimeCache.set(itemHrid, 0);
+                    return 0;
+                }
+                const missingName = typeof getLocalizedItemName === "function"
+                    ? getLocalizedItemName(itemHrid, state.itemDetailMap?.[itemHrid]?.name || itemHrid)
+                    : itemHrid;
+                state.itemFailureReasonCache.set(
+                    itemHrid,
+                    isZh
+                        ? \`「\${missingName}」未配置战斗/特殊来源（按 ∞ 无限时间计）\`
+                        : \`\${missingName}: unconfigured combat/special source (∞)\`
+                );
+                return null;`,
+    "hook-unconfigured-combat-infinite"
+);
+
+code = replaceExact(
+    code,
+    `    function getEnhancingBaseItemSeconds(itemHrid) {
+        if (MIRROR_REFINED_CAPE_ITEM_HRIDS.has(itemHrid)) {
+            const refinedCapeSeconds = Number(getRefinedCapeTimeInfo()?.refinedCapeSeconds || 0);
+            if (Number.isFinite(refinedCapeSeconds) && refinedCapeSeconds > 0) {
+                return refinedCapeSeconds;
+            }
+        }
+        return calculateItemSeconds(itemHrid);
+    }`,
+    `    function getEnhancingBaseItemSeconds(itemHrid) {
+        if (MIRROR_REFINED_CAPE_ITEM_HRIDS.has(itemHrid)) {
+            const refinedCapeSeconds = Number(getRefinedCapeTimeInfo()?.refinedCapeSeconds || 0);
+            if (Number.isFinite(refinedCapeSeconds) && refinedCapeSeconds > 0) {
+                return refinedCapeSeconds;
+            }
+        }
+        if (LIFESKILL_CAPE_ITEM_HRIDS.has(itemHrid)) {
+            return 0;
+        }
+        return calculateItemSeconds(itemHrid);
+    }`,
+    "hook-enhancing-lifeskill-cape-zero"
+);
+
+code = replaceExact(
+    code,
+    `            (!findActionForItem(itemHrid) && getCombatMaterialTransmuteTimePlan(itemHrid)) || null;`,
+    `            (!findActionForItem(itemHrid) && (getCombatZoneDropTimePlan(itemHrid) || getCombatMaterialTransmuteTimePlan(itemHrid))) || null;`,
+    "hook-combat-drop-breakdown"
+);
+
+code = replaceExact(
+    code,
+    `        "combat_material_transmute",`,
+    `        "combat_material_transmute",
+        "combat_zone_drop",`,
+    "hook-combat-drop-kind"
+);
+
+code = replaceExact(
+    code,
+    `        if (breakdown.kind === "combat_material_transmute") {`,
+    `        if (breakdown.kind === "combat_zone_drop") {
+            appendIctimeMetricGrid(panel, breakdown);
+            const rows = [{
+                itemHrid: breakdown.itemHrid,
+                name: \`\${breakdown.zoneName} T\${breakdown.tier}\`,
+                sub: [
+                    \`\${breakdown.eph} EPH\`,
+                    \`\${breakdown.partySize || 1}P\`,
+                    breakdown.loadoutName || "",
+                    \`\${isZh ? "期望" : "Avg"} \${fmtRcNum(breakdown.dropsPerHour, 2)}/\${isZh ? "时" : "hr"}\`,
+                ].filter(Boolean).join(" · "),
+                value: formatAutoDuration(breakdown.combatSecondsPerItem || breakdown.unitSeconds),
+            }];
+            if (breakdown.consumableSecondsPerItem > 0) {
+                const consNames = (breakdown.consumables || [])
+                    .map((c) => \`\${getSafePanelItemName(c.itemHrid)} \${c.perHour}/h\`)
+                    .join("、");
+                rows.push({
+                    itemHrid: breakdown.consumables?.[0]?.itemHrid || "",
+                    name: isZh ? "战斗消耗品（食物/饮料）" : "Combat Consumables",
+                    sub: consNames || \`+\${formatAutoDuration(breakdown.consumableSecondsPerHour)}/h\`,
+                    value: formatAutoDuration(breakdown.consumableSecondsPerItem),
+                });
+            }
+            appendIctimeRowsSection(panel, isZh ? "战斗地图 EPH 掉落" : "Combat Zone EPH Drop", rows, "#3fb950");
+            return true;
+        }
+        if (breakdown.kind === "combat_material_transmute") {`,
+    "hook-combat-drop-render"
+);
+
+code = replaceExact(
+    code,
+    `    function getStructuredSpecialBreakdown(itemHrid, includeTeaBenefits = false) {
+        const attachedRarePlan = getFixedAttachedRareTooltipPlan(itemHrid);
+        const transmutePlan = attachedRarePlan ? null : getFixedTransmutePlan(itemHrid);
+        const plan = attachedRarePlan || transmutePlan || getFixedDecomposePlan(itemHrid) || getEssenceDecomposePlan(itemHrid);`,
+    `    function getStructuredSpecialBreakdown(itemHrid, includeTeaBenefits = false) {
+        const attachedRarePlan = getFixedAttachedRareTooltipPlan(itemHrid);
+        const rareChainPlan = attachedRarePlan ? null : getRareChainTimePlan(itemHrid);
+        const transmutePlan = (attachedRarePlan || rareChainPlan) ? null : getFixedTransmutePlan(itemHrid);
+        const plan = attachedRarePlan || rareChainPlan || transmutePlan || getFixedDecomposePlan(itemHrid) || getEssenceDecomposePlan(itemHrid);`,
+    "hook-tooltip-breakdown"
+);
+
+// 7c. Dual-route Philosopher's Stone (Route 1: Labyrinth Gatherer Cape (R); Route 2: Transmutation fallback)
+code = replaceExact(
+    code,
+    `        const transmuteAction = state.actionDetailMap?.[rule.actionHrid || "/actions/alchemy/transmute"];
+        const sourceItemHrid = rule.sourceItemHrid;
+        const sourceItemDetail = state.itemDetailMap?.[sourceItemHrid];
+        const transmuteDrop = (sourceItemDetail?.alchemyDetail?.transmuteDropTable || []).find((drop) => drop?.itemHrid === itemHrid);
+        if (!transmuteAction || !sourceItemDetail || !transmuteDrop) {
+            const failureReason = !transmuteDrop
+                ? (isZh ? "转化产出无效，已截断" : "Truncated: invalid transmute output")
+                : getDependencyFailureReason(sourceItemHrid);
+            state.itemFailureReasonCache.set(itemHrid, failureReason);
+            state.fixedTransmutePlanCache.set(itemHrid, null);
+            return null;
+        }
+
+        const actionSummary = getActionSummary(transmuteAction);
+        const successChance = getAlchemyTransmuteSuccessChance(sourceItemHrid, actionSummary, rule.catalystItemHrid || "");
+        const efficiencyFraction = getAlchemyDecomposeEfficiencyFraction(sourceItemHrid, actionSummary);
+        const efficiencyMultiplier = Math.max(1 + efficiencyFraction, 1);
+        const averageTargetCount = ((Number(transmuteDrop.minCount || 0) + Number(transmuteDrop.maxCount || 0)) / 2) * Number(transmuteDrop.dropRate || 0);
+        const expectedOutputCount = successChance * averageTargetCount * efficiencyMultiplier;
+        if (!Number.isFinite(expectedOutputCount) || expectedOutputCount <= 0) {
+            const failureReason = isZh ? "转化期望无效，已截断" : "Truncated: invalid transmute expectation";
+            state.itemFailureReasonCache.set(itemHrid, failureReason);
+            state.fixedTransmutePlanCache.set(itemHrid, null);
+            return null;
+        }
+
+        const sourceStack = new Set(stack);
+        sourceStack.add(itemHrid);
+        const sourceItemSeconds = calculateItemSeconds(sourceItemHrid, sourceStack);
+        if (sourceItemSeconds == null || !Number.isFinite(sourceItemSeconds) || sourceItemSeconds < 0) {
+            const reason = getDependencyFailureReason(sourceItemHrid);
+            state.itemFailureReasonCache.set(itemHrid, reason);
+            if (!isRecursiveDependencyFailureReason(reason)) {
+                state.fixedTransmutePlanCache.set(itemHrid, null);
+            }
+            return null;
+        }`,
+    `        const tryPhiloTransmuteFallback = () => {
+            if (itemHrid !== "/items/philosophers_stone") return null;
+            const fallbackPlan = getPhilosophersStoneTransmuteFallbackPlan(stack);
+            if (!fallbackPlan) return null;
+            state.itemFailureReasonCache.delete(itemHrid);
+            state.fixedTransmutePlanCache.set(itemHrid, fallbackPlan);
+            state.itemTooltipDataCache.delete(itemHrid);
+            return fallbackPlan;
+        };
+
+        if (itemHrid === "/items/philosophers_stone" && !getMirrorTimeSettings().useLabyrinthPhiloRoute) {
+            const fallbackPlan = tryPhiloTransmuteFallback();
+            if (fallbackPlan) return fallbackPlan;
+            const failureReason = isZh ? "贤者之石转化来源不可用" : "Philosopher's Stone transmute source unavailable";
+            state.itemFailureReasonCache.set(itemHrid, failureReason);
+            state.fixedTransmutePlanCache.set(itemHrid, null);
+            return null;
+        }
+
+        const transmuteAction = state.actionDetailMap?.[rule.actionHrid || "/actions/alchemy/transmute"];
+        const sourceItemHrid = rule.sourceItemHrid;
+        const sourceItemDetail = state.itemDetailMap?.[sourceItemHrid];
+        const transmuteDrop = (sourceItemDetail?.alchemyDetail?.transmuteDropTable || []).find((drop) => drop?.itemHrid === itemHrid);
+        if (!transmuteAction || !sourceItemDetail || !transmuteDrop) {
+            const fallbackPlan = tryPhiloTransmuteFallback();
+            if (fallbackPlan) return fallbackPlan;
+            const failureReason = !transmuteDrop
+                ? (isZh ? "转化产出无效，已截断" : "Truncated: invalid transmute output")
+                : getDependencyFailureReason(sourceItemHrid);
+            state.itemFailureReasonCache.set(itemHrid, failureReason);
+            state.fixedTransmutePlanCache.set(itemHrid, null);
+            return null;
+        }
+
+        const actionSummary = getActionSummary(transmuteAction);
+        const successChance = getAlchemyTransmuteSuccessChance(sourceItemHrid, actionSummary, rule.catalystItemHrid || "");
+        const efficiencyFraction = getAlchemyDecomposeEfficiencyFraction(sourceItemHrid, actionSummary);
+        const efficiencyMultiplier = Math.max(1 + efficiencyFraction, 1);
+        const averageTargetCount = ((Number(transmuteDrop.minCount || 0) + Number(transmuteDrop.maxCount || 0)) / 2) * Number(transmuteDrop.dropRate || 0);
+        const expectedOutputCount = successChance * averageTargetCount * efficiencyMultiplier;
+        if (!Number.isFinite(expectedOutputCount) || expectedOutputCount <= 0) {
+            const fallbackPlan = tryPhiloTransmuteFallback();
+            if (fallbackPlan) return fallbackPlan;
+            const failureReason = isZh ? "转化期望无效，已截断" : "Truncated: invalid transmute expectation";
+            state.itemFailureReasonCache.set(itemHrid, failureReason);
+            state.fixedTransmutePlanCache.set(itemHrid, null);
+            return null;
+        }
+
+        const sourceStack = new Set(stack);
+        sourceStack.add(itemHrid);
+        const sourceItemSeconds = calculateItemSeconds(sourceItemHrid, sourceStack);
+        if (sourceItemSeconds == null || !Number.isFinite(sourceItemSeconds) || sourceItemSeconds < 0) {
+            const fallbackPlan = tryPhiloTransmuteFallback();
+            if (fallbackPlan) return fallbackPlan;
+            const reason = getDependencyFailureReason(sourceItemHrid);
+            state.itemFailureReasonCache.set(itemHrid, reason);
+            if (!isRecursiveDependencyFailureReason(reason)) {
+                state.fixedTransmutePlanCache.set(itemHrid, null);
+            }
+            return null;
+        }`,
+    "hook-philo-dual-route"
+);
+
+code = replaceExact(
+    code,
+    `    const MIRROR_TIME_DEFAULT_SETTINGS = { labyrinthHours: 5, labyrinthFloor: 12 };`,
+    `    const MIRROR_TIME_DEFAULT_SETTINGS = { labyrinthHours: 5, labyrinthFloor: 12, useLabyrinthPhiloRoute: false };`,
+    "mirror-default-settings-switch"
+);
+
+code = replaceExact(
+    code,
+    `    function setMirrorTimeSettings(nextSettings) {
+        loadTimeCalculatorData();
+        state.mirrorTimeSettings = {
+            labyrinthHours: parseNonNegativeDecimal(nextSettings?.labyrinthHours),
+            labyrinthFloor: Math.max(0, Math.floor(Number(nextSettings?.labyrinthFloor || 0))),
+        };
+        saveTimeCalculatorData();
+        queueTimeCalculatorRefresh();
+        refreshOpenTooltips();
+    }`,
+    `    function setMirrorTimeSettings(nextSettings) {
+        loadTimeCalculatorData();
+        state.mirrorTimeSettings = {
+            labyrinthHours: parseNonNegativeDecimal(nextSettings?.labyrinthHours),
+            labyrinthFloor: Math.max(0, Math.floor(Number(nextSettings?.labyrinthFloor || 0))),
+            useLabyrinthPhiloRoute: Boolean(nextSettings?.useLabyrinthPhiloRoute),
+        };
+        saveTimeCalculatorData();
+        queueTimeCalculatorRefresh();
+        refreshOpenTooltips();
+    }`,
+    "mirror-set-settings-switch"
+);
+
+code = replaceExact(
+    code,
+    `            const labyrinthHours = parseNonNegativeDecimal(parsedMirrorSettings.labyrinthHours ?? legacyHours);
+            const labyrinthFloor = Math.floor(parseNonNegativeDecimal(parsedMirrorSettings.labyrinthFloor ?? MIRROR_TIME_DEFAULT_SETTINGS.labyrinthFloor));
+            // Earlier versions wrote 0 hours / floor 6 even when no Labyrinth time had been entered.
+            if (parsed.mirrorTimeSettingsVersion || labyrinthHours !== 0 || labyrinthFloor !== 6) {
+                state.mirrorTimeSettings = { labyrinthHours, labyrinthFloor };
+            }`,
+    `            const labyrinthHours = parseNonNegativeDecimal(parsedMirrorSettings.labyrinthHours ?? legacyHours);
+            const labyrinthFloor = Math.floor(parseNonNegativeDecimal(parsedMirrorSettings.labyrinthFloor ?? MIRROR_TIME_DEFAULT_SETTINGS.labyrinthFloor));
+            const useLabyrinthPhiloRoute = parsedMirrorSettings.useLabyrinthPhiloRoute === true;
+            // Earlier versions wrote 0 hours / floor 6 even when no Labyrinth time had been entered.
+            if (parsed.mirrorTimeSettingsVersion || labyrinthHours !== 0 || labyrinthFloor !== 6) {
+                state.mirrorTimeSettings = { labyrinthHours, labyrinthFloor, useLabyrinthPhiloRoute };
+            }`,
+    "mirror-load-settings-switch"
+);
+
+code = replaceExact(
+    code,
+    `        const plan = {
+            itemHrid: sourceItemHrid,
+            itemName: getLocalizedItemName(sourceItemHrid, sourceItemDetail?.name || sourceItemHrid),
+            successChance,
+            sourceItemSeconds,
+            sourceSeconds,
+            teaSecondsTotal,
+            teas,
+            catalystItemHrid: rule.catalystItemHrid || "",`,
+    `        let labyrinthRunsPerStone = null;
+        let netCapesPerStone = null;
+        if (itemHrid === "/items/philosophers_stone") {
+            const selfDrop = (sourceItemDetail?.alchemyDetail?.transmuteDropTable || []).find((d) => d?.itemHrid === sourceItemHrid);
+            const selfReturnPerAction = selfDrop
+                ? successChance * Number(selfDrop.dropRate || 0) * ((Number(selfDrop.minCount || 0) + Number(selfDrop.maxCount || 0)) / 2) * efficiencyMultiplier
+                : 0;
+            netCapesPerStone = expectedOutputCount > 0 ? Math.max(0, (efficiencyMultiplier - selfReturnPerAction) / expectedOutputCount) : 0;
+            const capeAction = state.actionDetailMap?.["/actions/tailoring/gatherer_cape_refined"] || findActionForItem(sourceItemHrid);
+            const capeSummary = capeAction ? getActionSummary(capeAction) : null;
+            const capeShardInput = (capeAction?.inputItems || []).find((inp) => inp?.itemHrid === "/items/labyrinth_refinement_shard");
+            const lessRes = Number(capeSummary?.teaBuffs?.lessResourceFraction || 0);
+            const displayOut = capeAction && capeSummary ? Math.max(1, getDisplayOutputCountPerAction(capeAction, sourceItemHrid, capeSummary)) : 1;
+            const shardsPerCape = Number(capeShardInput?.count || 100) * Math.max(0, 1 - lessRes) / displayOut;
+            const labInfo = typeof getLabyrinthRefinementTimeInfo === "function" ? getLabyrinthRefinementTimeInfo() : null;
+            if (labInfo?.refinementShardCount > 0 && netCapesPerStone > 0) {
+                labyrinthRunsPerStone = (netCapesPerStone * shardsPerCape) / labInfo.refinementShardCount;
+            }
+        }
+        const plan = {
+            routeKind: itemHrid === "/items/philosophers_stone" ? "labyrinth" : "fixed",
+            itemHrid: sourceItemHrid,
+            sourceItemHrid,
+            itemName: getLocalizedItemName(sourceItemHrid, sourceItemDetail?.name || sourceItemHrid),
+            labyrinthRunsPerStone,
+            netCapesPerStone,
+            successChance,
+            sourceItemSeconds,
+            sourceSeconds,
+            teaSecondsTotal,
+            teas,
+            catalystItemHrid: rule.catalystItemHrid || "",`,
+    "hook-philo-route-tag"
+);
+
+code = replaceExact(
+    code,
+    `        const fixedTransmutePlan = getFixedTransmutePlan(itemHrid);
+        if (fixedTransmutePlan) {
+            return \`\${isZh ? \`转化: \${fixedTransmutePlan.itemName}\` : \`Transmute: \${fixedTransmutePlan.itemName}\`} | \${getLoadoutDisplayText(fixedTransmutePlan.action)}\`;
+        }`,
+    `        const fixedTransmutePlan = getFixedTransmutePlan(itemHrid);
+        if (fixedTransmutePlan) {
+            if (fixedTransmutePlan.routeKind === "transmute_fallback") {
+                const catName = fixedTransmutePlan.catalystItemHrid
+                    ? getLocalizedItemName(fixedTransmutePlan.catalystItemHrid, state.itemDetailMap?.[fixedTransmutePlan.catalystItemHrid]?.name || fixedTransmutePlan.catalystItemHrid)
+                    : "";
+                const catText = catName ? \` | \${isZh ? \`催化剂: \${catName}\` : \`Catalyst: \${catName}\`}\` : "";
+                return \`\${isZh ? \`转化(转化来源): \${fixedTransmutePlan.itemName}\` : \`Transmute (Source): \${fixedTransmutePlan.itemName}\`}\${catText} | \${getLoadoutDisplayText(fixedTransmutePlan.action)}\`;
+            }
+            if (fixedTransmutePlan.routeKind === "labyrinth") {
+                return \`\${isZh ? \`转化(迷宫路线): \${fixedTransmutePlan.itemName}\` : \`Transmute (Labyrinth): \${fixedTransmutePlan.itemName}\`} | \${getLoadoutDisplayText(fixedTransmutePlan.action)}\`;
+            }
+            return \`\${isZh ? \`转化: \${fixedTransmutePlan.itemName}\` : \`Transmute: \${fixedTransmutePlan.itemName}\`} | \${getLoadoutDisplayText(fixedTransmutePlan.action)}\`;
+        }`,
+    "hook-philo-loadout-detail"
+);
+
+code = replaceExact(
+    code,
+    `    function getMirrorTimeInfo() {
+        if (!state.calculationScopeDepth) {
+            return runCalculationRequest("mirror-info", getMirrorTimeInfo);
+        }
+        const capeInfo = getRefinedCapeTimeInfo();
+        if (!capeInfo) return null;
+        return {
+            ...capeInfo,
+            philosophersStoneSeconds: calculateItemSeconds("/items/philosophers_stone"),
+            crushedStoneSeconds: calculateItemSeconds("/items/crushed_philosophers_stone"),
+            mirrorSeconds: calculateItemSeconds(MIRROR_OF_PROTECTION_HRID),
+        };
+    }`,
+    `    function getMirrorTimeInfo() {
+        if (!state.calculationScopeDepth) {
+            return runCalculationRequest("mirror-info", getMirrorTimeInfo);
+        }
+        const useLabPhilo = Boolean(getMirrorTimeSettings().useLabyrinthPhiloRoute);
+        const capeInfo = getRefinedCapeTimeInfo();
+        const philosophersStoneSeconds = calculateItemSeconds("/items/philosophers_stone");
+        if (!capeInfo && !(Number.isFinite(philosophersStoneSeconds) && philosophersStoneSeconds > 0)) return null;
+        return {
+            ...(capeInfo || {}),
+            routeKind: (useLabPhilo && capeInfo) ? "labyrinth" : "transmute_fallback",
+            philosophersStoneSeconds,
+            crushedStoneSeconds: calculateItemSeconds("/items/crushed_philosophers_stone"),
+            mirrorSeconds: calculateItemSeconds(MIRROR_OF_PROTECTION_HRID),
+        };
+    }`,
+    "hook-mirror-time-info"
+);
+
+code = replaceExact(
+    code,
+    `        labyrinthInputs.append(hoursField.label, floorField.label);
+        mirrorSection.appendChild(labyrinthInputs);`,
+    `        labyrinthInputs.append(hoursField.label, floorField.label);
+        mirrorSection.appendChild(labyrinthInputs);
+        const philoRouteHint = document.createElement("div");
+        philoRouteHint.style.cssText = "margin-top:6px;padding:6px 8px;border-radius:6px;background:rgba(88,166,255,0.08);border:1px solid rgba(88,166,255,0.22);font-size:0.74rem;line-height:1.45;color:#cbd5e1;";
+        const activePhiloPlan = getFixedTransmutePlan("/items/philosophers_stone");
+        if (activePhiloPlan?.routeKind === "labyrinth") {
+            const runsTxt = Number.isFinite(activePhiloPlan.labyrinthRunsPerStone) && activePhiloPlan.labyrinthRunsPerStone > 0
+                ? (isZh ? \` · 需 <b>\${fmtRcNum(activePhiloPlan.labyrinthRunsPerStone, 2)} 趟</b>迷宫\` : \` · <b>\${fmtRcNum(activePhiloPlan.labyrinthRunsPerStone, 2)}</b> runs\`)
+                : "";
+            philoRouteHint.innerHTML = isZh
+                ? \`<b style="color:#58a6ff">🔮 贤者之石来路（路线 1 · 迷宫）</b>：\${activePhiloPlan.itemName} 转化 · 约 <b>\${formatAutoDuration(activePhiloPlan.totalSeconds)}</b>/个\${runsTxt}（关闭开关或层数 &lt; 7 / 耗时设 0 将切到转化来源）\`
+                : \`<b style="color:#58a6ff">🔮 Philosopher's Stone (Route 1 · Labyrinth)</b>: \${activePhiloPlan.itemName} · <b>\${formatAutoDuration(activePhiloPlan.totalSeconds)}</b>/ea\${runsTxt}\`;
+        } else if (activePhiloPlan?.routeKind === "transmute_fallback") {
+            const catLabel = activePhiloPlan.catalystItemHrid ? \` + \${getSafePanelItemName(activePhiloPlan.catalystItemHrid)}\` : "";
+            philoRouteHint.innerHTML = isZh
+                ? \`<b style="color:#f5b74a">🔮 贤者之石来路（路线 2 · 转化来源）</b>：\${activePhiloPlan.itemName}\${catLabel} 转化 · 约 <b>\${formatAutoDuration(activePhiloPlan.totalSeconds)}</b>/个\`
+                : \`<b style="color:#f5b74a">🔮 Philosopher's Stone (Route 2 · Transmute Source)</b>: \${activePhiloPlan.itemName}\${catLabel} · <b>\${formatAutoDuration(activePhiloPlan.totalSeconds)}</b>/ea\`;
+        } else {
+            philoRouteHint.textContent = isZh
+                ? "🔮 贤者之石当前暂无可用路径（请检查迷宫配置或生活/炼金数据）"
+                : "🔮 Philosopher's Stone route currently unavailable";
+        }
+        mirrorSection.appendChild(philoRouteHint);`,
+    "hook-philo-route-hint"
+);
+
+// 8. Wire unified top bar & all 4 sub-tabs inside renderTimeCalculatorPanel
+code = replaceExact(
+    code,
+    `        const entryMap = new Map();
+        for (const entry of state.timeCalculatorEntries || []) {
+            if (entry?.itemHrid && !entryMap.has(entry.itemHrid)) {
+                entryMap.set(entry.itemHrid, entry);
+            }
+        }`,
+    `        const entryMap = new Map();
+        for (const entry of state.timeCalculatorEntries || []) {
+            if (entry?.itemHrid && FLAT_DUNGEON_CHEST_HRID_SET.has(entry.itemHrid) && !entryMap.has(entry.itemHrid)) {
+                entryMap.set(entry.itemHrid, entry);
+            }
+        }`,
+    "hook-ignore-legacy-key-fragments"
+);
+
+code = replaceExact(
+    code,
+    `    function setTimeCalculatorSettingsOpen(open) {
+        const nextValue = Boolean(open);
+        if (state.timeCalculatorSettingsOpen === nextValue) {
+            return;
+        }
+        state.timeCalculatorSettingsOpen = nextValue;
+        rerenderTimeCalculatorPanel();
+    }`,
+    `    function setTimeCalculatorSettingsOpen(open) {
+        state.timeCalculatorSettingsOpen = false;
+        if (open) {
+            rareChainUiState.activeSubTab = "settings";
+        } else if (rareChainUiState.activeSubTab === "settings") {
+            rareChainUiState.activeSubTab = "timecalc";
+        }
+        rerenderTimeCalculatorPanel();
+    }`,
+    "hook-settings-tab-redirect"
+);
+
+code = replaceExact(
+    code,
+    `        loadTimeCalculatorData();
+        state.timeCalculatorRefreshPending = false;
+        container.innerHTML = "";`,
+    `        loadTimeCalculatorData();
+        state.timeCalculatorRefreshPending = false;
+        container.innerHTML = "";
+
+        // [ICTime-Mod] Unified Top Bar: Dungeon & Time -> Combat Drop EPH -> Rare Chains -> Settings
+        renderTimeCalcTopBar(container);
+        const tabHost = document.createElement("div");
+        container.appendChild(tabHost);
+
+        if (rareChainUiState.activeSubTab === "combateph") {
+            renderCombatEphSubPanel(tabHost);
+            return;
+        }
+        if (rareChainUiState.activeSubTab === "rarechain") {
+            renderRareChainSubPanel(tabHost);
+            return;
+        }
+        if (rareChainUiState.activeSubTab === "settings") {
+            renderTimeCalcSettingsSubPanel(tabHost);
+            return;
+        }
+        renderTimeCalcDungeonSubPanel(tabHost);
+        return;`,
+    "hook-timecalc-subtab"
+);
+
+// 9. Consolidate the 4 document.body MutationObservers into unified domMutationHub
+code = replaceExact(
+    code,
+    `    function observeBattleLootTime() {
+        state.battleLootObserver?.disconnect();
+        const observer = new MutationObserver((mutations) => {
+            if (state.isShutDown) return;
+            if (mutations.some((mutation) => {
+                const target = mutation.target instanceof Element ? mutation.target : mutation.target.parentElement;
+                return !target?.closest(".ictime-battle-loot-time");
+            })) queueBattleLootTimeRefresh();
+        });
+        observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+        state.battleLootObserver = observer;
+        queueBattleLootTimeRefresh();
+    }`,
+    `    function observeBattleLootTime() {
+        state.battleLootObserver?.disconnect();
+        state.battleLootObserver = null;
+        domMutationHub.register("battleLoot", queueBattleLootTimeRefresh);
+        queueBattleLootTimeRefresh();
+    }`,
+    "hub-battle-loot"
+);
+
+code = replaceExact(
+    code,
+    `    function observeTaskTime() {
+        state.taskTimeObserver?.disconnect();
+        const observer = new MutationObserver((mutations) => {
+            if (mutations.some((mutation) => {
+                const target = mutation.target instanceof Element ? mutation.target : mutation.target.parentElement;
+                if (target?.closest(".ictime-task-time")) return false;
+                if (target?.closest(TASK_LIST_SELECTOR)) return true;
+                return Array.from(mutation.addedNodes).some((node) =>
+                    node instanceof Element && (node.matches(TASK_LIST_SELECTOR) || node.querySelector(TASK_LIST_SELECTOR)));
+            })) queueTaskTimeRefresh();
+        });
+        observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+        state.taskTimeObserver = observer;
+        queueTaskTimeRefresh();
+    }`,
+    `    function observeTaskTime() {
+        state.taskTimeObserver?.disconnect();
+        state.taskTimeObserver = null;
+        domMutationHub.register("taskTime", queueTaskTimeRefresh);
+        queueTaskTimeRefresh();
+    }`,
+    "hub-task-time"
+);
+
+code = replaceExact(
+    code,
+    `    function observeTooltips() {
+        if (state.tooltipObserver) {
+            state.tooltipObserver.disconnect();
+        }
+        const observer = new MutationObserver((mutations) => {
+            if (state.isShutDown) {
+                return;
+            }
+            for (const mutation of mutations) {
+                for (const addedNode of mutation.addedNodes) {
+                    if (!(addedNode instanceof HTMLElement)) {
+                        continue;
+                    }
+                    if (addedNode.classList.contains("MuiTooltip-popper")) {
+                        runUiGuarded("observeTooltips", () => decorateTooltip(addedNode));
+                        if ((state.detailShortcutHeld || isAutoShowTimePanelEnabled()) && addedNode.dataset.ictimeItemHrid) {
+                            showIctimeDetailPanel(addedNode);
+                        }
+                    }
+                }
+            }
+            closeStaleAutoDetailPanel();
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+        state.tooltipObserver = observer;
+    }`,
+    `    function observeTooltips() {
+        state.tooltipObserver?.disconnect();
+        state.tooltipObserver = null;
+        domMutationHub.register("tooltips", (addedTooltips) => {
+            for (let i = 0; i < addedTooltips.length; i += 1) {
+                const node = addedTooltips[i];
+                runUiGuarded("observeTooltips", () => decorateTooltip(node));
+                if ((state.detailShortcutHeld || isAutoShowTimePanelEnabled()) && node.dataset.ictimeItemHrid) {
+                    showIctimeDetailPanel(node);
+                }
+            }
+            closeStaleAutoDetailPanel();
+        });
+    }`,
+    "hub-tooltips"
+);
+
+code = replaceExact(
+    code,
+    `    function observeTimeCalculatorUI() {
+        if (state.timeCalculatorUiObserver) {
+            state.timeCalculatorUiObserver.disconnect();
+        }
+        const observer = new MutationObserver((mutations) => {
+            if (state.isShutDown || state.timeCalculatorTabButton?.isConnected) {
+                return;
+            }
+            for (const mutation of mutations) {
+                for (const addedNode of mutation.addedNodes) {
+                    if (shouldObserveTimeCalculatorRootNode(addedNode)) {
+                        queueTimeCalculatorRefresh();
+                        return;
+                    }
+                }
+            }
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+        state.timeCalculatorUiObserver = observer;
+    }`,
+    `    function observeTimeCalculatorUI() {
+        state.timeCalculatorUiObserver?.disconnect();
+        state.timeCalculatorUiObserver = null;
+        domMutationHub.register("timeCalcUi", queueTimeCalculatorRefresh);
+    }`,
+    "hub-timecalc-ui"
+);
+
+code = replaceExact(
+    code,
+    `    function shutdownInstance() {
+        state.isShutDown = true;`,
+    `    function shutdownInstance() {
+        state.isShutDown = true;
+        domMutationHub.disconnectAll();
+        destroyCombatSimWorkerPool("ICTime instance shutdown");`,
+    "hub-shutdown"
+);
+
+code = replaceExact(
+    code,
+    `    loadCachedClientData();
+    startWhenReady();`,
+    `    initCombatSimWsHook();
+    loadCachedClientData();
+    startWhenReady();`,
+    "hook-sim-ws-startup"
+);
+
+const distDir = path.join(__dirname, "dist");
+fs.mkdirSync(distDir, { recursive: true });
+const distOut = path.join(distDir, "ICTime.user.js");
+fs.writeFileSync(distOut, code, "utf8");
+
+console.log(`Built ${distOut} (${(code.length / 1024).toFixed(1)} KB, ${code.split("\n").length} lines)`);

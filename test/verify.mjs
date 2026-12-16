@@ -1,0 +1,1419 @@
+#!/usr/bin/env node
+/**
+ * Automated verification suite for refactored ICTime-Mod (dist/ICTime.user.js).
+ * Tests alchemy formulas, O(1) reverse graph index, Markov solver on real MWI data,
+ * Guzzling/Gluttonous/Prime Catalyst time-cost plans, and DomMutationHub filtering.
+ */
+import fs from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const bundlePath = path.join(__dirname, "..", "dist", "ICTime.user.js");
+const src = fs.readFileSync(bundlePath, "utf8");
+
+// Load real MWI itemDetailMap & openableLootDropMap converted from bundled game-data.json
+const compactPath = path.join(__dirname, "fixtures", "game-data.json");
+const compact = JSON.parse(fs.readFileSync(compactPath, "utf8"));
+
+const itemDetailMap = {};
+const openableLootDropMap = {};
+for (const [shortId, it] of Object.entries(compact)) {
+    const hrid = `/items/${shortId}`;
+    const entry = {
+        hrid,
+        name: it.name,
+        itemLevel: it.lvl || 1,
+        sellPrice: it.sell || 0,
+        alchemyDetail: {},
+    };
+    if (it.drops) {
+        entry.alchemyDetail = {
+            bulkMultiplier: it.bulk || 1,
+            transmuteSuccessRate: it.rate || 0,
+            transmuteDropTable: it.drops.map(([tgt, dr, mn, mx]) => ({
+                itemHrid: `/items/${tgt}`,
+                dropRate: dr,
+                minCount: mn,
+                maxCount: mx,
+            })),
+        };
+    }
+    itemDetailMap[hrid] = entry;
+    if (it.openDrops) {
+        openableLootDropMap[hrid] = it.openDrops.map(([tgt, dr, mn, mx]) => ({
+            itemHrid: `/items/${tgt}`,
+            dropRate: dr,
+            minCount: mn,
+            maxCount: mx,
+        }));
+    }
+}
+
+function extract(startMarker, endMarker) {
+    const s = src.indexOf(startMarker);
+    const e = src.indexOf(endMarker, s);
+    if (s === -1 || e === -1) throw new Error(`Extract failed: ${startMarker} -> ${endMarker}`);
+    return src.slice(s, e);
+}
+
+// Verify MutationObserver consolidation in bundle
+const bodyObsMatches = src.match(/observer\.observe\(document\.body/g) || [];
+console.log(`document.body MutationObserver calls in bundle: ${bodyObsMatches.length} (expected: 1)`);
+if (bodyObsMatches.length !== 1) {
+    throw new Error(`Expected exactly 1 document.body MutationObserver, found ${bodyObsMatches.length}`);
+}
+
+const constBlock = extract("const TRANSMUTE_CATALYST_SUCCESS_BONUSES", "const MIRROR_TIME_SOURCE_ITEM_HRIDS");
+const fnBlock = extract("function getAlchemyUnderLevelPenalty", "// =========================================================================\n    // [ICTime-Mod] Unified DOM Mutation Hub");
+const domHubBlock = extract("// =========================================================================\n    // [ICTime-Mod] Unified DOM Mutation Hub", "// =========================================================================\n    // [ICTime-Mod] Combat Zone EPH Drop-Time Engine");
+const combatDropBlock = extract("// =========================================================================\n    // [ICTime-Mod] Combat Zone EPH Drop-Time Engine", "// =========================================================================\n    // [ICTime-Mod] Embedded shykai/MWICombatSimulatorTest Engine Chunks");
+const simBlock = extract("// =========================================================================\n    // [ICTime-Mod] Embedded shykai/MWICombatSimulatorTest Engine Chunks", "// =========================================================================\n    // [ICTime-Mod] Unified Transmutation Graph Index");
+const engineBlock = extract("// [ICTime-Mod] Unified Transmutation Graph Index", "// =========================================================================\n    // [ICTime-Mod] In-Game Rare Transmutation Chain Planner Panel");
+
+const state = {
+    itemDetailMap,
+    actionDetailMap: {
+        "/actions/alchemy/transmute": { hrid: "/actions/alchemy/transmute", baseTimeCost: 20e9 },
+    },
+    cachedInitClientData: { openableLootDropMap },
+    rareChainPlanCache: new Map(),
+    itemTimeCache: new Map(),
+    characterItems: [
+        { itemHrid: "/items/pearl", count: 436, enhancementLevel: 0, itemLocationHrid: "/item_locations/inventory" },
+        { itemHrid: "/items/amber", count: 752, enhancementLevel: 0, itemLocationHrid: "/item_locations/inventory" },
+        { itemHrid: "/items/garnet", count: 185, enhancementLevel: 0, itemLocationHrid: "/item_locations/inventory" },
+        { itemHrid: "/items/jade", count: 455, enhancementLevel: 0, itemLocationHrid: "/item_locations/inventory" },
+        { itemHrid: "/items/moonstone", count: 161, enhancementLevel: 0, itemLocationHrid: "/item_locations/inventory" },
+        { itemHrid: "/items/amethyst", count: 489, enhancementLevel: 0, itemLocationHrid: "/item_locations/inventory" },
+    ],
+};
+
+// Mock plausible IronCow unit crafting times (seconds) to test getRareChainTimePlan pricing
+const mockUnitSec = {
+    "/items/catalyst_of_coinification": 60,
+    "/items/catalyst_of_decomposition": 65,
+    "/items/catalyst_of_transmutation": 90,
+    "/items/artisan_tea": 18,
+    "/items/blessed_tea": 20,
+    "/items/catalytic_tea": 22,
+    "/items/efficiency_tea": 19,
+    "/items/ultra_alchemy_tea": 180,
+    "/items/ultra_crafting_tea": 190,
+    "/items/spaceberry_cake": 25,
+    "/items/star_fruit_yogurt": 28,
+    "/items/dragon_fruit_yogurt": 22,
+    "/items/marsberry_cake": 21,
+    "/items/spaceberry_donut": 24,
+    "/items/star_fruit_gummy": 23,
+    "/items/dragon_fruit_gummy": 20,
+    "/items/marsberry_donut": 19,
+    "/items/alchemists_top": 28800,
+    "/items/foragers_top": 25200,
+    "/items/guzzling_pouch": 120000,
+    "/items/fluffy_red_hat": 4000,
+    "/items/enhancers_top": 10000,
+    "/items/celestial_alembic": 15000,
+};
+
+const mockActionByOutput = new Map([
+    ["/items/alchemists_top", { inputItems: [{ itemHrid: "/items/thread_of_expertise", count: 8 }, { itemHrid: "/items/butter_of_proficiency", count: 6 }, { itemHrid: "/items/alchemy_essence", count: 140000 }, { itemHrid: "/items/umbral_leather", count: 200 }, { itemHrid: "/items/radiant_fabric", count: 200 }] }],
+    ["/items/foragers_top", { inputItems: [{ itemHrid: "/items/thread_of_expertise", count: 8 }, { itemHrid: "/items/butter_of_proficiency", count: 6 }, { itemHrid: "/items/foraging_essence", count: 140000 }, { itemHrid: "/items/umbral_leather", count: 200 }, { itemHrid: "/items/radiant_fabric", count: 200 }] }],
+    ["/items/enhancers_top", { inputItems: [{ itemHrid: "/items/thread_of_expertise", count: 8 }, { itemHrid: "/items/butter_of_proficiency", count: 6 }, { itemHrid: "/items/enhancing_essence", count: 140000 }, { itemHrid: "/items/umbral_leather", count: 200 }] }],
+    ["/items/celestial_alembic", { inputItems: [{ itemHrid: "/items/sunstone", count: 5 }, { itemHrid: "/items/moonstone", count: 25 }, { itemHrid: "/items/star_fragment", count: 100 }] }],
+    ["/items/guzzling_pouch", { inputItems: [{ itemHrid: "/items/guzzling_energy", count: 10 }, { itemHrid: "/items/umbral_leather", count: 3000 }, { itemHrid: "/items/radiant_fabric", count: 3000 }, { itemHrid: "/items/coin", count: 50000000 }], upgradeItemHrid: "/items/giant_pouch" }],
+    ["/items/giant_pouch", { inputItems: [{ itemHrid: "/items/umbral_leather", count: 1000 }, { itemHrid: "/items/coin", count: 5000000 }] }],
+    ["/items/fluffy_red_hat", { inputItems: [{ itemHrid: "/items/red_panda_fluff", count: 10 }, { itemHrid: "/items/umbral_leather", count: 100 }] }],
+    ["/items/umbral_leather", { inputItems: [{ itemHrid: "/items/umbral_hide", count: 1 }] }],
+    ["/items/radiant_fabric", { inputItems: [{ itemHrid: "/items/radiant_fiber", count: 1 }] }],
+    ["/items/umbral_hide", { inputItems: [] }],
+    ["/items/radiant_fiber", { inputItems: [] }],
+]);
+const mockCombatDropPlan = new Map();
+state.combatDropPlanMapCache = mockCombatDropPlan;
+
+const calcItemSecCalls = new Map();
+const calcItemSecondsSpy = (hrid) => {
+    calcItemSecCalls.set(hrid, (calcItemSecCalls.get(hrid) || 0) + 1);
+    return mockUnitSec[hrid] ?? null;
+};
+
+const api = new Function(
+    "state", "clamp01", "getSkillLevel", "getActionSummary", "getPerActionCostBreakdown",
+    "getAlchemyDecomposeEfficiencyFraction", "calculateItemSeconds", "getContainerValues",
+    "findActionForItem", "getLocalizedItemName",
+    "FIXED_ATTACHED_RARE_TOOLTIP_SOURCE_RULES", "ESSENCE_DECOMPOSE_RULES", "ZERO_TIME_COMBAT_ESSENCE_HRIDS",
+    "SUNSTONE_EQUIVALENT_GEM_HRIDS", "SUNSTONE_HRID", "isZh",
+    `
+    ${constBlock}
+    ${fnBlock}
+    ${domHubBlock}
+    ${combatDropBlock}
+    ${simBlock}
+    ${engineBlock}
+    return {
+        RARE_TRANSMUTE_CHAIN_DEFS,
+        ensureTransmuteGraphIndex,
+        solveTransmuteMarkovChain,
+        resolveRareChainTopology,
+        getLiveInventoryCountMap,
+        getRareChainTimePlan,
+        isEligiblePhiloFallbackSource,
+        getPhilosophersStoneTransmuteFallbackPlan,
+        getAlchemyTransmuteSuccessChance,
+        getAlchemyDecomposeSuccessChance,
+        getAlchemyCoinifySuccessChance,
+        computeCharacterCalcFingerprint,
+        SHYKAI_SIM_GAME_DATA_KEYS,
+        buildCombatSimWorkerSource,
+        pickBestLoadoutResult,
+        getCombatSimExtraBuffs,
+        extractLabyrinthUpgradesForSim,
+        normalizeCombatZoneEntry,
+        ensureCombatZoneEntry,
+        pruneCombatZoneEntry,
+        hasAnyActiveZoneEph,
+        applySimTierWinnerToZone,
+        getCombatDropTimeMap,
+        getCombatZoneDropTimePlan,
+        COMBAT_ZONE_ZH_NAMES,
+        getAllNonDungeonCombatZones,
+        getCombatZonesGroupedByPlanet,
+        getCombatZoneDisplayName,
+        getLiveAutoCombatDropBuffs,
+        computeZoneExpectedDropsPerHour,
+        shouldPruneHigherTiers,
+        loadCombatEphConfig,
+        combatEphState,
+    };
+    `
+)(
+    state,
+    (v) => Math.max(0, Math.min(1, v)),
+    () => 85,
+    () => ({
+        seconds: 10,
+        effectiveLevel: 85,
+        alchemySuccessFraction: 0.05,
+        successRateFraction: 0,
+        conservationFraction: 0,
+        teaBuffs: { durationSeconds: 300, activeTeas: [] },
+    }),
+    () => ({ teaSecondsTotal: 1.5, teas: [] }),
+    (hrid, summary) => Math.max(0, (summary.effectiveLevel - (itemDetailMap[hrid]?.itemLevel || 1)) / 100) + 0.1,
+    calcItemSecondsSpy,
+    (x) => (x instanceof Map ? Array.from(x.values()) : Array.isArray(x) ? x : Object.values(x || {})),
+    (hrid) => mockActionByOutput.get(hrid) || null,
+    (hrid, fallback) => fallback || hrid,
+    {
+        "/items/butter_of_proficiency": { sourceItemHrid: "/items/holy_sword" },
+        "/items/thread_of_expertise": { sourceItemHrid: "/items/umbral_tunic" },
+        "/items/branch_of_insight": { sourceItemHrid: "/items/arcane_crossbow" },
+    },
+    {
+        "/items/alchemy_essence": { type: "fixed_source" },
+        "/items/foraging_essence": { type: "fixed_source" },
+    },
+    new Set(),
+    new Set(["/items/pearl", "/items/amber", "/items/garnet", "/items/jade", "/items/amethyst", "/items/moonstone"]),
+    "/items/sunstone",
+    true
+);
+
+const assertClose = (label, got, exp, tol = 1e-4) => {
+    const err = Math.abs(got - exp);
+    console.log(`  [PASS CHECK] ${label.padEnd(48)} got=${got.toFixed(4)} exp=${exp.toFixed(4)}`);
+    if (err > tol) throw new Error(`Assertion failed for ${label}: got ${got}, exp ${exp}`);
+};
+
+// 1. Graph index check
+const idx = api.ensureTransmuteGraphIndex();
+console.log(`Graph index built: ${idx.transmuteRev.size} transmutable targets, ${idx.openableRev.size} openable targets`);
+if (idx.transmuteRev.size < 500) throw new Error("Reverse index too small");
+
+// 2. Exact Sunstone inventory yield across all 5 combos (matching our verified math!)
+const sunDef = api.RARE_TRANSMUTE_CHAIN_DEFS.find((d) => d.id === "sunstone");
+const sunTopo = api.resolveRareChainTopology(sunDef);
+const liveInv = api.getLiveInventoryCountMap();
+
+const comboExpected = [
+    ["", 0, 140.594],
+    ["", 0.05, 152.170],
+    ["/items/catalyst_of_transmutation", 0, 177.600],
+    ["/items/catalyst_of_transmutation", 0.05, 191.608],
+    ["/items/prime_catalyst", 0.05, 219.970],
+];
+for (const [cat, teaFrac, exp] of comboExpected) {
+    const res = api.solveTransmuteMarkovChain({
+        targetHrids: sunTopo.targets,
+        activeHrids: sunTopo.defaultRecycleSet,
+        sourceHrids: sunTopo.sources,
+        inventoryMap: liveInv,
+        actionSummary: { seconds: 10, effectiveLevel: 85, alchemySuccessFraction: teaFrac, successRateFraction: 0 },
+        catalystItemHrid: cat,
+        teaSecondsPerAction: 0,
+    });
+    assertClose(`Sunstone (cat=${cat ? cat.split("/").pop() : "none"}, tea=${teaFrac})`, res.totalTarget, exp, 0.02);
+}
+
+// 3. Test all 10 chain topologies
+for (const def of api.RARE_TRANSMUTE_CHAIN_DEFS) {
+    const topo = api.resolveRareChainTopology(def);
+    const res = api.solveTransmuteMarkovChain({
+        targetHrids: topo.targets,
+        activeHrids: topo.defaultRecycleSet,
+        sourceHrids: topo.sources,
+        actionSummary: { seconds: 10, effectiveLevel: 85, alchemySuccessFraction: 0.05, successRateFraction: 0 },
+        catalystItemHrid: "/items/catalyst_of_transmutation",
+    });
+    if (res.singular) throw new Error(`Singular matrix in chain ${def.id}`);
+    const valid = topo.sources.filter((h) => (res.unitStats.get(h)?.expectedTarget || 0) > 0);
+    console.log(`  Chain [${def.id.padEnd(26)}]: target=${topo.targets[0].split("/").pop().padEnd(26)} validSources=${valid.length}`);
+    if (valid.length === 0) throw new Error(`No valid sources for chain ${def.id}`);
+}
+
+// 4. Test Tooltip Rare Chain Pricing (Prime Catalyst, Guzzling Energy, Gluttonous Energy)
+for (const target of ["/items/prime_catalyst", "/items/guzzling_energy", "/items/gluttonous_energy"]) {
+    const plan = api.getRareChainTimePlan(target);
+    if (!plan || !(plan.totalSeconds > 0)) {
+        throw new Error(`getRareChainTimePlan failed for ${target}`);
+    }
+    // Feed priced prime_catalyst back into mockUnitSec so downstream energy chains can compare using Prime Catalyst too!
+    mockUnitSec[target] = plan.totalSeconds;
+    console.log(
+        `  Tooltip Plan [${target.split("/").pop().padEnd(18)}]: bestSrc=${plan.sourceItemHrid.split("/").pop().padEnd(26)} cat=${(plan.catalystItemHrid || "none").split("/").pop().padEnd(25)} unitTime=${(plan.totalSeconds / 3600).toFixed(2)}h (output/entry=${plan.expectedOutputCount.toExponential(3)})`
+    );
+}
+
+// Verify 3-catalyst cyclic Prime Catalyst is strictly cheaper than single-pass Coinify Catalyst!
+const primePlan = api.getRareChainTimePlan("/items/prime_catalyst");
+console.log(`  Prime Catalyst cyclic time = ${(primePlan.totalSeconds / 60).toFixed(2)} min (vs single-pass > 52 min!)`);
+if (!(primePlan.totalSeconds < 2400)) throw new Error("Prime catalyst cyclic pricing should be significantly cheaper than single-pass");
+
+// 5. Verify Forward mode totalTeaSeconds + Catalyst crafting time accounting
+const fwdWithCat = api.solveTransmuteMarkovChain({
+    targetHrids: sunTopo.targets,
+    activeHrids: sunTopo.defaultRecycleSet,
+    sourceHrids: sunTopo.sources,
+    inventoryMap: liveInv,
+    actionSummary: { seconds: 10, effectiveLevel: 85, alchemySuccessFraction: 0.05, successRateFraction: 0 },
+    catalystItemHrid: "/items/catalyst_of_transmutation",
+    teaSecondsPerAction: 1.5,
+});
+const catCraftSec = fwdWithCat.totalCatalysts * mockUnitSec["/items/catalyst_of_transmutation"];
+console.log(
+    `  Forward Sunstone+Cat: actTime=${(fwdWithCat.totalActionSeconds/3600).toFixed(2)}h, teaTime=${(fwdWithCat.totalTeaSeconds/3600).toFixed(2)}h, catCraftTime=${(catCraftSec/3600).toFixed(2)}h (${Math.round(fwdWithCat.totalCatalysts)} cats @ 90s)`
+);
+if (!(fwdWithCat.totalTeaSeconds > 0) || !(catCraftSec > 0)) {
+    throw new Error("Expected positive totalTeaSeconds and catalyst crafting time");
+}
+
+// 6. Verify Philosopher's Stone includes Crushed Philo & combat materials (e.g. kraken_fang, red_panda_fluff)
+const philoDef = api.RARE_TRANSMUTE_CHAIN_DEFS.find((d) => d.id === "philosophers_stone");
+const philoTopo = api.resolveRareChainTopology(philoDef);
+const philoSolved = api.solveTransmuteMarkovChain({
+    targetHrids: philoTopo.targets,
+    activeHrids: philoTopo.defaultRecycleSet,
+    sourceHrids: philoTopo.sources,
+    actionSummary: { seconds: 10, effectiveLevel: 95, alchemySuccessFraction: 0.05, successRateFraction: 0 },
+    catalystItemHrid: "/items/catalyst_of_transmutation",
+});
+const philoValid = philoTopo.sources.filter((h) => (philoSolved.unitStats.get(h)?.expectedTarget || 0) > 0);
+console.log(`  Philosopher's Stone total reachable sources (incl. combat mats via Crushed Philo): ${philoValid.length}`);
+for (const mustHave of ["/items/sunstone", "/items/mirror_of_protection", "/items/crushed_philosophers_stone", "/items/kraken_fang", "/items/red_panda_fluff", "/items/gobo_rag"]) {
+    const exp = philoSolved.unitStats.get(mustHave)?.expectedTarget || 0;
+    if (!(exp > 0)) throw new Error(`Expected ${mustHave} to reach philosophers_stone`);
+}
+
+// 7. Verify Dual-Route Philosopher's Stone Fallback (Route 2 when Labyrinth is unavailable)
+// 7a. Eligibility filter: accept pure skilling, reject coupled gems/enhancing_essence/refined/unpriced combat drops
+for (const shouldAccept of ["/items/foragers_top", "/items/alchemists_top", "/items/guzzling_pouch"]) {
+    if (!api.isEligiblePhiloFallbackSource(shouldAccept)) {
+        throw new Error(`Expected ${shouldAccept} to be eligible for Philo fallback`);
+    }
+}
+for (const shouldReject of [
+    "/items/gatherer_cape_refined",
+    "/items/sunstone",
+    "/items/mirror_of_protection",
+    "/items/celestial_alembic",
+    "/items/enhancers_top",
+    "/items/fluffy_red_hat", // red_panda_fluff is unpriced (no Combat EPH configured yet)
+]) {
+    if (api.isEligiblePhiloFallbackSource(shouldReject)) {
+        throw new Error(`Expected ${shouldReject} to be REJECTED for Philo fallback`);
+    }
+}
+
+// 7b. Fallback solver chooses cheapest eligible skilling route with exact self-return math
+const fallbackNoCombat = api.getPhilosophersStoneTransmuteFallbackPlan();
+if (!fallbackNoCombat || fallbackNoCombat.routeKind !== "transmute_fallback") {
+    throw new Error("Expected valid transmute_fallback plan for Philosopher's Stone");
+}
+if (fallbackNoCombat.sourceItemHrid !== "/items/foragers_top") {
+    throw new Error(`Expected foragers_top (cheapest eligible), got ${fallbackNoCombat.sourceItemHrid}`);
+}
+// Verify exact formula with self-return: (act + cat*p*E + src*E*(1 - p*r_self)) / (p*d*E)
+{
+    const p = fallbackNoCombat.successChance;
+    const E = fallbackNoCombat.efficiencyMultiplier;
+    const d = 0.08;
+    const rSelf = 0.92;
+    const src = mockUnitSec["/items/foragers_top"];
+    const catSec = fallbackNoCombat.catalystItemHrid ? mockUnitSec[fallbackNoCombat.catalystItemHrid] : 0;
+    const expectedUnit = (10 + p * E * catSec + src * E * (1 - p * rSelf)) / (p * d * E);
+    assertClose("Philo fallback exact self-return cost (s)", fallbackNoCombat.totalSeconds, expectedUnit, 1e-4);
+}
+console.log(
+    `  Philo Fallback (no Combat EPH): src=${fallbackNoCombat.sourceItemHrid.split("/").pop()} cat=${(fallbackNoCombat.catalystItemHrid || "none").split("/").pop()} unitTime=${(fallbackNoCombat.totalSeconds / 3600).toFixed(2)}h (succ=${(fallbackNoCombat.successChance * 100).toFixed(2)}%)`
+);
+
+// 7c. Once Combat Drop EPH prices red_panda_fluff, fluffy_red_hat becomes eligible & competes honestly
+mockCombatDropPlan.set("/items/red_panda_fluff", { kind: "combat_zone_drop", secondsPerItem: 1200 });
+if (!api.isEligiblePhiloFallbackSource("/items/fluffy_red_hat")) {
+    throw new Error("Expected fluffy_red_hat to become eligible once red_panda_fluff is priced by Combat EPH");
+}
+mockUnitSec["/items/fluffy_red_hat"] = 800; // artificially cheap (~40h without catalyst) to prove it wins when cheaper
+const fallbackWithCombat = api.getPhilosophersStoneTransmuteFallbackPlan();
+if (!fallbackWithCombat || fallbackWithCombat.sourceItemHrid !== "/items/fluffy_red_hat") {
+    throw new Error(`Expected fluffy_red_hat to compete & win when priced cheaply via Combat EPH, got ${fallbackWithCombat?.sourceItemHrid}`);
+}
+console.log(
+    `  Philo Fallback (with Combat EPH): src=${fallbackWithCombat.sourceItemHrid.split("/").pop()} cat=${(fallbackWithCombat.catalystItemHrid || "none").split("/").pop()} unitTime=${(fallbackWithCombat.totalSeconds / 3600).toFixed(2)}h`
+);
+
+// 7d. Verify bundle-level hooks: cache isolation + dual-route fallback + route hint
+for (const marker of [
+    "rareChainPlanCache: state.rareChainPlanCache,",
+    "computingPhiloFallbackPlan: state.computingPhiloFallbackPlan,",
+    "const tryPhiloTransmuteFallback = () => {",
+    'routeKind: itemHrid === "/items/philosophers_stone" ? "labyrinth" : "fixed",',
+    "转化(转化来源)",
+    "const baseSuccessChance = getAlchemyTransmuteSuccessChance(sourceItemHrid, actionSummary);",
+]) {
+    if (!src.includes(marker)) {
+        throw new Error(`Missing expected bundle hook: ${marker}`);
+    }
+}
+
+// 8. Verify explainSource(hrid) stage breakdown exact conservation (active source & chest source)
+for (const testHrid of ["/items/pearl", "/items/large_treasure_chest"]) {
+    const ex = fwdWithCat.explainSource(testHrid);
+    if (!ex || !Array.isArray(ex.stages) || ex.stages.length === 0) {
+        throw new Error(`explainSource failed for ${testHrid}`);
+    }
+    const sumTarget = ex.stages.reduce((s, st) => s + st.directTarget, 0);
+    const sumActions = ex.stages.reduce((s, st) => s + st.actions, 0);
+    const sumActSec = ex.stages.reduce((s, st) => s + st.actionSec, 0);
+    const sumTeaSec = ex.stages.reduce((s, st) => s + st.teaSec, 0);
+    const u = fwdWithCat.unitStats.get(testHrid);
+    assertClose(`explainSource(${testHrid.split("/").pop()}).target`, sumTarget, u.expectedTarget, 1e-9);
+    assertClose(`explainSource(${testHrid.split("/").pop()}).actions`, sumActions, u.expectedActions, 1e-9);
+    assertClose(`explainSource(${testHrid.split("/").pop()}).actionSec`, sumActSec, u.expectedActionSeconds, 1e-9);
+    assertClose(`explainSource(${testHrid.split("/").pop()}).teaSec`, sumTeaSec, u.expectedTeaSeconds, 1e-9);
+}
+
+// 9. Verify getRareChainTimePlan entry unit-sec caching (at most 1 lookup per entry across 3 catalysts)
+state.rareChainPlanCache.clear();
+calcItemSecCalls.clear();
+const guzSpyPlan = api.getRareChainTimePlan("/items/guzzling_energy");
+if (!guzSpyPlan) throw new Error("Expected guzzling_energy plan in entry-cache check");
+for (const entryHrid of ["/items/artisan_tea", "/items/blessed_tea", "/items/catalytic_tea", "/items/efficiency_tea"]) {
+    const cnt = calcItemSecCalls.get(entryHrid) || 0;
+    if (cnt !== 1) {
+        throw new Error(`Expected exactly 1 calculateItemSeconds call for ${entryHrid} across 3 catalysts, got ${cnt}`);
+    }
+}
+console.log("  [PASS CHECK] getRareChainTimePlan entryUnitSecCache (1 call/entry across 3 catalysts)");
+
+// 10. Verify computeCharacterCalcFingerprint (ignores resource/XP ticks, detects real stat/gear/buff changes, Map-safe)
+{
+    state.runtimeCharacterId = 12345;
+    const baseObj = {
+        characterSkillMap: new Map([["/skills/alchemy", { skillHrid: "/skills/alchemy", level: 90, experience: 1000 }]]),
+        characterItemMap: new Map([
+            ["p1", { itemHrid: "/items/pearl", count: 436, enhancementLevel: 0, itemLocationHrid: "/item_locations/inventory" }],
+            ["eq1", { itemHrid: "/items/philosophers_stone", count: 1, enhancementLevel: 3, itemLocationHrid: "/item_locations/off_hand" }],
+        ]),
+        characterHouseRoomMap: new Map([["/house_rooms/laboratory", { level: 5 }]]),
+        actionTypeDrinkSlotsMap: { "/action_types/alchemy": [{ itemHrid: "/items/catalytic_tea" }] },
+        actionTypeFoodSlotsMap: {},
+        characterLoadoutDict: { "1": { id: 1, isDefault: true } },
+        characterTalismanMap: new Map([["1", { itemHrid: "/items/basic_alchemy_charm", slotIndex: 1 }]]),
+        characterSetting: {},
+        characterLabyrinth: {},
+        characterInfo: { labyrinthTorchCap: 2 },
+        communityActionTypeBuffsDict: { "/action_types/alchemy": [{ typeHrid: "/buff_types/efficiency", flatBoost: 0.1 }] },
+    };
+    const fpBase = api.computeCharacterCalcFingerprint(baseObj);
+    // Change XP & non-equipment inventory count -> fingerprint MUST remain identical
+    const fpTick = api.computeCharacterCalcFingerprint({
+        ...baseObj,
+        characterSkillMap: new Map([["/skills/alchemy", { skillHrid: "/skills/alchemy", level: 90, experience: 999999 }]]),
+        characterItemMap: new Map([
+            ["p1", { itemHrid: "/items/pearl", count: 999, enhancementLevel: 0, itemLocationHrid: "/item_locations/inventory" }],
+            ["eq1", { itemHrid: "/items/philosophers_stone", count: 1, enhancementLevel: 3, itemLocationHrid: "/item_locations/off_hand" }],
+        ]),
+    });
+    if (fpTick !== fpBase) throw new Error("Expected fingerprint unchanged on XP/resource tick");
+
+    // Change skill level -> fingerprint MUST change
+    const fpLvl = api.computeCharacterCalcFingerprint({
+        ...baseObj,
+        characterSkillMap: new Map([["/skills/alchemy", { skillHrid: "/skills/alchemy", level: 91, experience: 999999 }]]),
+    });
+    if (fpLvl === fpBase) throw new Error("Expected fingerprint change on skill level up");
+
+    // Change equipped enhancement -> fingerprint MUST change
+    const fpEnh = api.computeCharacterCalcFingerprint({
+        ...baseObj,
+        characterItemMap: new Map([
+            ["p1", { itemHrid: "/items/pearl", count: 436, enhancementLevel: 0, itemLocationHrid: "/item_locations/inventory" }],
+            ["eq1", { itemHrid: "/items/philosophers_stone", count: 1, enhancementLevel: 4, itemLocationHrid: "/item_locations/off_hand" }],
+        ]),
+    });
+    if (fpEnh === fpBase) throw new Error("Expected fingerprint change on equipped enhancement level");
+
+    // Change Map-backed house room -> fingerprint MUST change
+    const fpHouse = api.computeCharacterCalcFingerprint({
+        ...baseObj,
+        characterHouseRoomMap: new Map([["/house_rooms/laboratory", { level: 6 }]]),
+    });
+    if (fpHouse === fpBase) throw new Error("Expected fingerprint change on Map-backed house room level");
+
+    // Change drink slot -> fingerprint MUST change
+    const fpDrink = api.computeCharacterCalcFingerprint({
+        ...baseObj,
+        actionTypeDrinkSlotsMap: { "/action_types/alchemy": [{ itemHrid: "/items/alchemy_tea" }] },
+    });
+    if (fpDrink === fpBase) throw new Error("Expected fingerprint change on drink slot");
+
+    console.log("  [PASS CHECK] computeCharacterCalcFingerprint (XP/count invariant, Map & stat sensitive)");
+}
+
+// 11. Verify unified optimization markers in bundle
+for (const marker of [
+    "combatDropPlanMapCache: state.combatDropPlanMapCache,",
+    "lastCalcFingerprint:",
+    "ensurePhiloFallbackCandidateIndex",
+    "_rareChainReverseCache",
+    "computeCharacterCalcFingerprint(obj)",
+]) {
+    if (!src.includes(marker)) {
+        throw new Error(`Missing optimization marker in bundle: ${marker}`);
+    }
+}
+if (src.includes("_combatDropPlanMapCache")) {
+    throw new Error("Legacy module-global _combatDropPlanMapCache should be completely removed from bundle");
+}
+
+// 12. Micro-benchmarks
+{
+    const t0 = performance.now();
+    for (let i = 0; i < 50; i += 1) api.solveTransmuteMarkovChain({
+        targetHrids: sunTopo.targets,
+        activeHrids: sunTopo.defaultRecycleSet,
+        sourceHrids: sunTopo.sources,
+        inventoryMap: liveInv,
+        actionSummary: { seconds: 10, effectiveLevel: 85, alchemySuccessFraction: 0.05, successRateFraction: 0 },
+        catalystItemHrid: "/items/catalyst_of_transmutation",
+    });
+    const dtMarkov = (performance.now() - t0) / 50;
+
+    const t1 = performance.now();
+    for (let i = 0; i < 10; i += 1) {
+        state.rareChainPlanCache.clear();
+        api.getRareChainTimePlan("/items/guzzling_energy");
+    }
+    const dtRarePlan = (performance.now() - t1) / 10;
+
+    const t2 = performance.now();
+    for (let i = 0; i < 50; i += 1) api.getPhilosophersStoneTransmuteFallbackPlan();
+    const dtPhiloFallback = (performance.now() - t2) / 50;
+
+    console.log(
+        `  [BENCHMARK] Markov(Sunstone)=${dtMarkov.toFixed(2)}ms | RarePlan(Guzzling)=${dtRarePlan.toFixed(2)}ms | PhiloFallback=${dtPhiloFallback.toFixed(2)}ms`
+    );
+}
+
+// 13. Live shykai combat simulator worker execution in Node VM (Real MWI data + Guild/Labyrinth/maxHP fixes)
+let realActionDetailMap = null;
+let realFullGameData = null;
+{
+    const shykaiRawPath = path.join(__dirname, "fixtures", "shykai_src_worker.js");
+    if (!fs.existsSync(shykaiRawPath)) {
+        throw new Error(`Missing shykai worker fixture at ${shykaiRawPath}`);
+    }
+    const shykaiRaw = fs.readFileSync(shykaiRawPath, "utf8");
+    const realGameData = {};
+    for (const key of api.SHYKAI_SIM_GAME_DATA_KEYS) {
+        const modHeader = `"./src/combatsimulator/data/${key}.json":`;
+        const idx = shykaiRaw.indexOf(modHeader);
+        if (idx === -1) throw new Error(`Failed to locate ${modHeader} in shykai_src_worker.js`);
+        const pStart = shykaiRaw.indexOf("JSON.parse('", idx);
+        const pEnd = shykaiRaw.indexOf("');\n\n/***/ })", pStart);
+        if (pStart === -1 || pEnd === -1) throw new Error(`Failed to parse JSON payload for ${key}`);
+        const literal = shykaiRaw.slice(pStart + "JSON.parse(".length, pEnd + 1);
+        realGameData[key] = JSON.parse(vm.runInNewContext(literal));
+    }
+    realActionDetailMap = realGameData.actionDetailMap;
+    realFullGameData = realGameData;
+
+    const workerSrc = api.buildCombatSimWorkerSource(realGameData);
+    const postedMessages = [];
+    const workerSandbox = {
+        console,
+        Math,
+        Number,
+        String,
+        Array,
+        Object,
+        Map,
+        Set,
+        JSON,
+        Promise,
+        Error,
+        EventTarget,
+        Event,
+        CustomEvent,
+        setTimeout,
+        clearTimeout,
+        structuredClone,
+        postMessage(msg) {
+            postedMessages.push(msg);
+        },
+    };
+    workerSandbox.self = workerSandbox;
+    vm.runInNewContext(workerSrc, workerSandbox);
+
+    const runWorkerJob = async (job) => {
+        const before = postedMessages.length;
+        await workerSandbox.onmessage({ data: { type: "simulate_zone", ...job } });
+        const reply = postedMessages.slice(before).find((m) => m.requestId === job.requestId);
+        if (!reply || reply.type !== "zone_result") {
+            throw new Error(`Worker failed for ${job.zoneHrid}: ${reply?.error || "no reply"}`);
+        }
+        return reply;
+    };
+
+    const baseDto = {
+        hrid: "player1",
+        staminaLevel: 90,
+        intelligenceLevel: 90,
+        attackLevel: 95,
+        meleeLevel: 95,
+        defenseLevel: 95,
+        rangedLevel: 90,
+        magicLevel: 90,
+        equipment: {
+            "/equipment_types/main_hand": { hrid: "/items/holy_sword", enhancementLevel: 10 },
+            "/equipment_types/off_hand": { hrid: "/items/holy_buckler", enhancementLevel: 8 },
+            "/equipment_types/body": { hrid: "/items/holy_plate_body", enhancementLevel: 8 },
+            "/equipment_types/legs": { hrid: "/items/holy_plate_legs", enhancementLevel: 8 },
+        },
+        food: [
+            {
+                hrid: "/items/apple_yogurt",
+                triggers: [{ dependencyHrid: "/combat_trigger_dependencies/self", conditionHrid: "/combat_trigger_conditions/missing_hp", comparatorHrid: "/combat_trigger_comparators/greater_than_equal", value: 25 }],
+            },
+            null,
+            null,
+        ],
+        drinks: [
+            { hrid: "/items/critical_coffee", triggers: [] },
+            null,
+            null,
+        ],
+        abilities: [null, null, null, null, null, null],
+        houseRooms: { "/house_rooms/dojo": 6, "/house_rooms/gym": 6 },
+        labyrinthUpgrades: { "/buff_uniques/labyrinth_upgrade_combat_damage": 10 },
+        guildBuffs: {},
+        achievements: {},
+        debuffOnLevelGap: 0,
+    };
+    const extraBuffs = [
+        { uniqueHrid: "/buff_uniques/guild_drop_rate", typeHrid: "/buff_types/combat_drop_rate", flatBoost: 0.12, ratioBoost: 0, flatBoostLevelBonus: 0, ratioBoostLevelBonus: 0, startTime: "0001-01-01T00:00:00Z", duration: 0 },
+        { uniqueHrid: "/buff_uniques/test_max_hp", typeHrid: "/buff_types/max_hitpoints", flatBoost: 0, ratioBoost: 0.25, flatBoostLevelBonus: 0, ratioBoostLevelBonus: 0, startTime: "0001-01-01T00:00:00Z", duration: 0 },
+    ];
+
+    const flyRes = await runWorkerJob({
+        requestId: 101,
+        zoneHrid: "/actions/combat/fly",
+        difficultyTier: 0,
+        simulationSeconds: 3600,
+        playerDto: baseDto,
+        playerExtraBuffs: extraBuffs,
+    });
+    if (!(flyRes.encounters > 0) || !(flyRes.encountersPerHour > 0) || flyRes.deathsPerHour !== 0) {
+        throw new Error(`Unexpected fly sim result: ${JSON.stringify(flyRes)}`);
+    }
+    if (!(flyRes.dropRatePct >= 11.99)) {
+        throw new Error(`Expected Guild dropRatePct >= 12%, got ${flyRes.dropRatePct}`);
+    }
+    console.log(
+        `  [PASS CHECK] Live shykai Worker (Solo Fly): EPH=${flyRes.encountersPerHour.toFixed(1)}, deaths=${flyRes.deathsPerHour}, dropRate=${flyRes.dropRatePct.toFixed(1)}%, cons=${flyRes.actualConsumables.map((c) => `${c.itemHrid.split("/").pop()}:${c.perHour}/h`).join(",")}`
+    );
+
+    const abyssRes = await runWorkerJob({
+        requestId: 102,
+        zoneHrid: "/actions/combat/infernal_abyss",
+        difficultyTier: 0,
+        simulationSeconds: 10800,
+        playerDto: baseDto,
+        playerExtraBuffs: extraBuffs,
+    });
+    if (!(abyssRes.encounters > 0) || !(abyssRes.encountersPerHour > 0)) {
+        throw new Error(`Unexpected infernal_abyss sim result: ${JSON.stringify(abyssRes)}`);
+    }
+    console.log(
+        `  [PASS CHECK] Live shykai Worker (Boss Planet Infernal Abyss): EPH=${abyssRes.encountersPerHour.toFixed(1)}, deaths=${abyssRes.deathsPerHour.toFixed(2)}/h, cons=${abyssRes.actualConsumables.length} items`
+    );
+
+    // Verify extractLabyrinthUpgradesForSim avoids double-counting buffs already in extraBuffs
+    const dedupUpg = api.extractLabyrinthUpgradesForSim(
+        { characterLabyrinth: { labyrinthAttackSpeedLevel: 8, labyrinthCombatDamageLevel: 10 } },
+        {},
+        [{ uniqueHrid: "/buff_uniques/labyrinth_upgrade_attack_speed", typeHrid: "/buff_types/attack_speed" }]
+    );
+    if ("/buff_uniques/labyrinth_upgrade_attack_speed" in dedupUpg || dedupUpg["/buff_uniques/labyrinth_upgrade_combat_damage"] !== 10) {
+        throw new Error(`extractLabyrinthUpgradesForSim dedup failed: ${JSON.stringify(dedupUpg)}`);
+    }
+    console.log("  [PASS CHECK] extractLabyrinthUpgradesForSim deduplication (no double-counting)");
+}
+
+// 14. Multi-loadout pickBestLoadoutResult verification
+{
+    const candA = {
+        sourceId: "dying",
+        sourceName: "玻璃大炮",
+        encountersPerHour: 500,
+        deathsPerHour: 1.5,
+        dropQtyPct: 20,
+        dropRatePct: 10,
+        actualConsumables: [],
+    };
+    const candB = {
+        sourceId: "expensive",
+        sourceName: "高耗饮品套",
+        encountersPerHour: 220,
+        deathsPerHour: 0,
+        dropQtyPct: 20,
+        dropRatePct: 10,
+        // mockUnitSec ultra_alchemy_tea = 180s -> 12/h = 2160s extra -> effectiveHour=5760 -> score = 5760/(220*1.32) = 19.83
+        actualConsumables: [{ itemHrid: "/items/ultra_alchemy_tea", perHour: 12 }],
+    };
+    const candC = {
+        sourceId: "efficient",
+        sourceName: "低耗铁牛套",
+        encountersPerHour: 200,
+        deathsPerHour: 0,
+        dropQtyPct: 20,
+        dropRatePct: 10,
+        // mockUnitSec artisan_tea = 18s -> 12/h = 216s extra -> effectiveHour=3816 -> score = 3816/(200*1.32) = 14.45 (wins ironcow_time!)
+        actualConsumables: [{ itemHrid: "/items/artisan_tea", perHour: 12 }],
+    };
+
+    const pickIC = api.pickBestLoadoutResult([candA, candB, candC], "ironcow_time", 0);
+    if (!pickIC.winner || pickIC.winner.sourceId !== "efficient") {
+        throw new Error(`Expected 'efficient' in ironcow_time mode, got ${pickIC.winner?.sourceId}`);
+    }
+    const pickEph = api.pickBestLoadoutResult([candA, candB, candC], "eph", 0);
+    if (!pickEph.winner || pickEph.winner.sourceId !== "expensive") {
+        throw new Error(`Expected 'expensive' in eph mode, got ${pickEph.winner?.sourceId}`);
+    }
+    const pickUnsafe = api.pickBestLoadoutResult([candA], "ironcow_time", 0);
+    if (!pickUnsafe.allUnsafe || pickUnsafe.winner !== null) {
+        throw new Error("Expected allUnsafe=true when all loadouts exceed maxDeathsPerHour");
+    }
+    console.log("  [PASS CHECK] Multi-loadout pickBestLoadoutResult (ironcow_time vs eph vs death guard)");
+}
+
+// 15. Verify Combat Simulator bundle wiring
+for (const marker of [
+    "SHYKAI_SIM_WORKER_CHUNK",
+    "initCombatSimWsHook()",
+    "pickBestLoadoutResult",
+    "runCombatSimForZones",
+    "destroyCombatSimWorkerPool",
+    '"guildActionTypeBuffsDict"',
+    "normalizeCombatZoneEntry",
+    "applySimTierWinnerToZone",
+    "computeZoneBestDropsForParty1",
+    "KEY_FRAGMENT_ITEM_HRIDS.includes(itemHrid)",
+    "chestKeyHrid",
+    "bindImeDebouncedInput",
+    "wrapClearableSearchInput",
+    "getCombatZonesGroupedByPlanet",
+    "useLabyrinthPhiloRoute: false",
+    "labyrinthRunsPerStone",
+    "ictimeMirrorUseLabyrinthPhilo",
+    "FLATTENED_CATALYST_OPTIONS",
+]) {
+    if (!src.includes(marker)) {
+        throw new Error(`Missing combat sim bundle hook: ${marker}`);
+    }
+}
+
+// 16. Multi-party (1P/2P/3P) + Simultaneous T0-T5 + Global-Minimum Drop Pricing
+{
+    api.combatEphState.loadedCharId = 0;
+
+    // 16a. Legacy flat schema migration
+    const mig1p = api.normalizeCombatZoneEntry(
+        { eph: 200, tier: 2, partySize: 1, consumables: [{ itemHrid: "/items/artisan_tea", perHour: 12 }] },
+        3
+    );
+    if (mig1p.parties["1"]?.activeTier !== 2 || mig1p.parties["1"]?.tiers?.["2"]?.eph !== 200 || mig1p.parties["2"]) {
+        throw new Error(`1P legacy migration failed: ${JSON.stringify(mig1p)}`);
+    }
+    const mig3p = api.normalizeCombatZoneEntry({ eph: 450, tier: 3, partySize: 3 }, 3);
+    if (mig3p.parties["3"]?.eph !== 450 || mig3p.parties["3"]?.tier !== 3 || Object.keys(mig3p.parties["1"].tiers).length !== 0) {
+        throw new Error(`3P legacy migration failed: ${JSON.stringify(mig3p)}`);
+    }
+
+    // 16b. 2P & 3P immutability under applySimTierWinnerToZone across T0..T5
+    const testPlanetHrid = "/actions/combat/test_multi_planet";
+    const testMobHrid = "/combat_monsters/test_multi_mob";
+    state.actionDetailMap[testPlanetHrid] = {
+        hrid: testPlanetHrid,
+        name: "Test Multi Planet",
+        type: "/action_types/combat",
+        maxDifficulty: 5,
+        maxPartySize: 3,
+        combatZoneInfo: {
+            fightInfo: {
+                randomSpawnInfo: {
+                    maxSpawnCount: 1,
+                    maxTotalStrength: 1,
+                    spawns: [{ combatMonsterHrid: testMobHrid, rate: 1, strength: 1 }],
+                },
+                bossSpawns: [],
+            },
+        },
+    };
+    state.cachedInitClientData.combatMonsterDetailMap = {
+        ...(state.cachedInitClientData.combatMonsterDetailMap || {}),
+        [testMobHrid]: {
+            hrid: testMobHrid,
+            dropTable: [
+                { itemHrid: "/items/test_drop_a", dropRate: 0.5, dropRatePerDifficultyTier: 0, minCount: 1, maxCount: 1, minDifficultyTier: 0 },
+                { itemHrid: "/items/test_drop_b", dropRate: 0.2, dropRatePerDifficultyTier: 0.1, minCount: 1, maxCount: 1, minDifficultyTier: 2 },
+                { itemHrid: "/items/test_drop_c", dropRate: 0.4, dropRatePerDifficultyTier: 0, minCount: 1, maxCount: 1, minDifficultyTier: 4 },
+                { itemHrid: "/items/blue_key_fragment", dropRate: 0.25, dropRatePerDifficultyTier: 0, minCount: 1, maxCount: 1, minDifficultyTier: 0 },
+            ],
+            rareDropTable: [],
+        },
+    };
+
+    api.combatEphState.zones = {
+        [testPlanetHrid]: {
+            parties: {
+                "1": { tiers: {}, activeTier: 0 },
+                "2": { eph: 300, tier: 1, consumables: [{ itemHrid: "/items/artisan_tea", perHour: 12 }] },
+                "3": { eph: 450, tier: 4, consumables: null },
+            },
+        },
+    };
+    const snap2p = JSON.stringify(api.combatEphState.zones[testPlanetHrid].parties["2"]);
+    const snap3p = JSON.stringify(api.combatEphState.zones[testPlanetHrid].parties["3"]);
+
+    const tierEphs = { 0: 500, 1: 350, 2: 200, 3: 220, 4: 100 }; // T5 will be unsafe
+    for (let t = 0; t <= 4; t += 1) {
+        const out = api.applySimTierWinnerToZone(
+            testPlanetHrid,
+            3,
+            t,
+            {
+                winner: {
+                    sourceId: `lo_${t}`,
+                    sourceName: `配装T${t}`,
+                    encountersPerHour: tierEphs[t],
+                    deathsPerHour: 0,
+                    dropRatePct: 0,
+                    dropQtyPct: 0,
+                    rareFindPct: 0,
+                    effectiveHourSec: 3600,
+                    ironCowScore: 3600 / tierEphs[t],
+                    actualConsumables: [],
+                },
+                allUnsafe: false,
+                lowestDeath: null,
+                ranked: [],
+            },
+            24,
+            "ironcow_time"
+        );
+        if (out !== "updated") throw new Error(`Expected updated for T${t}`);
+    }
+    const outT5 = api.applySimTierWinnerToZone(
+        testPlanetHrid,
+        3,
+        5,
+        { winner: null, allUnsafe: true, lowestDeath: { sourceName: "配装T4", deathsPerHour: 1.5 }, ranked: [] },
+        24,
+        "ironcow_time"
+    );
+    if (outT5 !== "unsafe") throw new Error("Expected unsafe for T5");
+
+    if (
+        JSON.stringify(api.combatEphState.zones[testPlanetHrid].parties["2"]) !== snap2p ||
+        JSON.stringify(api.combatEphState.zones[testPlanetHrid].parties["3"]) !== snap3p
+    ) {
+        throw new Error("2P or 3P manual slots were mutated by applySimTierWinnerToZone!");
+    }
+
+    // 16c. Global-minimum drop pricing across 1P(T0-T5) + 2P + 3P
+    state.combatDropPlanMapCache = null;
+    const dropMap = api.getCombatDropTimeMap();
+    const pA = dropMap.get("/items/test_drop_a");
+    const pB = dropMap.get("/items/test_drop_b");
+    const pC = dropMap.get("/items/test_drop_c");
+    if (!pA || pA.partySize !== 1 || pA.tier !== 0) {
+        throw new Error(`Expected test_drop_a via 1P T0, got ${JSON.stringify(pA)}`);
+    }
+    assertClose("Drop A min seconds (1P T0)", pA.secondsPerItem, 3600 / 250, 1e-6);
+
+    if (!pB || pB.partySize !== 1 || pB.tier !== 3) {
+        throw new Error(`Expected test_drop_b via 1P T3, got ${JSON.stringify(pB)}`);
+    }
+    assertClose("Drop B min seconds (1P T3)", pB.secondsPerItem, 3600 / 143, 1e-6);
+
+    if (!pC || pC.partySize !== 3 || pC.tier !== 4) {
+        throw new Error(`Expected test_drop_c via manual 3P T4, got ${JSON.stringify(pC)}`);
+    }
+    assertClose("Drop C min seconds (3P T4)", pC.secondsPerItem, 3600 / 84, 1e-6);
+
+    const fragPlan = api.getCombatZoneDropTimePlan("/items/blue_key_fragment");
+    if (!fragPlan || fragPlan.partySize !== 1 || fragPlan.tier !== 0) {
+        throw new Error(`Expected blue_key_fragment combat drop plan via 1P T0, got ${JSON.stringify(fragPlan)}`);
+    }
+    assertClose("Key fragment min seconds (1P T0)", fragPlan.secondsPerItem, 3600 / (500 * 0.25), 1e-6);
+
+    console.log("  [PASS CHECK] Multi-party (1P/2P/3P) + Simultaneous T0-T5 + Global-Minimum Drop Pricing");
+
+    // 17. Planet grouping, 55 Chinese combat zone names, 2-option death limit normalization, & i18n parser
+    state.actionDetailMap = realActionDetailMap;
+    state.localizedActionNameMap = new Map();
+    state.localizedMonsterNameMap = new Map();
+    const allZonesReal = api.getAllNonDungeonCombatZones();
+    if (allZonesReal.length !== 55) {
+        throw new Error(`Expected 55 real non-dungeon combat zones, got ${allZonesReal.length}`);
+    }
+    const missingZh = allZonesReal.filter((z) => !api.COMBAT_ZONE_ZH_NAMES[z.hrid] || !/[\u4e00-\u9fff]/.test(z.displayName));
+    if (missingZh.length > 0) {
+        throw new Error(`Missing Chinese combat zone names for: ${missingZh.map((z) => z.hrid).join(", ")}`);
+    }
+    const groupedReal = api.getCombatZonesGroupedByPlanet(allZonesReal);
+    if (groupedReal.groups.length !== 11 || groupedReal.orphans.length !== 0) {
+        throw new Error(`Expected 11 planet groups and 0 orphans, got groups=${groupedReal.groups.length}, orphans=${groupedReal.orphans.length}`);
+    }
+    const totalGroupedSolos = groupedReal.groups.reduce((s, g) => s + g.children.length, 0);
+    if (totalGroupedSolos !== 44) {
+        throw new Error(`Expected 44 grouped solo monsters across 11 planets, got ${totalGroupedSolos}`);
+    }
+
+    // Verify simMaxDeathsPerHour normalization (only 0 and 1)
+    for (const [rawVal, expVal] of [[0, 0], [0.1, 1], [0.5, 1], [1, 1]]) {
+        api.combatEphState.loadedCharId = null;
+        globalThis.localStorage = {
+            getItem: () => JSON.stringify({ simMaxDeathsPerHour: rawVal }),
+            setItem: () => {},
+        };
+        api.loadCombatEphConfig();
+        if (api.combatEphState.simMaxDeathsPerHour !== expVal) {
+            throw new Error(`simMaxDeathsPerHour(${rawVal}) expected ${expVal}, got ${api.combatEphState.simMaxDeathsPerHour}`);
+        }
+    }
+    delete globalThis.localStorage;
+
+    // Verify bundle parseLocalizedItemNamesFromScript extracts combat actions & monsters
+    const parseFnBlock = extract("function parseLocalizedItemNamesFromScript", "async function loadLocalizedItemNames");
+    const mockI18nState = {
+        localizedItemNameMap: new Map(),
+        localizedActionNameMap: new Map(),
+        localizedMonsterNameMap: new Map(),
+    };
+    const parseFn = new Function(
+        "state", "decodeEscapedJsonString",
+        `${parseFnBlock}\nreturn parseLocalizedItemNamesFromScript;`
+    )(mockI18nState, (s) => JSON.parse(`"${s}"`));
+    const addedI18n = parseFn('{"/items/cheese":"奶酪","/actions/combat/rat":"老杰瑞","/monsters/frog":"绿青蛙","/actions/combat/fly":"Fly"}');
+    if (
+        addedI18n !== 3
+        || mockI18nState.localizedItemNameMap.get("/items/cheese") !== "奶酪"
+        || mockI18nState.localizedActionNameMap.get("/actions/combat/rat") !== "老杰瑞"
+        || mockI18nState.localizedMonsterNameMap.get("/monsters/frog") !== "绿青蛙"
+        || mockI18nState.localizedActionNameMap.has("/actions/combat/fly")
+    ) {
+        throw new Error(`parseLocalizedItemNamesFromScript combat i18n failed: added=${addedI18n}`);
+    }
+
+    // Verify live i18n takes priority over static COMBAT_ZONE_ZH_NAMES fallback
+    state.localizedActionNameMap.set("/actions/combat/rat", "官方杰瑞");
+    state.actionDetailMap = { ...state.actionDetailMap };
+    const refreshedZones = api.getAllNonDungeonCombatZones();
+    const liveRat = refreshedZones.find((z) => z.hrid === "/actions/combat/rat");
+    if (liveRat?.displayName !== "官方杰瑞") {
+        throw new Error(`Expected live i18n priority for rat, got ${liveRat?.displayName}`);
+    }
+
+    console.log("  [PASS CHECK] Planet grouping (11/44/0 orphans), 55 Chinese zone names, 2-option death limit, & i18n parser");
+
+    // 18. Lucky Coffee + Community Buff (Auto-Sim & Manual) + Death-Limit Pruning
+    {
+        // 18a. getCombatSimExtraBuffs handles Map/Dict fallback, non-empty shadowing, and flatBoostLevelBonus folding
+        const extraFromMap = api.getCombatSimExtraBuffs(
+            {
+                communityActionTypeBuffsDict: { "/action_types/combat": [] }, // empty should not shadow state
+            },
+            {
+                communityActionTypeBuffsMap: new Map([[
+                    "/action_types/combat",
+                    [{
+                        uniqueHrid: "/buff_uniques/combat_community_buff",
+                        typeHrid: "/buff_types/combat_drop_quantity",
+                        flatBoost: 0.2,
+                        flatBoostLevelBonus: 0.095,
+                        ratioBoost: 0,
+                        ratioBoostLevelBonus: 0,
+                    }],
+                ]]),
+            }
+        );
+        if (extraFromMap.length !== 1) {
+            throw new Error(`Expected 1 community buff from Map, got ${JSON.stringify(extraFromMap)}`);
+        }
+        assertClose("getCombatSimExtraBuffs folded flatBoost", extraFromMap[0].flatBoost, 0.295, 1e-6);
+
+        // 18b. Live shykai worker verifies Lucky Coffee (with Guzzling Pouch +10) + Community Buff (+29.5%)
+        const workerSrc18 = api.buildCombatSimWorkerSource(realFullGameData);
+        const msgs18 = [];
+        const sb18 = {
+            console, Math, Number, String, Array, Object, Map, Set, JSON, Promise, Error,
+            EventTarget, Event, CustomEvent, setTimeout, clearTimeout, structuredClone,
+            postMessage(m) { msgs18.push(m); },
+        };
+        sb18.self = sb18;
+        vm.runInNewContext(workerSrc18, sb18);
+        const luckyTriggers = realFullGameData.itemDetailMap["/items/lucky_coffee"].consumableDetail.defaultCombatTriggers;
+        await sb18.onmessage({
+            data: {
+                type: "simulate_zone",
+                requestId: 1801,
+                zoneHrid: "/actions/combat/fly",
+                difficultyTier: 0,
+                simulationSeconds: 3600,
+                playerDto: {
+                    hrid: "player1",
+                    staminaLevel: 90, intelligenceLevel: 90, attackLevel: 95, meleeLevel: 95, defenseLevel: 95, rangedLevel: 90, magicLevel: 90,
+                    equipment: {
+                        "/equipment_types/main_hand": { hrid: "/items/holy_sword", enhancementLevel: 10 },
+                        "/equipment_types/pouch": { hrid: "/items/guzzling_pouch", enhancementLevel: 10 },
+                    },
+                    food: [null, null, null],
+                    drinks: [{ hrid: "/items/lucky_coffee", triggers: luckyTriggers }, null, null],
+                    abilities: [null, null, null, null, null, null],
+                    houseRooms: {}, labyrinthUpgrades: {}, guildBuffs: {}, achievements: {}, debuffOnLevelGap: 0,
+                },
+                playerExtraBuffs: extraFromMap,
+            },
+        });
+        const r18 = msgs18.find((m) => m.requestId === 1801);
+        assertClose("Live shykai Lucky Coffee + Pouch+10 dropRatePct", r18.dropRatePct, 16.935, 0.05);
+        assertClose("Live shykai Community Buff dropQtyPct", r18.dropQtyPct, 29.5, 0.05);
+
+        // 18c. Manual 1P/2P/3P auto-applies Community Buff & Lucky Coffee when manual overrides are 0
+        const prevItemMap = state.itemDetailMap;
+        const prevActionMap = state.actionDetailMap;
+        const prevComBuffs = state.communityActionTypeBuffsDict;
+        const prevMonsters = state.cachedInitClientData.combatMonsterDetailMap;
+        const prevCharItems = state.characterItems;
+        const prevMultTable = state.enhancementLevelTotalBonusMultiplierTable;
+        try {
+            state.itemDetailMap = realFullGameData.itemDetailMap;
+            state.actionDetailMap = realFullGameData.actionDetailMap;
+            state.cachedInitClientData.combatMonsterDetailMap = realFullGameData.combatMonsterDetailMap;
+            state.enhancementLevelTotalBonusMultiplierTable = realFullGameData.enhancementLevelTotalBonusMultiplierTable;
+            state.characterItems = []; // no pouch => conc = 1
+            state.communityActionTypeBuffsDict = {
+                "/action_types/combat": [{
+                    uniqueHrid: "/buff_uniques/combat_community_buff",
+                    typeHrid: "/buff_types/combat_drop_quantity",
+                    flatBoost: 0.2,
+                    flatBoostLevelBonus: 0.095,
+                    ratioBoost: 0,
+                    ratioBoostLevelBonus: 0,
+                }],
+            };
+            api.combatEphState.combatDropRatePct = 0;
+            api.combatEphState.combatDropQtyPct = 0;
+            api.combatEphState.combatRareFindPct = 0;
+            const consWithLucky = [{ itemHrid: "/items/lucky_coffee", perHour: 12 }];
+            const autoB = api.getLiveAutoCombatDropBuffs(consWithLucky);
+            assertClose("Manual Auto-Buff Lucky Coffee dropRatePct", autoB.dropRatePct, 15, 1e-4);
+            assertClose("Manual Auto-Buff Community dropQtyPct", autoB.dropQtyPct, 29.5, 1e-4);
+
+            const ratAction = state.actionDetailMap["/actions/combat/rat"];
+            const targetDrop = "/items/wheat"; // base dropRate=0.3 on /monsters/rat (< 0.8)
+            const dphAuto = api.computeZoneExpectedDropsPerHour(ratAction, {
+                eph: 100, tier: 0, partySize: 1, consumables: consWithLucky,
+            });
+            const dphNone = api.computeZoneExpectedDropsPerHour(ratAction, {
+                eph: 100, tier: 0, partySize: 1, consumables: [],
+            });
+            const ratioAutoVsZeroCom = dphAuto.get(targetDrop) / dphNone.get(targetDrop);
+            // Both have +29.5% qty; auto has +15% dropRate while none has +0% dropRate -> ratio = 1.15
+            assertClose("Rat[wheat] Lucky Coffee 15% ratio", ratioAutoVsZeroCom, 1.15, 1e-4);
+
+            // Manual override (> 0) overrides without double-counting
+            api.combatEphState.combatDropQtyPct = 20;
+            const dphManualQty = api.computeZoneExpectedDropsPerHour(ratAction, {
+                eph: 100, tier: 0, partySize: 1, consumables: [],
+            });
+            assertClose("Manual override 20% vs auto 29.5% ratio", dphManualQty.get(targetDrop) / dphNone.get(targetDrop), 1.2 / 1.295, 1e-4);
+        } finally {
+            state.itemDetailMap = prevItemMap;
+            state.actionDetailMap = prevActionMap;
+            state.communityActionTypeBuffsDict = prevComBuffs;
+            state.cachedInitClientData.combatMonsterDetailMap = prevMonsters;
+            state.characterItems = prevCharItems;
+            state.enhancementLevelTotalBonusMultiplierTable = prevMultTable;
+            api.combatEphState.combatDropRatePct = 0;
+            api.combatEphState.combatDropQtyPct = 0;
+            api.combatEphState.combatRareFindPct = 0;
+        }
+
+        // 18d. Death-limit pruning checks (limit=0 and limit=1)
+        const pruneCases = [
+            [{ encounters: 100, deathsPerHour: 0 }, 0, false],
+            [{ encounters: 100, deathsPerHour: 0.05 }, 0, true],
+            [{ encounters: 0, deathsPerHour: 0 }, 0, true],
+            [{ encounters: 100, deathsPerHour: 0.5 }, 1, false],
+            [{ encounters: 100, deathsPerHour: 1.0 }, 1, true],
+            [{ encounters: 100, deathsPerHour: 1.5 }, 1, true],
+            [{ error: "sim err", encounters: 0, deathsPerHour: Infinity }, 1, false],
+        ];
+        for (const [resObj, lim, expPrune] of pruneCases) {
+            const got = api.shouldPruneHigherTiers(resObj, lim);
+            if (got !== expPrune) {
+                throw new Error(`shouldPruneHigherTiers(${JSON.stringify(resObj)}, ${lim}) expected ${expPrune}, got ${got}`);
+            }
+        }
+
+        console.log("  [PASS CHECK] Lucky Coffee + Community Buff (Auto-Sim & Manual) + Death-Limit Pruning");
+    }
+
+    // 19. Labyrinth Philosopher's Stone Route Toggle (default OFF -> transmute_fallback) + labyrinthRunsPerStone
+    {
+        const fixedTransmuteFnBlock = extract(
+            "function getFixedTransmutePlan(itemHrid, stack = new Set()) {",
+            "function getFixedAttachedRareTooltipPlan("
+        );
+        const test19State = {
+            calculationScopeDepth: 1,
+            assumedMaterialSeconds: null,
+            actionDetailMap: {
+                "/actions/alchemy/transmute": { hrid: "/actions/alchemy/transmute", baseTimeCost: 20e9 },
+                "/actions/tailoring/gatherer_cape_refined": realFullGameData.actionDetailMap["/actions/tailoring/gatherer_cape_refined"],
+            },
+            itemDetailMap: realFullGameData.itemDetailMap,
+            fixedTransmutePlanCache: new Map(),
+            itemFailureReasonCache: new Map(),
+            itemTooltipDataCache: new Map(),
+            mirrorSettings: { labyrinthHours: 5, labyrinthFloor: 12, useLabyrinthPhiloRoute: false },
+        };
+        const getPlan19 = new Function(
+            "state", "isZh", "MIRROR_OF_PROTECTION_HRID", "FIXED_TRANSMUTE_SOURCE_RULES",
+            "STAR_FRAGMENT_HRID", "GEM_FRAGMENT_ITEM_HRIDS",
+            "getMirrorTimeSettings", "getPhilosophersStoneTransmuteFallbackPlan", "getGemTransmuteSolution",
+            "runCalculationRequest", "getDependencyFailureReason", "isRecursiveDependencyFailureReason",
+            "getActionSummary", "getAlchemyTransmuteSuccessChance", "getAlchemyDecomposeEfficiencyFraction",
+            "calculateItemSeconds", "itemDependsOnCurrentRecipe", "getLocalizedItemName",
+            "findActionForItem", "getDisplayOutputCountPerAction", "getLabyrinthRefinementTimeInfo",
+            `${fixedTransmuteFnBlock}\nreturn getFixedTransmutePlan;`
+        )(
+            test19State,
+            true,
+            "/items/mirror_of_protection",
+            {
+                "/items/philosophers_stone": {
+                    sourceItemHrid: "/items/gatherer_cape_refined",
+                    actionHrid: "/actions/alchemy/transmute",
+                    catalystItemHrid: "/items/prime_catalyst",
+                },
+            },
+            "/items/star_fragment",
+            new Set(),
+            () => test19State.mirrorSettings,
+            () => ({ routeKind: "transmute_fallback", itemHrid: "/items/fluffy_red_hat", itemName: "Fluffy Red Hat", totalSeconds: 120000 }),
+            () => null,
+            (_k, fn) => fn(),
+            (h) => `missing ${h}`,
+            () => false,
+            () => ({ seconds: 10, conservationFraction: 0, teaBuffs: { durationSeconds: 300, activeTeas: [], lessResourceFraction: 0 } }),
+            () => 0.625,
+            () => 0,
+            (h) => (h === "/items/gatherer_cape_refined" ? 80000 : (h === "/items/prime_catalyst" ? 1800 : 0)),
+            () => false,
+            (h) => h,
+            () => null,
+            () => 1,
+            () => ({ refinementShardCount: 25.3125 })
+        );
+
+        // 19a. Toggle OFF (default) with 5h / 12F configured still takes transmute_fallback
+        const offPlan = getPlan19("/items/philosophers_stone");
+        if (offPlan?.routeKind !== "transmute_fallback") {
+            throw new Error(`Expected transmute_fallback when useLabyrinthPhiloRoute=false, got ${JSON.stringify(offPlan)}`);
+        }
+
+        // 19b. Toggle ON uses Labyrinth route and computes exact runs per Philosopher's Stone
+        test19State.fixedTransmutePlanCache.clear();
+        test19State.mirrorSettings = { labyrinthHours: 5, labyrinthFloor: 12, useLabyrinthPhiloRoute: true };
+        const onPlan = getPlan19("/items/philosophers_stone");
+        if (onPlan?.routeKind !== "labyrinth") {
+            throw new Error(`Expected labyrinth route when useLabyrinthPhiloRoute=true, got ${JSON.stringify(onPlan)}`);
+        }
+        assertClose("Labyrinth netCapesPerStone (p=0.625)", onPlan.netCapesPerStone, 7, 1e-6);
+        assertClose("Labyrinth runsPerStone (5h/F12, 25.3125 shards/run)", onPlan.labyrinthRunsPerStone, 700 / 25.3125, 1e-4);
+
+        console.log("  [PASS CHECK] Labyrinth Philo route switch (default OFF -> transmute) + runsPerStone");
+    }
+
+    // 20. Rare Chain panel refactor: single-language, 9 fixed + custom, tucked targets, flattened catalysts
+    {
+        const visibleDefs = api.RARE_TRANSMUTE_CHAIN_DEFS.filter((d) => !d.hiddenInPanel);
+        const expectedIds = [
+            "sunstone",
+            "guzzling_energy",
+            "prime_catalyst",
+            "butter_of_proficiency",
+            "thread_of_expertise",
+            "branch_of_insight",
+            "mirror_of_protection",
+            "shard_of_protection",
+            "philosophers_stone",
+            "custom",
+        ];
+        const gotIds = visibleDefs.map((d) => d.id);
+        if (JSON.stringify(gotIds) !== JSON.stringify(expectedIds)) {
+            throw new Error(`Expected visible chain IDs ${JSON.stringify(expectedIds)}, got ${JSON.stringify(gotIds)}`);
+        }
+        for (const d of visibleDefs) {
+            if (/[()A-Za-z]/.test(d.labelZh)) {
+                throw new Error(`Expected pure Chinese labelZh without bilingual parens, got "${d.labelZh}"`);
+            }
+        }
+        const glutDef = api.RARE_TRANSMUTE_CHAIN_DEFS.find((d) => d.id === "gluttonous_energy");
+        if (!glutDef?.hiddenInPanel || !glutDef?.tooltipPriced) {
+            throw new Error(`gluttonous_energy should stay hiddenInPanel + tooltipPriced: ${JSON.stringify(glutDef)}`);
+        }
+
+        // Verify tucked-away targets work cleanly under "custom" with preset recycle loops
+        const customDef = visibleDefs.find((d) => d.id === "custom");
+        for (const tuckedHrid of ["/items/gluttonous_energy", "/items/crushed_sunstone", "/items/crushed_philosophers_stone"]) {
+            const topo = api.resolveRareChainTopology(customDef, tuckedHrid);
+            if (!topo.sources.length) throw new Error(`No sources discovered for custom target ${tuckedHrid}`);
+            const solved = api.solveTransmuteMarkovChain({
+                targetHrids: topo.targets,
+                activeHrids: topo.defaultRecycleSet,
+                sourceHrids: topo.sources,
+                actionSummary: { seconds: 10, effectiveLevel: 85, alchemySuccessFraction: 0.05, successRateFraction: 0 },
+                catalystItemHrid: "/items/catalyst_of_transmutation",
+            });
+            const hasValid = topo.sources.some((h) => (solved.unitStats.get(h)?.expectedTarget || 0) > 0);
+            if (!hasValid) throw new Error(`Invalid custom chain solve for ${tuckedHrid}`);
+        }
+
+        if (src.includes("catSelect") || src.includes("${zhName} (${enName})")) {
+            throw new Error("Removed catalyst dropdown or bilingual select option still present in bundle");
+        }
+        console.log("  [PASS CHECK] Rare Chain UI refactor (single-language, 9 fixed + custom, flattened catalysts)");
+    }
+}
+
+// 21. Verify unconfigured combat/special materials are priced as infinite (null / ∞) instead of 0s
+{
+    for (const forbidden of ["按 0s 计", "[战斗料0s]", "战斗掉落按 0s 计", "0s（未计战斗掉落）"]) {
+        if (src.includes(forbidden)) {
+            throw new Error(`Bundle still contains obsolete 0s pricing text: ${forbidden}`);
+        }
+    }
+    for (const required of [
+        'if (itemHrid === "/items/coin" || LABYRINTH_SHOE_ZERO_ENHANCEMENT_MATERIAL_ITEM_HRIDS.has(itemHrid))',
+        "未配置战斗/特殊来源（按 ∞ 无限时间计）",
+        "if (LIFESKILL_CAPE_ITEM_HRIDS.has(itemHrid))",
+        "isIntentionalZeroTimeItem",
+    ]) {
+        if (!src.includes(required)) {
+            throw new Error(`Missing expected infinite-time pricing hook in bundle: ${required}`);
+        }
+    }
+
+    const calcFnBlock = extract("function calculateItemSeconds(itemHrid, stack = new Set(), grossGathering = false)", "    function formatSignedPercent");
+    let mockCombatDropSec = null;
+    const test21Actions = new Map([
+        ["/items/test_gobo_hat", {
+            hrid: "/actions/tailoring/test_gobo_hat",
+            type: "/action_types/tailoring",
+            baseTimeCost: 10e9,
+            inputItems: [
+                { itemHrid: "/items/gobo_rag", count: 2 },
+                { itemHrid: "/items/coin", count: 1000 },
+            ],
+            outputItems: [{ itemHrid: "/items/test_gobo_hat", count: 1 }],
+        }],
+    ]);
+    const test21State = {
+        calculationScopeDepth: 1,
+        assumedMaterialSeconds: null,
+        itemFailureReasonCache: new Map(),
+        itemTimeCache: new Map(),
+        activeItemSolveSet: new Set(),
+        cyclicSolveDepth: 0,
+        processingOffsetsCache: new Map(),
+        itemDetailMap: {
+            "/items/gobo_rag": { name: "Gobo Rag" },
+            "/items/test_gobo_hat": { name: "Test Gobo Hat" },
+            "/items/coin": { name: "Coin" },
+            "/items/labyrinth_essence": { name: "Labyrinth Essence" },
+            "/items/gobo_essence": { name: "Gobo Essence" },
+        },
+    };
+    const calcItemSeconds21 = new Function(
+        "state", "isZh", "runCalculationRequest", "isTraineeCharm",
+        "MIRROR_TIME_SOURCE_ITEM_HRIDS", "getLabyrinthRefinementTimeInfo",
+        "ZERO_TIME_COMBAT_ESSENCE_HRIDS", "isMissingDerivedRuntimeState", "ensureRuntimeStateFresh",
+        "CRATE_MIRROR_SOURCE_HRIDS", "getCrateMirrorPlan",
+        "STAR_FRAGMENT_HRID", "getStarFragmentTimePlan",
+        "PROTECTION_SHARD_HRID", "getProtectionShardTimePlan",
+        "SUNSTONE_HRID", "SUNSTONE_EQUIVALENT_GEM_HRIDS", "getGemTransmuteTimePlan",
+        "TASK_SHOP_VALUE_ITEM_HRIDS", "getTaskShopTimePlan",
+        "LOOT_CONTAINER_HRIDS", "LABYRINTH_TOKEN_HRID", "getLabyrinthTokenTimePlan", "getLootContainerTimePlan",
+        "getConfiguredTimeCalculatorEntry", "getTimeCalculatorEntrySummary",
+        "KEY_FRAGMENT_ITEM_HRIDS", "getCombatZoneDropTimePlan",
+        "isTimeCalculatorSupportedItem", "getMissingConfiguredTimeReason",
+        "getGeneralShopPurchaseTimeInfo", "getGeneralShopPurchaseInfo",
+        "getDungeonMaterialPlan", "DUNGEON_MATERIAL_ITEM_HRIDS",
+        "getFixedDecomposePlan", "FIXED_DECOMPOSE_SOURCE_RULES",
+        "getRareChainTimePlan", "getFixedTransmutePlan", "FIXED_TRANSMUTE_SOURCE_RULES",
+        "getFixedAttachedRareTooltipPlan", "FIXED_ATTACHED_RARE_TOOLTIP_SOURCE_RULES",
+        "getEssenceDecomposePlan", "ESSENCE_DECOMPOSE_RULES",
+        "findActionForItem", "DUNGEON_RELATED_ITEM_HRIDS",
+        "getCombatMaterialTransmuteTimePlan",
+        "LABYRINTH_SHOE_ZERO_ENHANCEMENT_MATERIAL_ITEM_HRIDS", "getLocalizedItemName",
+        "calculateProcessingPair", "getActionSummary", "PROCESSABLE_ITEM_MAP", "SPECIAL_GATHERING_BYPRODUCTS", "isProductionAction",
+        "getEffectiveOutputCountPerAction", "getAdjustedInputs", "getDependencyFailureReason",
+        "itemDependsOnCurrentRecipe", "getDependentTeaTimeRelation", "isRecursiveDependencyFailureReason",
+        "getProcessingOutputOffsets",
+        `
+        function getRecipeInputSeconds(_outputItemHrid, inputItemHrid, stack) {
+            return calculateItemSeconds(inputItemHrid, stack, false);
+        }
+        ${calcFnBlock}
+        return calculateItemSeconds;
+        `
+    )(
+        test21State,
+        true,
+        (_k, fn) => fn(),
+        () => false,
+        new Set(),
+        () => null,
+        new Set(["/items/gobo_essence"]),
+        () => false,
+        () => {},
+        new Set(),
+        () => null,
+        "/items/star_fragment",
+        () => null,
+        "/items/shard_of_protection",
+        () => null,
+        "/items/sunstone",
+        new Set(),
+        () => null,
+        new Set(),
+        () => null,
+        new Set(),
+        "/items/labyrinth_token",
+        () => null,
+        () => null,
+        () => null,
+        () => ({}),
+        [],
+        (hrid) => (hrid === "/items/gobo_rag" && mockCombatDropSec != null ? { kind: "combat_zone_drop", secondsPerItem: mockCombatDropSec } : null),
+        () => false,
+        (hrid) => `missing ${hrid}`,
+        () => null,
+        () => null,
+        () => null,
+        new Set(),
+        () => null,
+        {},
+        () => null,
+        () => null,
+        {},
+        () => null,
+        {},
+        () => null,
+        {},
+        (hrid) => test21Actions.get(hrid) || null,
+        new Set(),
+        () => null,
+        new Set(["/items/labyrinth_essence"]),
+        (hrid, fallback) => fallback || hrid,
+        () => null,
+        () => ({ seconds: 10, teaBuffs: { durationSeconds: 300, activeTeas: [] } }),
+        new Map(),
+        {},
+        () => true,
+        () => 1,
+        (action) => action.inputItems,
+        (hrid) => test21State.itemFailureReasonCache.get(hrid) || `missing ${hrid}`,
+        () => false,
+        () => null,
+        () => false,
+        () => []
+    );
+
+    // 21a. Unconfigured combat drop returns null (infinite), never 0, and sets failure reason
+    const ragUnconfigured = calcItemSeconds21("/items/gobo_rag");
+    if (ragUnconfigured !== null) {
+        throw new Error(`Expected unconfigured /items/gobo_rag to return null (∞), got ${ragUnconfigured}`);
+    }
+    if (test21State.itemTimeCache.has("/items/gobo_rag")) {
+        throw new Error("Expected unconfigured /items/gobo_rag not to cache 0 in itemTimeCache");
+    }
+    const ragReason = test21State.itemFailureReasonCache.get("/items/gobo_rag") || "";
+    if (!ragReason.includes("未配置战斗/特殊来源") || !ragReason.includes("∞")) {
+        throw new Error(`Unexpected failure reason for unconfigured combat drop: ${ragReason}`);
+    }
+
+    // 21b. Crafted item depending on unconfigured combat drop also returns null (∞)
+    const hatUnconfigured = calcItemSeconds21("/items/test_gobo_hat");
+    if (hatUnconfigured !== null) {
+        throw new Error(`Expected /items/test_gobo_hat with unconfigured ingredient to return null (∞), got ${hatUnconfigured}`);
+    }
+
+    // 21c. Exempt items (/items/coin, /items/labyrinth_essence, ZERO_TIME_COMBAT_ESSENCE_HRIDS) keep returning 0
+    for (const exempt of ["/items/coin", "/items/labyrinth_essence", "/items/gobo_essence"]) {
+        const val = calcItemSeconds21(exempt);
+        if (val !== 0) {
+            throw new Error(`Expected exempt item ${exempt} to remain 0, got ${val}`);
+        }
+    }
+
+    // 21d. Configuring Combat EPH prices both the drop (120s) and the dependent crafted item (10 + 2*120 = 250s)
+    mockCombatDropSec = 120;
+    test21State.itemTimeCache.clear();
+    test21State.itemFailureReasonCache.clear();
+    const ragPriced = calcItemSeconds21("/items/gobo_rag");
+    const hatPriced = calcItemSeconds21("/items/test_gobo_hat");
+    assertClose("Combat drop after EPH configured (s)", ragPriced, 120, 1e-6);
+    assertClose("Crafted item after combat EPH configured (s)", hatPriced, 250, 1e-6);
+
+    console.log("  [PASS CHECK] Unconfigured combat/special materials priced as infinite (null / ∞) & exempt items preserved");
+}
+
+console.log("\nALL REFACTORED ICTIME-MOD VERIFICATION TESTS PASSED!");
