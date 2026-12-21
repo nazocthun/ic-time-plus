@@ -1436,8 +1436,8 @@ for (const marker of [
     console.log("  [PASS CHECK] Unconfigured combat/special materials priced as infinite (null / ∞) & exempt items preserved");
 
     // 22. Verify upstream ICTime v1.0.56 rebase + multiplicative catalyst & infinite-time protections
-    if (!src.includes("// @version      1.0.56-mod.2") || !src.includes('window.__ICTIME_VERSION__ = "1.0.56-mod.2"')) {
-        throw new Error("Expected version 1.0.56-mod.2 metadata in dist/ICTime.user.js");
+    if (!src.includes("// @version      1.0.56-mod.3") || !src.includes('window.__ICTIME_VERSION__ = "1.0.56-mod.3"')) {
+        throw new Error("Expected version 1.0.56-mod.3 metadata in dist/ICTime.user.js");
     }
     for (const staleSym of ["FLAT_DUNGEON_CHEST_HRID_SET", "TIME_CALCULATOR_ITEM_HRIDS", "getItemHridFromHoveredSource", "taskTimeRefreshFrame", "LABYRINTH_SHOE_ZERO_ENHANCEMENT_MATERIAL_ITEM_HRIDS"]) {
         if (new RegExp(`\\b${staleSym}\\b`).test(src)) {
@@ -1707,6 +1707,114 @@ for (const marker of [
             throw new Error(`Unexpected test-server saveTimeCalculatorData behavior: map=${saveState.configuredTimeCalculatorEntryMap}, cleared=${saveCleared}, writes=${storageWrites}, sync=${syncCalls}`);
         }
         console.log("  [PASS CHECK] Upstream v1.0.56 math (F12=9 chests/16.875 shards), Mirage Nebula, & test-server protections");
+    }
+
+    // 25. Regression: prevent temporary recursive-cycle cache poisoning on Butter of Proficiency / essences / attached rares
+    {
+        const workerPath = path.join(__dirname, "fixtures", "shykai_src_worker.js");
+        const workerLines = fs.readFileSync(workerPath, "utf8").split("\n");
+        const lineA = workerLines.find((l) => l.includes('"/actions/alchemy/coinify":{"hrid"'));
+        const lineI = workerLines.find((l) => l.includes('"/items/abyssal_essence":{"hrid"'));
+        const lineM = workerLines.find((l) => l.includes('"/monsters/fly":{"hrid"'));
+        if (!lineA || !lineI || !lineM) {
+            throw new Error("Failed to locate full game data lines in test/fixtures/shykai_src_worker.js");
+        }
+        const am = vm.runInNewContext(lineA.replace(/^.*?=\s*/, ""));
+        const im = vm.runInNewContext(lineI.replace(/^.*?=\s*/, ""));
+        const mm = vm.runInNewContext(lineM.replace(/^.*?=\s*/, ""));
+        // Strip tea leaf drops so all 6 tea leaves must resolve via getTeaLeafTransmuteFallbackPlan
+        for (const m of Object.values(mm)) {
+            if (m.dropTable) m.dropTable = m.dropTable.filter((d) => !d.itemHrid.endsWith("_tea_leaf"));
+            if (m.rareDropTable) m.rareDropTable = m.rareDropTable.filter((d) => !d.itemHrid.endsWith("_tea_leaf"));
+        }
+        const shopMap = {
+            "/shop_items/cheese_sword": { hrid: "/shop_items/cheese_sword", itemHrid: "/items/cheese_sword", category: "/shop_categories/general", costs: [{ itemHrid: "/items/coin", count: 500 }] },
+            "/shop_items/wooden_bow": { hrid: "/shop_items/wooden_bow", itemHrid: "/items/wooden_bow", category: "/shop_categories/general", costs: [{ itemHrid: "/items/coin", count: 500 }] },
+        };
+        const prefixMatch = src.match(/const COMBAT_EPH_STORAGE_PREFIX = "([^"]+)"/);
+        if (!prefixMatch) throw new Error("COMBAT_EPH_STORAGE_PREFIX not found in bundle");
+        const combatKey = `${prefixMatch[1]}:default`;
+        const zones = {};
+        for (const a of Object.values(am)) {
+            if (a.type === "/action_types/combat" && !a.combatZoneInfo?.isDungeon) {
+                zones[a.hrid] = { eph: 300, tier: 0, parties: { 1: { eph: 300, tier: 0, tiers: { 0: { eph: 300 } } } } };
+            }
+        }
+        const storage = new Map([[combatKey, JSON.stringify({ version: 2, zones, globalConsumables: [] })]]);
+        const simSandbox = {
+            console, Math, Date, JSON, Array, Object, Map, Set, Number, String, Boolean, RegExp, Error, TypeError, RangeError, Promise,
+            parseInt, parseFloat, isNaN, isFinite, encodeURIComponent, decodeURIComponent,
+            setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
+            requestAnimationFrame: () => 0, cancelAnimationFrame: () => {},
+            AbortController, URL, URLSearchParams, Blob,
+            location: { hostname: "www.milkywayidle.com", origin: "https://www.milkywayidle.com", href: "https://www.milkywayidle.com/", search: "" },
+            navigator: { language: "zh-CN", languages: ["zh-CN"] },
+            localStorage: { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, String(v)), removeItem: (k) => storage.delete(k) },
+            document: { body: null, documentElement: { lang: "zh-CN" }, getElementById: () => null, querySelector: () => null, querySelectorAll: () => [], addEventListener: () => {}, createElement: () => ({ style: {}, dataset: {}, classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } }, appendChild() {}, append() {}, addEventListener() {}, setAttribute() {} }) },
+            GM_getValue: (k, d) => (storage.has(k) ? storage.get(k) : d),
+            GM_setValue: (k, v) => storage.set(k, v),
+            GM_addValueChangeListener: () => 0, GM_removeValueChangeListener: () => {},
+            MutationObserver: class { observe() {} disconnect() {} },
+            Element: class {}, HTMLElement: class {}, Node: { TEXT_NODE: 3 }, WebSocket: class { constructor() {} },
+            addEventListener: () => {}, removeEventListener: () => {},
+        };
+        simSandbox.window = simSandbox;
+        simSandbox.globalThis = simSandbox;
+        simSandbox.unsafeWindow = simSandbox;
+        simSandbox.self = simSandbox;
+        vm.runInNewContext(src, simSandbox);
+        const dbg = simSandbox.__ICTIME_DEBUG__;
+        const st = dbg.state;
+        st.actionDetailMap = am;
+        st.itemDetailMap = im;
+        st.shopItemDetailMap = shopMap;
+        st.cachedInitClientData = { actionDetailMap: am, itemDetailMap: im, combatMonsterDetailMap: mm };
+        st.enhancementLevelTotalBonusMultiplierTable = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20];
+        st.characterSkillMap = Object.fromEntries(
+            ["milking", "foraging", "woodcutting", "cheesesmithing", "crafting", "tailoring", "cooking", "brewing", "alchemy", "enhancing"]
+                .map((s) => [`/skills/${s}`, { skillHrid: `/skills/${s}`, level: 100 }])
+        );
+        st.characterSkills = Object.values(st.characterSkillMap);
+        st.characterItemMap = {};
+        st.characterItems = [];
+        st.characterItemByLocationMap = {};
+        st.characterLoadoutDict = {};
+        st.mirrorTimeSettings = { labyrinthHours: 5, labyrinthFloor: 12, useLabyrinthPhiloRoute: false };
+        st.timeCalculatorLoadedCharacterId = 0;
+        st.actionTypeDrinkSlotsMap = {
+            "/action_types/milking": [{ itemHrid: "/items/ultra_milking_tea" }, { itemHrid: "/items/processing_tea" }, { itemHrid: "/items/efficiency_tea" }],
+            "/action_types/cheesesmithing": [{ itemHrid: "/items/ultra_cheesesmithing_tea" }, { itemHrid: "/items/artisan_tea" }, { itemHrid: "/items/efficiency_tea" }],
+            "/action_types/crafting": [{ itemHrid: "/items/ultra_crafting_tea" }, { itemHrid: "/items/artisan_tea" }, { itemHrid: "/items/efficiency_tea" }],
+            "/action_types/alchemy": [{ itemHrid: "/items/ultra_alchemy_tea" }, { itemHrid: "/items/catalytic_tea" }, { itemHrid: "/items/efficiency_tea" }],
+            "/action_types/brewing": [{ itemHrid: "/items/ultra_brewing_tea" }, { itemHrid: "/items/artisan_tea" }, { itemHrid: "/items/efficiency_tea" }],
+            "/action_types/cooking": [{ itemHrid: "/items/ultra_cooking_tea" }, { itemHrid: "/items/artisan_tea" }, { itemHrid: "/items/efficiency_tea" }],
+            "/action_types/tailoring": [{ itemHrid: "/items/ultra_tailoring_tea" }, { itemHrid: "/items/artisan_tea" }, { itemHrid: "/items/efficiency_tea" }],
+            "/action_types/foraging": [{ itemHrid: "/items/ultra_foraging_tea" }, { itemHrid: "/items/processing_tea" }, { itemHrid: "/items/efficiency_tea" }],
+            "/action_types/woodcutting": [{ itemHrid: "/items/ultra_woodcutting_tea" }, { itemHrid: "/items/processing_tea" }, { itemHrid: "/items/efficiency_tea" }],
+        };
+        const targets25 = [
+            "/items/butter_of_proficiency",
+            "/items/thread_of_expertise",
+            "/items/branch_of_insight",
+            "/items/catalyst_of_transmutation",
+            "/items/philosophers_stone",
+            "/items/mirror_of_protection",
+            "/items/sunstone",
+            "/items/enhancing_essence",
+            "/items/prime_catalyst",
+            "/items/guzzling_energy",
+        ];
+        for (const t of targets25) {
+            const sec = dbg.calculateItemSeconds(t);
+            const reason = st.itemFailureReasonCache.get(t) || "";
+            if (!Number.isFinite(sec) || !(sec > 0)) {
+                throw new Error(`Test 25 failed for ${t}: expected finite positive seconds, got ${sec} (reason=${reason})`);
+            }
+            if (reason.includes("递归依赖环") || reason.includes("recursive dependency cycle")) {
+                throw new Error(`Test 25 found recursive cycle failure for ${t}: ${reason}`);
+            }
+        }
+        console.log("  [PASS CHECK] No recursive-cycle cache poisoning (all 10 rare/catalyst targets resolved with 6-leaf fallback)");
     }
 }
 

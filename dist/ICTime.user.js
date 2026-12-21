@@ -3,7 +3,7 @@
 // @name:en      ICTime Plus
 // @name:zh-CN   ICTime Plus 铁牛时间与稀有链计算
 // @namespace    https://github.com/nazocthun/ic-time-plus
-// @version      1.0.56-mod.2
+// @version      1.0.56-mod.3
 // @description  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:en  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:zh-CN  在 Milky Way Idle 中显示物品时间成本、稀有转化链规划与铁牛辅助信息（MIT 重构增强版）。
@@ -1198,7 +1198,7 @@
         return;
     }
 
-    window.__ICTIME_VERSION__ = "1.0.56-mod.2";
+    window.__ICTIME_VERSION__ = "1.0.56-mod.3";
     const previousController = window.__ICTIME_CONTROLLER__;
     if (previousController && typeof previousController.shutdown === "function") {
         previousController.shutdown();
@@ -12943,7 +12943,9 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         if (!dependsOnTarget(itemHrid)) {
             const directSeconds = calculateItemSeconds(itemHrid, stack);
             if (directSeconds == null || !Number.isFinite(directSeconds) || directSeconds < 0) {
-                state.itemTargetRelationCache.set(cacheKey, null);
+                if (!isRecursiveDependencyFailureReason(state.itemFailureReasonCache.get(itemHrid))) {
+                    state.itemTargetRelationCache.set(cacheKey, null);
+                }
                 return null;
             }
             const directRelation = {
@@ -12954,7 +12956,6 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             return directRelation;
         }
         if (stack.has(itemHrid)) {
-            state.itemTargetRelationCache.set(cacheKey, null);
             return null;
         }
         if (getGeneralShopPurchaseInfo(itemHrid)) {
@@ -15780,8 +15781,11 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         sourceStack.add(itemHrid);
         const sourceItemSeconds = calculateItemSeconds(sourceItemHrid, sourceStack);
         if (sourceItemSeconds == null || !Number.isFinite(sourceItemSeconds) || sourceItemSeconds < 0) {
-            state.itemFailureReasonCache.set(itemHrid, getDependencyFailureReason(sourceItemHrid));
-            state.fixedDecomposePlanCache.set(itemHrid, null);
+            const reason = getDependencyFailureReason(sourceItemHrid);
+            state.itemFailureReasonCache.set(itemHrid, reason);
+            if (!isRecursiveDependencyFailureReason(reason)) {
+                state.fixedDecomposePlanCache.set(itemHrid, null);
+            }
             return null;
         }
 
@@ -16075,8 +16079,10 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         if (plan) {
             state.itemFailureReasonCache.delete(itemHrid);
             state.itemTooltipDataCache.delete(itemHrid);
+            state.fixedAttachedRareTooltipPlanCache.set(itemHrid, plan);
+        } else if (!isRecursiveDependencyFailureReason(state.itemFailureReasonCache.get(itemHrid))) {
+            state.fixedAttachedRareTooltipPlanCache.set(itemHrid, null);
         }
-        state.fixedAttachedRareTooltipPlanCache.set(itemHrid, plan);
         return plan;
     }
 
@@ -16375,13 +16381,18 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         }
         if (best) {
             state.itemFailureReasonCache.delete(itemHrid);
-        } else if (rule.type === "fixed_source") {
-            const configuredSourceItemHrid = getConfiguredEssenceDecomposeSourceItemHrid(itemHrid);
-            state.itemFailureReasonCache.set(itemHrid, failureReason || getDependencyFailureReason(configuredSourceItemHrid));
-        } else if (failureReason) {
-            state.itemFailureReasonCache.set(itemHrid, failureReason);
+            state.essencePlanCache.set(itemHrid, best);
+        } else {
+            const resolvedReason = rule.type === "fixed_source"
+                ? (failureReason || getDependencyFailureReason(getConfiguredEssenceDecomposeSourceItemHrid(itemHrid)))
+                : failureReason;
+            if (resolvedReason) {
+                state.itemFailureReasonCache.set(itemHrid, resolvedReason);
+            }
+            if (!isRecursiveDependencyFailureReason(resolvedReason)) {
+                state.essencePlanCache.set(itemHrid, null);
+            }
         }
-        state.essencePlanCache.set(itemHrid, best);
         state.itemTooltipDataCache.delete(itemHrid);
         return best;
     }
