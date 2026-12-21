@@ -47,7 +47,7 @@ code = replaceExact(
 // @name:en      ICTime
 // @name:zh-CN   ICTime 时间计算
 // @namespace    http://tampermonkey.net/
-// @version      1.0.43
+// @version      1.0.56
 // @description  Show item time cost and related helper info in Milky Way Idle.
 // @description:en  Show item time cost and related helper info in Milky Way Idle.
 // @description:zh-CN  在 Milky Way Idle 中显示物品时间成本及相关辅助信息。
@@ -56,7 +56,7 @@ code = replaceExact(
 // @name:en      ICTime Plus
 // @name:zh-CN   ICTime Plus 铁牛时间与稀有链计算
 // @namespace    https://github.com/nazocthun/ic-time-plus
-// @version      1.0.43-mod.3
+// @version      1.0.56-mod.1
 // @description  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:en  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:zh-CN  在 Milky Way Idle 中显示物品时间成本、稀有转化链规划与铁牛辅助信息（MIT 重构增强版）。
@@ -66,8 +66,8 @@ code = replaceExact(
 
 code = replaceExact(
     code,
-    `    window.__ICTIME_VERSION__ = "1.0.40";`,
-    `    window.__ICTIME_VERSION__ = "1.0.43-mod.3";`,
+    `    window.__ICTIME_VERSION__ = "1.0.56";`,
+    `    window.__ICTIME_VERSION__ = "1.0.56-mod.1";`,
     "runtime-version"
 );
 
@@ -411,19 +411,6 @@ code = replaceExact(
         if (isZh) {
             loadLocalizedItemNames();
         }
-    }
-
-    function updateCharacterData(obj, { refreshTooltips = true } = {}) {
-        Object.assign(state, obj);
-        state.characterSkills = getContainerValues(obj.characterSkillMap);
-        state.characterItems = getContainerValues(obj.characterItemMap);
-        clearCaches();
-        if (state.timeCalculatorContainer?.isConnected &&
-            state.timeCalculatorLoadedCharacterId !== null &&
-            state.timeCalculatorLoadedCharacterId !== getCurrentCharacterId()) {
-            rerenderTimeCalculatorPanel();
-        }
-        if (refreshTooltips) refreshOpenTooltips();
     }`,
     `        const actionDetailMap = normalizeActionDetailMap(obj);
         const itemDetailMap = normalizeItemDetailMap(obj);
@@ -455,13 +442,39 @@ code = replaceExact(
         if (isZh && (itemChanged || state.localizedItemNameMap.size === 0)) {
             loadLocalizedItemNames();
         }
-    }
+    }`,
+    "smart-hydration-client"
+);
 
-    function updateCharacterData(obj, { refreshTooltips = true } = {}) {
+code = replaceExact(
+    code,
+    `    function updateCharacterData(obj, { refreshTooltips = true } = {}) {
+        if (!isTestServer && publishedCharacterId !== getCurrentCharacterId()) {
+            runUiGuarded("publishLiveProfile", () => publishLiveProfile(obj));
+        }
+        // The test client still owns the session, recipes, item stats and action tables.
+        if (liveProfile) obj = { ...obj, ...liveProfile.data };
         Object.assign(state, obj);
         state.characterSkills = getContainerValues(obj.characterSkillMap);
         state.characterItems = getContainerValues(obj.characterItemMap);
-        const nextFp = computeCharacterCalcFingerprint(obj);
+        clearCaches();
+        if (state.timeCalculatorContainer?.isConnected &&
+            state.timeCalculatorLoadedCharacterId !== null &&
+            state.timeCalculatorLoadedCharacterId !== getCurrentCharacterId()) {
+            rerenderTimeCalculatorPanel();
+        }
+        if (refreshTooltips) refreshOpenTooltips();
+    }`,
+    `    function updateCharacterData(obj, { refreshTooltips = true } = {}) {
+        if (!isTestServer && publishedCharacterId !== getCurrentCharacterId()) {
+            runUiGuarded("publishLiveProfile", () => publishLiveProfile(obj));
+        }
+        // The test client still owns the session, recipes, item stats and action tables.
+        if (liveProfile) obj = { ...obj, ...liveProfile.data };
+        Object.assign(state, obj);
+        state.characterSkills = getContainerValues(obj.characterSkillMap);
+        state.characterItems = getContainerValues(obj.characterItemMap);
+        const nextFp = computeCharacterCalcFingerprint(obj) + (liveProfile ? \`|lp:\${liveProfile.id || ""}:\${liveProfile.calculator || ""}\` : "");
         if (nextFp !== state.lastCalcFingerprint) {
             state.lastCalcFingerprint = nextFp;
             clearCaches();
@@ -473,7 +486,7 @@ code = replaceExact(
             if (refreshTooltips) refreshOpenTooltips();
         }
     }`,
-    "smart-hydration"
+    "smart-hydration-character"
 );
 
 // 4. Fix Alchemy success-rate & under-level penalty formulas (0.5 -> 0.9, unified multiplicative stacking)
@@ -710,6 +723,17 @@ code = replaceExact(
     "callsite-attached-rare"
 );
 
+code = replaceExact(
+    code,
+    `        const successChance = liveProfile
+            ? clamp01(getAlchemyTransmuteSuccessChance(sourceItemHrid, actionSummary) + getAlchemyTransmuteCatalystSuccessBonus(catalystItemHrid))
+            : parseUiPercent(successNode?.textContent || 0);`,
+    `        const successChance = liveProfile
+            ? getAlchemyTransmuteSuccessChance(sourceItemHrid, actionSummary, catalystItemHrid)
+            : parseUiPercent(successNode?.textContent || 0);`,
+    "callsite-alchemy-inference-live"
+);
+
 // 7. Wire getRareChainTimePlan into calculateItemSeconds & getStructuredSpecialBreakdown
 code = replaceExact(
     code,
@@ -796,7 +820,7 @@ code = replaceExact(
                     }
                     return teaLeafFallbackPlan.totalSeconds;
                 }
-                if (itemHrid === "/items/coin" || LABYRINTH_SHOE_ZERO_ENHANCEMENT_MATERIAL_ITEM_HRIDS.has(itemHrid)) {
+                if (itemHrid === "/items/coin" || itemHrid === LABYRINTH_ESSENCE_HRID) {
                     state.itemFailureReasonCache.delete(itemHrid);
                     state.itemTimeCache.set(itemHrid, 0);
                     return 0;
@@ -1043,7 +1067,11 @@ code = replaceExact(
             labyrinthFloor: Math.max(0, Math.floor(Number(nextSettings?.labyrinthFloor || 0))),
         };
         saveTimeCalculatorData();
-        queueTimeCalculatorRefresh();
+        const hours = state.timeCalculatorContainer?.querySelector("[data-ictime-mirror-labyrinth-hours]");
+        const floor = state.timeCalculatorContainer?.querySelector("[data-ictime-mirror-labyrinth-floor]");
+        if (hours) hours.value = String(state.mirrorTimeSettings.labyrinthHours);
+        if (floor) floor.value = String(state.mirrorTimeSettings.labyrinthFloor);
+        queueTimeCalculatorSummaryRefresh();
         refreshOpenTooltips();
     }`,
     `    function setMirrorTimeSettings(nextSettings) {
@@ -1054,10 +1082,46 @@ code = replaceExact(
             useLabyrinthPhiloRoute: Boolean(nextSettings?.useLabyrinthPhiloRoute),
         };
         saveTimeCalculatorData();
-        queueTimeCalculatorRefresh();
+        const hours = state.timeCalculatorContainer?.querySelector("[data-ictime-mirror-labyrinth-hours]");
+        const floor = state.timeCalculatorContainer?.querySelector("[data-ictime-mirror-labyrinth-floor]");
+        if (hours) hours.value = String(state.mirrorTimeSettings.labyrinthHours);
+        if (floor) floor.value = String(state.mirrorTimeSettings.labyrinthFloor);
+        if (rareChainUiState.activeSubTab === "settings" && state.timeCalculatorContainer?.isConnected) {
+            renderTimeCalculatorPanel();
+        } else {
+            queueTimeCalculatorSummaryRefresh();
+        }
         refreshOpenTooltips();
     }`,
     "mirror-set-settings-switch"
+);
+
+code = replaceExact(
+    code,
+    `    function saveTimeCalculatorData(shouldClearDerivedCaches = true) {
+        if (isTestServer) return;`,
+    `    function saveTimeCalculatorData(shouldClearDerivedCaches = true) {
+        if (isTestServer) {
+            state.configuredTimeCalculatorEntryMap = null;
+            if (shouldClearDerivedCaches) {
+                clearCaches();
+            }
+            return;
+        }`,
+    "hook-test-server-save-cache"
+);
+
+code = replaceExact(
+    code,
+    `    function queueTimeCalculatorRefresh() {
+        if (isTestServer || state.isShutDown) {
+            return;
+        }`,
+    `    function queueTimeCalculatorRefresh() {
+        if (state.isShutDown) {
+            return;
+        }`,
+    "hook-test-server-allow-tab"
 );
 
 code = replaceExact(
@@ -1238,7 +1302,15 @@ code = replaceExact(
             return;
         }
         state.timeCalculatorSettingsOpen = nextValue;
-        rerenderTimeCalculatorPanel();
+        const container = state.timeCalculatorContainer;
+        const panel = container?.querySelector("[data-ictime-time-calc-settings-panel]");
+        const button = container?.querySelector("[data-ictime-time-calc-settings-button]");
+        if (panel) panel.style.display = nextValue ? "flex" : "none";
+        if (button) {
+            button.style.background = nextValue ? "#7682b6" : "#56628a";
+            button.setAttribute("aria-expanded", String(nextValue));
+        }
+        if (!nextValue) flushPendingTimeCalculatorRefresh();
     }`,
     `    function setTimeCalculatorSettingsOpen(open) {
         state.timeCalculatorSettingsOpen = false;
@@ -1380,18 +1452,21 @@ code = replaceExact(
 
 code = replaceExact(
     code,
-    `    function observeTimeCalculatorUI() {
+    `    function observeCharacterTabs() {
         if (state.timeCalculatorUiObserver) {
             state.timeCalculatorUiObserver.disconnect();
         }
         const observer = new MutationObserver((mutations) => {
-            if (state.isShutDown || state.timeCalculatorTabButton?.isConnected) {
+            if (state.isShutDown || state.timeCalculatorTabButton?.isConnected ||
+                (isTestServer && !isMissingDerivedRuntimeState())) {
                 return;
             }
             for (const mutation of mutations) {
                 for (const addedNode of mutation.addedNodes) {
                     if (shouldObserveTimeCalculatorRootNode(addedNode)) {
-                        queueTimeCalculatorRefresh();
+                        // On test, hydrate when the game mounts even without a calculator tab.
+                        if (isTestServer) hydrateFromReactState();
+                        else queueTimeCalculatorRefresh();
                         return;
                     }
                 }
@@ -1400,10 +1475,15 @@ code = replaceExact(
         observer.observe(document.body, { childList: true, subtree: true });
         state.timeCalculatorUiObserver = observer;
     }`,
-    `    function observeTimeCalculatorUI() {
+    `    function observeCharacterTabs() {
         state.timeCalculatorUiObserver?.disconnect();
         state.timeCalculatorUiObserver = null;
-        domMutationHub.register("timeCalcUi", queueTimeCalculatorRefresh);
+        domMutationHub.register("timeCalcUi", () => {
+            if (isTestServer && isMissingDerivedRuntimeState()) {
+                hydrateFromReactState();
+            }
+            queueTimeCalculatorRefresh();
+        });
     }`,
     "hub-timecalc-ui"
 );

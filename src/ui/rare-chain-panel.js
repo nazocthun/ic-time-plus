@@ -92,7 +92,7 @@
         if (!itemHrid) return false;
         if (itemHrid === "/items/coin") return true;
         if (typeof ZERO_TIME_COMBAT_ESSENCE_HRIDS !== "undefined" && ZERO_TIME_COMBAT_ESSENCE_HRIDS.has(itemHrid)) return true;
-        if (typeof LABYRINTH_SHOE_ZERO_ENHANCEMENT_MATERIAL_ITEM_HRIDS !== "undefined" && LABYRINTH_SHOE_ZERO_ENHANCEMENT_MATERIAL_ITEM_HRIDS.has(itemHrid)) return true;
+        if (typeof LABYRINTH_ESSENCE_HRID !== "undefined" && itemHrid === LABYRINTH_ESSENCE_HRID) return true;
         return false;
     }
 

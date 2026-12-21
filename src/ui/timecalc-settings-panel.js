@@ -198,6 +198,14 @@
         }
 
         bar.append(seg);
+        if (typeof isTestServer !== "undefined" && isTestServer && typeof liveProfile !== "undefined" && liveProfile?.name) {
+            const syncBadge = document.createElement("span");
+            syncBadge.style.cssText = "padding:3px 8px;border-radius:999px;font-size:11px;font-weight:600;border:1px solid rgba(245,183,74,0.45);background:rgba(245,183,74,0.12);color:#f5b74a;white-space:nowrap;";
+            syncBadge.textContent = isZh
+                ? `🧪 测试服（已同步正式服：${liveProfile.name}）`
+                : `🧪 Test (Live: ${liveProfile.name})`;
+            bar.appendChild(syncBadge);
+        }
         container.appendChild(bar);
     }
 
@@ -1006,8 +1014,8 @@
             (val) => setGourmetScrollPermanentEnabled(val)
         ));
         for (const [settingKey, labelText] of [
-            ["newGatheringRareScrollCoverage", isZh ? "稀有卷轴常驻：永恒神圣奶牛、远古奥秘树" : "Rare Scroll: Eternal Holy Cow & Ancient Arcane Tree"],
-            ["newGatheringTaskCoverage", isZh ? "任务加成覆盖：永恒神圣奶牛、远古奥秘树" : "Task bonuses: Eternal Holy Cow & Ancient Arcane Tree"],
+            ["newGatheringRareScrollCoverage", isZh ? "稀有卷轴常驻：永恒神圣奶牛、远古奥秘树、蜃景星云" : "Rare Scroll: Eternal Holy Cow, Ancient Arcane Tree & Mirage Nebula"],
+            ["newGatheringTaskCoverage", isZh ? "任务加成覆盖：永恒神圣奶牛、远古奥秘树、蜃景星云" : "Task bonuses: Eternal Holy Cow, Ancient Arcane Tree & Mirage Nebula"],
         ]) {
             bonusCard.appendChild(makeToggleRow(labelText, state[settingKey], "", (checked) => {
                 state[settingKey] = checked;

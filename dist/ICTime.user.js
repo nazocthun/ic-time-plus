@@ -3,7 +3,7 @@
 // @name:en      ICTime Plus
 // @name:zh-CN   ICTime Plus 铁牛时间与稀有链计算
 // @namespace    https://github.com/nazocthun/ic-time-plus
-// @version      1.0.43-mod.3
+// @version      1.0.56-mod.1
 // @description  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:en  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:zh-CN  在 Milky Way Idle 中显示物品时间成本、稀有转化链规划与铁牛辅助信息（MIT 重构增强版）。
@@ -20,6 +20,8 @@
 // @require      https://cdn.jsdelivr.net/npm/lz-string@1.5.0/libs/lz-string.min.js
 // @grant        GM_getValue
 // @grant        GM_setValue
+// @grant        GM_addValueChangeListener
+// @grant        GM_removeValueChangeListener
 // @run-at       document-start
 // (Disabled upstream @downloadURL/@updateURL to protect local MIT fork)
 // ==/UserScript==
@@ -30,6 +32,9 @@
     const SIMULATOR_IMPORT_STORAGE_KEY = "ICTime_SimulatorImport_v1";
     const SIMULATOR_IMPORT_REQUEST_KEY = "ICTime_SimulatorImport_Request_v1";
     const SIMULATOR_IMPORT_RESPONSE_KEY = "ICTime_SimulatorImport_Response_v1";
+    const SIMULATOR_PUSH_KEY = "ICTime_SimulatorPush_v1";
+    const SIMULATOR_PUSH_ACK_KEY = "ICTime_SimulatorPushAck_v1";
+    const SIMULATOR_PUSH_TIMEOUT = 15000;
     const SIMULATOR_FRAGMENT_TIME_KEY = "ICTime_SimulatorFragmentTime_v1";
     const SIMULATOR_EXCLUDED_LOOT_KEY = "ICTime_SimulatorExcludedLoot_v1";
     const SIMULATOR_RUN_INVALIDATED_AT_KEY = "ICTime_SimulatorRunInvalidatedAt_v1";
@@ -106,6 +111,41 @@
             // Fall back to localStorage.
         }
         localStorage.setItem(key, JSON.stringify(value));
+    }
+
+    function watchSharedValue(key, onChange) {
+        if (typeof GM_addValueChangeListener !== "function" || typeof GM_removeValueChangeListener !== "function") return null;
+        try {
+            const id = GM_addValueChangeListener(key, (_key, _old, value) => {
+                Promise.resolve().then(() => onChange(value)).catch(error =>
+                    console.error("[ICTime] Failed to handle shared data.", error));
+            });
+            return () => GM_removeValueChangeListener(id);
+        } catch (error) {
+            console.warn("[ICTime] Shared notifications unavailable, using polling.", error);
+            return null;
+        }
+    }
+
+    async function requestSharedReply(key, request, replyKey, matches, timeoutMs) {
+        // Subscribe before sending, including when the other tab can answer immediately.
+        let accept;
+        const notified = new Promise(resolve => { accept = resolve; });
+        const unsubscribe = watchSharedValue(replyKey, value => {
+            if (matches(value)) accept(value);
+        });
+        const deadline = Date.now() + timeoutMs;
+        try {
+            await sharedSetValue(key, request);
+            while (Date.now() < deadline) {
+                const delay = Math.min(unsubscribe ? 500 : 100, deadline - Date.now());
+                const reply = await Promise.race([notified, sleep(delay)]) || await sharedGetValue(replyKey, null);
+                if (matches(reply)) return reply;
+            }
+            return null;
+        } finally {
+            unsubscribe?.();
+        }
     }
 
     async function invalidateSimulatorRunResults() {
@@ -657,7 +697,7 @@
         return snapshot;
     }
 
-    async function captureAllSimulatorCharactersSnapshot() {
+    async function captureSimulatorCharactersSnapshot(characterName) {
         if (isInventoryBattleSimulatorPage() && pendingSimulatorRunContext) {
             return null;
         }
@@ -670,7 +710,9 @@
             return captureCurrentSimulatorSnapshot();
         }
         const originalActive = tabs.find((entry) => entry.active) || tabs[0];
-        const resultTabs = usesSimulatorResultRows() ? tabs.filter((entry) => entry.enabled) : tabs;
+        const requestedName = normalizeCharacterName(characterName);
+        const resultTabs = tabs.filter(entry => (!usesSimulatorResultRows() || entry.enabled) &&
+            (!requestedName || normalizeCharacterName(entry.name) === requestedName));
         const runContext = usesSimulatorResultRows()
             ? (simulatorRunContext ||= readSimulatorRunContext()) : readSimulatorRunContext();
         const characters = [];
@@ -680,6 +722,7 @@
                 if (currentActiveName !== entry.name) {
                     entry.tab.click();
                     await sleep(180);
+                    if (getCurrentSimulatorCharacterName() !== entry.name) continue;
                 }
                 const rendered = readSimulatorRenderedResult();
                 if (!rendered) {
@@ -713,8 +756,8 @@
         };
     }
 
-    async function captureSimulatorSnapshot(requestedAt = 0) {
-        const snapshot = await captureAllSimulatorCharactersSnapshot();
+    async function captureSimulatorSnapshot(requestedAt, characterName) {
+        const snapshot = await captureSimulatorCharactersSnapshot(characterName);
         if (!snapshot) {
             return null;
         }
@@ -727,16 +770,44 @@
     }
 
     async function startSimulatorBridge() {
+        const initialRequest = await sharedGetValue(SIMULATOR_IMPORT_REQUEST_KEY, null);
         const savedExcludedLoot = await sharedGetValue(SIMULATOR_EXCLUDED_LOOT_KEY, []);
         let isCapturing = false;
-        let lastHandledRequestAt = 0;
+        let lastHandledRequestAt = Number(initialRequest?.requestedAt || 0);
         let lastPublishedSignature = "";
         let lastPublishedAt = 0;
         let publishQueued = false;
         let lastBridgeSnapshot = null;
-        let requestBaselineInitialized = false;
+        let watchedTimeKey = "";
+        let stopWatchingTime = null;
         let latestRenderRequest = 0;
         let captureHoldUntil = 0;
+        let pushing = false;
+        const pushToGame = async (snapshot, result, button, status) => {
+            if (pushing || isCapturing || pendingSimulatorRunContext) return;
+            const id = crypto.randomUUID();
+            const expiresAt = Date.now() + SIMULATOR_PUSH_TIMEOUT;
+            const key = button.resultKey;
+            const report = (text) => {
+                if (button.resultKey === key) status.textContent = text;
+            };
+            pushing = true;
+            button.disabled = true;
+            report("正在导入…");
+            try {
+                const ack = await requestSharedReply(SIMULATOR_PUSH_KEY, {
+                    id, expiresAt, snapshot, target: result.gameInstanceId, characterId: result.gameCharacterId,
+                }, SIMULATOR_PUSH_ACK_KEY, value => value?.id === id, SIMULATOR_PUSH_TIMEOUT + 500);
+                report(!ack ? "未收到回执，请切回游戏核对后再试"
+                    : ack.ok ? `已导入 ${snapshot.selectedCharacterName}` : ack.message);
+            } catch (error) {
+                report("发送失败，请检查脚本是否已更新");
+                console.error("[ICTime] Simulator import failed.", error);
+            } finally {
+                pushing = false;
+                void renderFragmentTime();
+            }
+        };
         const excludedLootHrids = new Set(Array.isArray(savedExcludedLoot)
             ? savedExcludedLoot.filter((hrid) => typeof hrid === "string" && hrid.startsWith("/items/")) : []);
         let excludedLootSave = Promise.resolve();
@@ -843,7 +914,19 @@
                 card.style.cssText = "box-sizing:border-box;width:100%;min-width:0;padding:8px 10px;border:1px solid rgba(13,110,253,.36);border-left:3px solid #0d6efd;border-radius:6px;background:rgba(13,110,253,.055)";
                 const title = document.createElement("div");
                 title.textContent = "ICTime";
-                title.style.cssText = "color:#0a58ca;font-size:12px;font-weight:700;letter-spacing:.03em;margin-bottom:4px";
+                title.style.cssText = "display:flex;align-items:center;gap:8px;flex-wrap:wrap;color:#0a58ca;font-size:12px;font-weight:700;letter-spacing:.03em;margin-bottom:4px";
+                const feedback = document.createElement("span");
+                feedback.dataset.ictimePushStatus = "";
+                feedback.setAttribute("role", "status");
+                feedback.style.cssText = "flex:1;text-align:right;font-weight:400";
+                const push = document.createElement("button");
+                push.type = "button";
+                push.id = "ictime-import-to-game";
+                push.className = "btn btn-sm btn-outline-primary";
+                push.style.cssText = "margin-left:auto;padding:2px 8px;font-size:12px;white-space:nowrap";
+                push.textContent = "导入到游戏";
+                push.disabled = true;
+                title.append(feedback, push);
                 card.appendChild(title);
                 for (const [key, label] of [["fragment", "碎片耗时"], ["consumable", "消耗品耗时"], ["loot", "物资时间"], ["earned", "赚取时间"]]) {
                     const line = document.createElement("div");
@@ -865,7 +948,13 @@
                 headerRow.before(row);
             }
             const signature = getSimulatorFragmentSignature(snapshot);
-            const result = await sharedGetValue(getSimulatorSignatureTimeKey(signature), null);
+            const timeKey = getSimulatorSignatureTimeKey(signature);
+            if (watchedTimeKey !== timeKey) {
+                stopWatchingTime?.();
+                watchedTimeKey = timeKey;
+                stopWatchingTime = watchSharedValue(timeKey, () => renderFragmentTime());
+            }
+            const result = await sharedGetValue(timeKey, null);
             const invalidatedAt = Number(await sharedGetValue(SIMULATOR_RUN_INVALIDATED_AT_KEY, 0)) || 0;
             const currentSnapshot = captureCurrentSimulatorSnapshot() || lastBridgeSnapshot;
             if (renderRequest !== latestRenderRequest || getCurrentSimulatorCharacterName() !== characterName ||
@@ -908,6 +997,29 @@
             const lootText = isMatched ? formatSimulatorDuration(lootSeconds) : "—";
             const earnedSeconds = lootSeconds - durationSeconds - consumableSeconds;
             const showEarned = isMatched && earnedSeconds > 0;
+            const push = row.querySelector("#ictime-import-to-game");
+            const feedback = row.querySelector("[data-ictime-push-status]");
+            const target = currentResult?.gameInstanceId;
+            const resultKey = JSON.stringify([snapshot.dungeonName, snapshot.dungeonTier, character, consumableSeconds, lootSeconds, currentResult?.gameServer]);
+            if (push.resultKey !== resultKey) {
+                push.resultKey = resultKey;
+                if (feedback.textContent) feedback.textContent = "";
+            }
+            push.disabled = !target || !currentResult.gameCharacterId || pushing || isCapturing || !!pendingSimulatorRunContext;
+            push.title = target
+                ? `更新 ${currentResult.gameServer} 的 ${characterName} 对应的碎片或宝箱数据`
+                : "请打开同一角色的游戏页面，并确保两边都已更新 ICTime";
+            push.onclick = (event) => {
+                event.stopPropagation();
+                if (push.disabled || characterName !== getCurrentSimulatorCharacterName()) return;
+                void pushToGame({
+                    dungeonName: snapshot.dungeonName,
+                    dungeonTier: snapshot.dungeonTier,
+                    selectedCharacterName: characterName,
+                    characters: [character],
+                    panelTime: { durationSeconds, consumableSeconds, lootSeconds },
+                }, currentResult, push, feedback);
+            };
             const statusText = isMatched ? ""
                 : `等待 ${characterName} 的游戏端数据。请保持该角色的游戏页面打开；若久未更新，切过去停留片刻。`;
             if (fragmentValue.textContent !== fragmentText) fragmentValue.textContent = fragmentText;
@@ -1012,24 +1124,17 @@
             }, 150);
         };
 
-        const tick = async () => {
-            if (isCapturing) {
-                return;
-            }
-            const request = await sharedGetValue(SIMULATOR_IMPORT_REQUEST_KEY, null);
+        const tick = async (request) => {
+            request ??= await sharedGetValue(SIMULATOR_IMPORT_REQUEST_KEY, null);
             const requestedAt = Number(request?.requestedAt || 0);
-            if (!requestBaselineInitialized) {
-                lastHandledRequestAt = requestedAt;
-                requestBaselineInitialized = true;
-                return;
-            }
-            if (!requestedAt || requestedAt <= lastHandledRequestAt) {
+            if (isCapturing || !requestedAt || requestedAt <= lastHandledRequestAt) {
                 return;
             }
             isCapturing = true;
-            captureHoldUntil = Date.now() + 3000;
+            // Only legacy requests depend on the all-player snapshot staying in shared storage.
+            captureHoldUntil = request.characterName ? 0 : Date.now() + 3000;
             try {
-                const captured = await captureSimulatorSnapshot(requestedAt);
+                const captured = await captureSimulatorSnapshot(requestedAt, request.characterName);
                 if (!captured) captureHoldUntil = 0;
                 lastHandledRequestAt = requestedAt;
             } catch (error) {
@@ -1037,13 +1142,15 @@
                 console.error("[ICTime] Failed to capture simulator snapshot.", error);
             } finally {
                 isCapturing = false;
+                void renderFragmentTime();
             }
         };
         if (!isInventoryBattleSimulatorPage()) {
             installSimulatorPageBridge();
             window.addEventListener(SIMULATOR_SNAPSHOT_EVENT, handleBridgeSnapshot);
         }
-        setInterval(tick, 500);
+        const watchingRequests = watchSharedValue(SIMULATOR_IMPORT_REQUEST_KEY, tick);
+        setInterval(tick, watchingRequests ? 2000 : 250);
         setInterval(() => {
             queuePublish();
         }, 2000);
@@ -1091,7 +1198,7 @@
         return;
     }
 
-    window.__ICTIME_VERSION__ = "1.0.43-mod.3";
+    window.__ICTIME_VERSION__ = "1.0.56-mod.1";
     const previousController = window.__ICTIME_CONTROLLER__;
     if (previousController && typeof previousController.shutdown === "function") {
         previousController.shutdown();
@@ -1165,6 +1272,7 @@
         ["/items/bamboo_branch", "/items/bamboo_fabric"],
         ["/items/cocoon", "/items/silk_fabric"],
         ["/items/radiant_fiber", "/items/radiant_fabric"],
+        ["/items/ethereal_fiber", "/items/ethereal_fabric"],
         ["/items/rough_hide", "/items/rough_leather"],
         ["/items/reptile_hide", "/items/reptile_leather"],
         ["/items/gobo_hide", "/items/gobo_leather"],
@@ -1173,13 +1281,17 @@
     ]);
     const PROCESSING_SOURCE_ITEM_MAP = new Map(Array.from(PROCESSABLE_ITEM_MAP, ([source, product]) => [product, source]));
 
+    // Companion drops and their processed forms are listed for information only.
+    // Only the target's own processed form offsets its gathering cost.
     const SPECIAL_GATHERING_BYPRODUCTS = {
         "/items/eternal_milk": "/items/holy_milk",
         "/items/ancient_log": "/items/arcane_log",
+        "/items/ethereal_fiber": "/items/radiant_fiber",
     };
     const COVERED_GATHERING_ACTION_HRIDS = new Set([
         "/actions/milking/eternal_holy_cow",
         "/actions/woodcutting/ancient_arcane_tree",
+        "/actions/foraging/ethereal_radiant_fiber",
     ]);
 
     const ESSENCE_DECOMPOSE_RULES = {
@@ -1657,6 +1769,7 @@
         timeCalculatorTabPanel: null,
         timeCalculatorContainer: null,
         timeCalculatorEntries: [],
+        simulatorPanelTime: null,
         timeCalculatorLoadedCharacterId: null,
         autoShowTimePanel: false,
         gourmetScrollPermanent: false,
@@ -1848,7 +1961,9 @@
         Object.entries(MWITOOLS_ZH_ITEM_NAME_OVERRIDES).map(([hrid, name]) => [name, hrid])
     );
 
-    const REFINEMENT_SHARD_EXPECTED_COUNT_PER_CHEST = 1.875;
+    // Guaranteed 1–2 shards plus 5–10 extra at 3% in dungeons, 5% in the Labyrinth.
+    const REFINEMENT_SHARD_EXPECTED_COUNT_PER_CHEST = 1.725;
+    const LABYRINTH_SHARDS_PER_CHEST = 1.875;
 
     const DUNGEON_CHEST_CONFIG = {
         "/items/chimerical_chest": {
@@ -2060,8 +2175,7 @@
             const refinementReward = dungeon.rewardDropTable.find(({ itemHrid }) =>
                 itemHrid.endsWith("_refinement_chest") && loot[itemHrid]?.length);
             const refinementChest = refinementReward?.itemHrid;
-            const shardDrops = (loot[refinementChest] || []).filter(({ itemHrid }) => itemHrid.endsWith("_refinement_shard"));
-            const shardHrid = shardDrops[0]?.itemHrid;
+            const shardHrid = loot[refinementChest]?.find(({ itemHrid }) => itemHrid.endsWith("_refinement_shard"))?.itemHrid;
             const tokenHrid = loot[chestHrid].find(({ itemHrid }) =>
                 items[itemHrid]?.categoryHrid === "/item_categories/currency" && itemHrid.endsWith("_token"))?.itemHrid || "";
             const drops = loot[chestHrid].filter(({ itemHrid }) => itemHrid === tokenHrid ||
@@ -2076,8 +2190,7 @@
                 refinementReward,
                 refinementChestItemHrid: refinementChest || "",
                 refinementShardItemHrid: shardHrid || "",
-                refinementShardCountPerChest: shardDrops.filter((drop) => drop.itemHrid === shardHrid)
-                    .reduce((total, drop) => total + getExpectedDropCount(drop), 0),
+                refinementShardCountPerChest: REFINEMENT_SHARD_EXPECTED_COUNT_PER_CHEST,
                 drops,
             };
             catalog.normalChests.add(chestHrid);
@@ -2161,9 +2274,7 @@
         "/items/pathfinder_lodestone",
         "/items/pathseeker_lodestone",
     ]);
-    const LABYRINTH_SHOE_ZERO_ENHANCEMENT_MATERIAL_ITEM_HRIDS = new Set([
-        "/items/labyrinth_essence",
-    ]);
+    const LABYRINTH_ESSENCE_HRID = "/items/labyrinth_essence";
     const SUNSTONE_EQUIVALENT_GEM_HRIDS = new Set([
         "/items/pearl",
         "/items/amber",
@@ -2857,11 +2968,90 @@
         }
     }
 
+    // Keep the two regional servers separate. Only calculation inputs cross origins.
+    const isTestServer = location.hostname.startsWith("test.");
+    const liveProfileKey = "ICTime_LiveProfile_v1_" + location.hostname.replace(/^(test|www)\./, "");
+    let liveProfile = null;
+    let publishedCharacterId = 0;
+
+    function publishLiveProfile(data) {
+        const id = getCurrentCharacterId();
+        if (!id || !data.currentCharacterName || !state.itemDetailMap) return;
+        const skills = getContainerValues(data.characterSkillMap);
+        if (!skills.length || skills.some(skill => Number(skill.characterID) !== id)) return;
+        const items = getContainerValues(data.characterItemMap);
+        if (items.some(item => Number(item.characterID) !== id)) return;
+
+        // React Maps do not survive GM storage. Omit inventory quantities and unrelated settings.
+        const pick = (obj, keys) => Object.fromEntries(keys.filter(k => obj?.[k] != null).map(k => [k, obj[k]]));
+        const mapFields = (dict, keys) => Object.fromEntries(Object.entries(dict || {}).map(([key, value]) => [key, pick(value, keys)]));
+        const labyrinthFields = LABYRINTH_SETTING_CONSUMABLE_FIELDS.map(([field]) => field);
+        const caps = ["labyrinthTorchCap", "labyrinthShroudCap", "labyrinthBeaconCap"];
+        const dataForCalculation = {
+            characterSkillMap: Object.fromEntries(skills.map(({ skillHrid, level }) => [skillHrid, { skillHrid, level }])),
+            characterItemMap: items.filter(item => item.count > 0 && state.itemDetailMap?.[item.itemHrid]?.equipmentDetail)
+                .map(({ itemHrid, enhancementLevel }) => ({ itemHrid, enhancementLevel, count: 1 })),
+            characterItemByLocationMap: Object.fromEntries(getContainerValues(data.characterItemByLocationMap)
+                .map(item => [item.itemLocationHrid, pick(item, ["itemLocationHrid", "itemHrid", "enhancementLevel"])])),
+            characterLoadoutDict: mapFields(data.characterLoadoutDict, [
+                "id", "name", "actionTypeHrid", "isDefault", "useExactEnhancement", "wearableMap", "drinkItemHrids", "talismanIdMap",
+            ]),
+            characterTalismanMap: Object.fromEntries(getContainerValues(data.characterTalismanMap)
+                .map(item => [item.id, pick(item, ["slotIndex", "talismanTypeHrid", "modifiers"])])),
+            characterHouseRoomMap: mapFields(data.characterHouseRoomMap, ["level"]),
+            characterSetting: pick(data.characterSetting, labyrinthFields),
+            characterLabyrinth: pick(data.characterLabyrinth, [...caps, ...labyrinthFields.map(field =>
+                field.replace(/^labyrinth/, "").replace(/^./, c => c.toLowerCase()))]),
+            characterInfo: pick(data.characterInfo, caps),
+            actionTypeDrinkSlotsMap: Object.fromEntries(Object.entries(data.actionTypeDrinkSlotsMap || {})
+                .map(([type, slots]) => [type, slots.map(slot => pick(slot, ["itemHrid"]))])),
+            communityActionTypeBuffsDict: data.communityActionTypeBuffsDict || {},
+            houseActionTypeBuffsDict: data.houseActionTypeBuffsDict || {},
+            achievementActionTypeBuffsDict: data.achievementActionTypeBuffsDict || {},
+            mooPassActionTypeBuffsDict: data.mooPassActionTypeBuffsDict || {},
+            guildActionTypeBuffsDict: data.guildActionTypeBuffsDict || {},
+        };
+        const calculator = localStorage.getItem(getTimeCalculatorStorageKey(id));
+        publishedCharacterId = id;
+        void sharedSetValue(liveProfileKey, { id, name: data.currentCharacterName, data: dataForCalculation, calculator })
+            .catch(error => console.warn("[ICTime] Failed to save live character.", error));
+    }
+
+    async function syncLiveCalculator(id, calculator) {
+        // A settings edit in an older tab must never switch the selected character.
+        const profile = await sharedGetValue(liveProfileKey, null);
+        if (profile?.id !== id || profile.calculator === calculator || state.isShutDown) return;
+        await sharedSetValue(liveProfileKey, { ...profile, calculator });
+    }
+
+    function observeLiveProfile(signal) {
+        const apply = profile => {
+            if (signal.aborted || !profile?.name || !profile.data?.characterSkillMap || !profile.data.characterItemMap) return;
+            liveProfile = profile;
+            state.timeCalculatorLoadedCharacterId = null;
+            loadTimeCalculatorData();
+            if (state.detailPanel?.isConnected) hideIctimeDetailPanel();
+            if (!hydrateFromReactState()) return;
+            queueEnhancingRefresh();
+            queueAlchemyInferenceRefresh();
+        };
+        const stop = watchSharedValue(liveProfileKey, apply);
+        if (stop) signal.addEventListener("abort", stop, { once: true });
+        void sharedGetValue(liveProfileKey, null).then(profile => {
+            if (!liveProfile) apply(profile);
+        });
+    }
+
     function updateCharacterData(obj, { refreshTooltips = true } = {}) {
+        if (!isTestServer && publishedCharacterId !== getCurrentCharacterId()) {
+            runUiGuarded("publishLiveProfile", () => publishLiveProfile(obj));
+        }
+        // The test client still owns the session, recipes, item stats and action tables.
+        if (liveProfile) obj = { ...obj, ...liveProfile.data };
         Object.assign(state, obj);
         state.characterSkills = getContainerValues(obj.characterSkillMap);
         state.characterItems = getContainerValues(obj.characterItemMap);
-        const nextFp = computeCharacterCalcFingerprint(obj);
+        const nextFp = computeCharacterCalcFingerprint(obj) + (liveProfile ? `|lp:${liveProfile.id || ""}:${liveProfile.calculator || ""}` : "");
         if (nextFp !== state.lastCalcFingerprint) {
             state.lastCalcFingerprint = nextFp;
             clearCaches();
@@ -9640,7 +9830,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         if (!itemHrid) return false;
         if (itemHrid === "/items/coin") return true;
         if (typeof ZERO_TIME_COMBAT_ESSENCE_HRIDS !== "undefined" && ZERO_TIME_COMBAT_ESSENCE_HRIDS.has(itemHrid)) return true;
-        if (typeof LABYRINTH_SHOE_ZERO_ENHANCEMENT_MATERIAL_ITEM_HRIDS !== "undefined" && LABYRINTH_SHOE_ZERO_ENHANCEMENT_MATERIAL_ITEM_HRIDS.has(itemHrid)) return true;
+        if (typeof LABYRINTH_ESSENCE_HRID !== "undefined" && itemHrid === LABYRINTH_ESSENCE_HRID) return true;
         return false;
     }
 
@@ -11253,6 +11443,14 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         }
 
         bar.append(seg);
+        if (typeof isTestServer !== "undefined" && isTestServer && typeof liveProfile !== "undefined" && liveProfile?.name) {
+            const syncBadge = document.createElement("span");
+            syncBadge.style.cssText = "padding:3px 8px;border-radius:999px;font-size:11px;font-weight:600;border:1px solid rgba(245,183,74,0.45);background:rgba(245,183,74,0.12);color:#f5b74a;white-space:nowrap;";
+            syncBadge.textContent = isZh
+                ? `🧪 测试服（已同步正式服：${liveProfile.name}）`
+                : `🧪 Test (Live: ${liveProfile.name})`;
+            bar.appendChild(syncBadge);
+        }
         container.appendChild(bar);
     }
 
@@ -12061,8 +12259,8 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             (val) => setGourmetScrollPermanentEnabled(val)
         ));
         for (const [settingKey, labelText] of [
-            ["newGatheringRareScrollCoverage", isZh ? "稀有卷轴常驻：永恒神圣奶牛、远古奥秘树" : "Rare Scroll: Eternal Holy Cow & Ancient Arcane Tree"],
-            ["newGatheringTaskCoverage", isZh ? "任务加成覆盖：永恒神圣奶牛、远古奥秘树" : "Task bonuses: Eternal Holy Cow & Ancient Arcane Tree"],
+            ["newGatheringRareScrollCoverage", isZh ? "稀有卷轴常驻：永恒神圣奶牛、远古奥秘树、蜃景星云" : "Rare Scroll: Eternal Holy Cow, Ancient Arcane Tree & Mirage Nebula"],
+            ["newGatheringTaskCoverage", isZh ? "任务加成覆盖：永恒神圣奶牛、远古奥秘树、蜃景星云" : "Task bonuses: Eternal Holy Cow, Ancient Arcane Tree & Mirage Nebula"],
         ]) {
             bonusCard.appendChild(makeToggleRow(labelText, state[settingKey], "", (checked) => {
                 state[settingKey] = checked;
@@ -12499,8 +12697,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
 
     function getProcessingOutputOffsets(itemHrid, action, summary, getUnitSeconds) {
         if (!(summary.processingFraction > 0) || isProductionAction(action)) return [];
-        const sourceItemHrid = SPECIAL_GATHERING_BYPRODUCTS[itemHrid] || itemHrid;
-        const product = getProcessingProductDetail(action, sourceItemHrid, summary);
+        const product = getProcessingProductDetail(action, itemHrid, summary);
         if (!product) return [];
         const unitSeconds = getUnitSeconds(product.itemHrid);
         if (!(unitSeconds > 0) || !Number.isFinite(unitSeconds)) return [];
@@ -12548,14 +12745,14 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         if (!itemHrid || !targetItemHrid) {
             return false;
         }
-        const cacheKey = getItemTargetRelationCacheKey(itemHrid, targetItemHrid);
-        if (state.recipeDependencyCache.has(cacheKey)) return state.recipeDependencyCache.get(cacheKey);
-        const depends = scanRecipeDependencies(itemHrid, targetItemHrid);
-        state.recipeDependencyCache.set(cacheKey, depends);
-        return depends;
+        // One tea or ingredient is tested against many recipes in the same revision.
+        if (!state.recipeDependencyCache.has(itemHrid)) {
+            state.recipeDependencyCache.set(itemHrid, scanRecipeDependencies(itemHrid));
+        }
+        return state.recipeDependencyCache.get(itemHrid).has(targetItemHrid);
     }
 
-    function scanRecipeDependencies(itemHrid, targetItemHrid) {
+    function scanRecipeDependencies(itemHrid) {
         const pending = [itemHrid];
         const visited = new Set();
         while (pending.length > 0) {
@@ -12563,15 +12760,12 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             if (!currentItemHrid) {
                 continue;
             }
-            if (currentItemHrid === targetItemHrid) {
-                return true;
-            }
             if (visited.has(currentItemHrid)) {
                 continue;
             }
             visited.add(currentItemHrid);
             if (visited.size > 256) {
-                return false;
+                break;
             }
             const fixedDecomposeSourceItemHrid = FIXED_DECOMPOSE_SOURCE_RULES[currentItemHrid];
             if (fixedDecomposeSourceItemHrid) {
@@ -12588,11 +12782,8 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             }
             const essenceRule = ESSENCE_DECOMPOSE_RULES[currentItemHrid];
             if (essenceRule) {
-                for (const sourceItemHrid of getDecomposeSources(currentItemHrid).keys()) {
-                    if (visited.has(sourceItemHrid) || !isAllowedEssenceDecomposeSource(currentItemHrid, sourceItemHrid)) {
-                        continue;
-                    }
-                    pending.push(sourceItemHrid);
+                for (const [sourceItemHrid] of getAllowedDecomposeSources(currentItemHrid)) {
+                    if (!visited.has(sourceItemHrid)) pending.push(sourceItemHrid);
                 }
                 const decomposeActionTypeHrid = state.actionDetailMap?.["/actions/alchemy/decompose"]?.type || "/action_types/alchemy";
                 const decomposeTeaBuffs = getTeaBuffs(decomposeActionTypeHrid);
@@ -12634,7 +12825,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                 }
             }
         }
-        return false;
+        return visited;
     }
 
     function getItemTargetRelationCacheKey(itemHrid, targetItemHrid) {
@@ -12941,7 +13132,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     function calculateProcessingPair(itemHrid, action, stack) {
         const rawHrid = PROCESSING_SOURCE_ITEM_MAP.get(itemHrid) || itemHrid;
         const processedHrid = PROCESSABLE_ITEM_MAP.get(rawHrid);
-        if (!processedHrid || SPECIAL_GATHERING_BYPRODUCTS[rawHrid] ||
+        if (!processedHrid ||
             FIXED_DECOMPOSE_SOURCE_RULES[processedHrid] || FIXED_TRANSMUTE_SOURCE_RULES[processedHrid] ||
             FIXED_ATTACHED_RARE_TOOLTIP_SOURCE_RULES[processedHrid] || getGeneralShopPurchaseInfo(processedHrid)) return null;
         const otherHrid = itemHrid === rawHrid ? processedHrid : rawHrid;
@@ -13237,7 +13428,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                     }
                     return teaLeafFallbackPlan.totalSeconds;
                 }
-                if (itemHrid === "/items/coin" || LABYRINTH_SHOE_ZERO_ENHANCEMENT_MATERIAL_ITEM_HRIDS.has(itemHrid)) {
+                if (itemHrid === "/items/coin" || itemHrid === LABYRINTH_ESSENCE_HRID) {
                     state.itemFailureReasonCache.delete(itemHrid);
                     state.itemTimeCache.set(itemHrid, 0);
                     return 0;
@@ -13259,8 +13450,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                 if (pairedSeconds != null) return pairedSeconds;
             }
             const summary = getActionSummary(action);
-            const canOffsetProcessing = (PROCESSABLE_ITEM_MAP.has(itemHrid) || SPECIAL_GATHERING_BYPRODUCTS[itemHrid])
-                && !isProductionAction(action);
+            const canOffsetProcessing = PROCESSABLE_ITEM_MAP.has(itemHrid) && !isProductionAction(action);
             stack.add(itemHrid);
             const actionSeconds = summary.seconds;
             const outputCount = getEffectiveOutputCountPerAction(action, itemHrid, summary);
@@ -13510,12 +13700,10 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         if (buffKey && state.gemTransmuteBuffCache.has(buffKey)) return state.gemTransmuteBuffCache.get(buffKey);
         const revision = state.calculationRevision;
         const solution = runCalculationRequest("gem-transmute-plans", () => {
-            state.computingGemTransmuteTimePlans = true;
-            try {
-                return buildGemTransmuteTimePlans();
-            } finally {
-                state.computingGemTransmuteTimePlans = false;
-            }
+            const passes = iterateGemTransmuteTimePlans();
+            let step;
+            do { step = passes.next(); } while (!step.done);
+            return step.value;
         });
         if (buffKey && solution?.values && state.calculationRevision === revision) {
             state.gemTransmuteBuffCache.set(buffKey, solution);
@@ -13538,28 +13726,32 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         return plan || null;
     }
 
-    function buildGemTransmuteTimePlans() {
+    function* iterateGemTransmuteTimePlans() {
         const gemHrids = [...SUNSTONE_EQUIVALENT_GEM_HRIDS, SUNSTONE_HRID];
         const coupledMaterials = [...gemHrids, MIRROR_OF_PROTECTION_HRID, STAR_FRAGMENT_HRID, ENHANCING_ESSENCE_HRID];
         let assumedValues = coupledMaterials.map(() => 0);
-        const previousLabyrinthCalculation = state.computingLabyrinthRefinementInfo;
-        try {
-            // Reprice dependencies such as Alchemy Tea with the latest gem values.
-            // The linear solve below handles direct gem returns within each pass.
-            for (let iteration = 0; iteration < 32; iteration += 1) {
+        for (let iteration = 0; iteration < 32; iteration += 1) {
+            // Never leave temporary prices or recursion guards active between frames.
+            const previousLabyrinthCalculation = state.computingLabyrinthRefinementInfo;
+            const previousAssumptions = state.assumedMaterialSeconds;
+            let result;
+            try {
+                state.computingGemTransmuteTimePlans = true;
                 state.assumedMaterialSeconds = new Map(coupledMaterials.map((hrid, index) => [hrid, assumedValues[index]]));
                 state.computingLabyrinthRefinementInfo = false;
-                const result = useIsolatedCalculationCaches(() => solveGemTransmuteTimePlans(gemHrids));
-                if (!result.values) return result;
-                const nextValues = result.values.map((value) => Math.max(0, value));
-                if (nextValues.every((value, index) => Math.abs(value - assumedValues[index]) <= 1e-9 * Math.max(1, value))) {
-                    return result;
-                }
-                assumedValues = nextValues;
+                result = useIsolatedCalculationCaches(() => solveGemTransmuteTimePlans(gemHrids));
+            } finally {
+                state.assumedMaterialSeconds = previousAssumptions;
+                state.computingLabyrinthRefinementInfo = previousLabyrinthCalculation;
+                state.computingGemTransmuteTimePlans = false;
             }
-        } finally {
-            state.assumedMaterialSeconds = null;
-            state.computingLabyrinthRefinementInfo = previousLabyrinthCalculation;
+            if (!result.values) return result;
+            const nextValues = result.values.map((value) => Math.max(0, value));
+            if (nextValues.every((value, index) => Math.abs(value - assumedValues[index]) <= 1e-9 * Math.max(1, value))) {
+                return result;
+            }
+            assumedValues = nextValues;
+            yield;
         }
         return { failureReason: isZh ? "宝石与配方成本未能收敛" : "Gem and recipe costs did not converge" };
     }
@@ -14224,7 +14416,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         }
         state.itemFailureReasonCache.delete("/items/coin");
 
-        const sourceItemHrid = "/items/labyrinth_essence";
+        const sourceItemHrid = LABYRINTH_ESSENCE_HRID;
         const sourceItemDetail = state.itemDetailMap?.[sourceItemHrid];
         const coinifyAction = state.actionDetailMap?.["/actions/alchemy/coinify"];
         if (!sourceItemDetail) {
@@ -14317,7 +14509,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         if (isMissingDerivedRuntimeState()) {
             ensureRuntimeStateFresh();
         }
-        const sourceItemHrid = "/items/labyrinth_essence";
+        const sourceItemHrid = LABYRINTH_ESSENCE_HRID;
         const coinifyActionHrid = "/actions/alchemy/coinify";
         const sourceItemDetail = state.itemDetailMap?.[sourceItemHrid] || null;
         const coinifyAction = state.actionDetailMap?.[coinifyActionHrid] || null;
@@ -15023,7 +15215,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         const inputs = breakdown.teaComparisonInputs || breakdown.inputs || [];
         const inputPrices = new Map(inputs.map((input) => [input.itemHrid, input.secondsPerItem]));
         const outputPrices = new Map((breakdown.processingOffsets || []).map((offset) => [offset.itemHrid, offset.unitSeconds]));
-        const processedHrid = PROCESSABLE_ITEM_MAP.get(SPECIAL_GATHERING_BYPRODUCTS[itemHrid] || itemHrid);
+        const processedHrid = PROCESSABLE_ITEM_MAP.get(itemHrid);
         if (!isAlchemy && processedHrid && !outputPrices.has(processedHrid) &&
             candidates.some(({ hrid }) => state.itemDetailMap[hrid].consumableDetail.buffs.some((buff) => buff.typeHrid === "/buff_types/processing"))) {
             const seconds = calculateItemSeconds(processedHrid);
@@ -15481,9 +15673,6 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         }
         const itemDetail = state.itemDetailMap?.[sourceItemHrid];
         const action = findActionForItem(sourceItemHrid);
-        if (rule.type === "fixed_source") {
-            return sourceItemHrid === getConfiguredEssenceDecomposeSourceItemHrid(essenceHrid);
-        }
         if (rule.type === "raw_skill") {
             return Boolean(action && action.type === rule.actionTypeHrid && !isProductionAction(action));
         }
@@ -15501,6 +15690,18 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             );
         }
         return false;
+    }
+
+    function* getAllowedDecomposeSources(itemHrid) {
+        const sources = getDecomposeSources(itemHrid);
+        if (ESSENCE_DECOMPOSE_RULES[itemHrid]?.type === "fixed_source") {
+            const source = getConfiguredEssenceDecomposeSourceItemHrid(itemHrid);
+            if (sources.has(source)) yield [source, sources.get(source)];
+            return;
+        }
+        for (const pair of sources) {
+            if (isAllowedEssenceDecomposeSource(itemHrid, pair[0])) yield pair;
+        }
     }
 
     function getDecomposeSources(itemHrid) {
@@ -15604,7 +15805,8 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             teas.push({ itemHrid: teaItemHrid, totalSeconds });
         }
         const catalystSeconds = catalystItemHrid ? calculateItemSeconds(catalystItemHrid, sourceStack) : 0;
-        if (catalystItemHrid && (!Number.isFinite(catalystSeconds) || catalystSeconds <= 0)) {
+        // Transmutation credits can fully offset the prime catalyst when refinement shards are scarce.
+        if (catalystItemHrid && (!Number.isFinite(catalystSeconds) || catalystSeconds < 0)) {
             state.itemFailureReasonCache.set(itemHrid, getDependencyFailureReason(catalystItemHrid));
             return null;
         }
@@ -16098,10 +16300,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         const actionSummary = getActionSummary(decomposeAction);
         let best = null;
         let failureReason = "";
-        for (const [sourceItemHrid, match] of getDecomposeSources(itemHrid)) {
-            if (!isAllowedEssenceDecomposeSource(itemHrid, sourceItemHrid)) {
-                continue;
-            }
+        for (const [sourceItemHrid, match] of getAllowedDecomposeSources(itemHrid)) {
             const itemDetail = state.itemDetailMap[sourceItemHrid];
             const bulkMultiplier = Math.max(1, Number(itemDetail?.alchemyDetail?.bulkMultiplier || 1));
             const outputCount = Number(match.count || 0) * bulkMultiplier;
@@ -16247,15 +16446,16 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         }
         const dungeonMaterialPlan = getDungeonMaterialPlan(itemHrid);
         if (dungeonMaterialPlan) {
+            const formatExpected = getDungeonTimeCatalog().baseByShard[itemHrid] ? formatPreciseNumber : formatNumber;
             return [
                 isZh ? `宝箱${formatAutoDuration(dungeonMaterialPlan.chestSeconds)}` : `chest ${formatAutoDuration(dungeonMaterialPlan.chestSeconds)}`,
                 isZh ? `钥匙净耗${formatAutoDuration(dungeonMaterialPlan.netKeySeconds)}` : `net key cost ${formatAutoDuration(dungeonMaterialPlan.netKeySeconds)}`,
-                isZh ? `直掉${formatNumber(dungeonMaterialPlan.directExpected)}` : `drop ${formatNumber(dungeonMaterialPlan.directExpected)}`,
+                isZh ? `直掉${formatExpected(dungeonMaterialPlan.directExpected)}` : `drop ${formatExpected(dungeonMaterialPlan.directExpected)}`,
                 isZh ? `代币换算${formatNumber(dungeonMaterialPlan.shopExpected)}` : `shop ${formatNumber(dungeonMaterialPlan.shopExpected)}`,
                 ...(dungeonMaterialPlan.conversion?.targetCount > 0
                     ? [isZh ? `转化额外产出${formatPreciseNumber(dungeonMaterialPlan.conversion.targetCount)}` : `transmuted +${formatPreciseNumber(dungeonMaterialPlan.conversion.targetCount)}`]
                     : []),
-                isZh ? `总期望${formatNumber(dungeonMaterialPlan.totalExpected)}` : `exp ${formatNumber(dungeonMaterialPlan.totalExpected)}`,
+                isZh ? `总期望${formatExpected(dungeonMaterialPlan.totalExpected)}` : `exp ${formatExpected(dungeonMaterialPlan.totalExpected)}`,
             ].join(" | ");
         }
         const shopPurchaseTimeInfo = getGeneralShopPurchaseTimeInfo(itemHrid);
@@ -17295,7 +17495,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         const loadoutInput = loadoutContainer
             ? Array.from(loadoutContainer.querySelectorAll("input")).find((input) => /^\d+$/.test(String(input.value || "")))
             : null;
-        const loadout = getLoadoutById(Number(loadoutInput?.value || 0)) || resolveSkillingLoadout(ENHANCING_ACTION_TYPE).loadout;
+        const loadout = (!liveProfile && getLoadoutById(Number(loadoutInput?.value || 0))) || resolveSkillingLoadout(ENHANCING_ACTION_TYPE).loadout;
 
         return {
             panel,
@@ -17672,7 +17872,8 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         for (const cost of itemDetail.enhancementCosts || []) {
             if (!cost?.itemHrid) continue;
             const materialSeconds = calculateItemSeconds(cost.itemHrid);
-            const isZeroTimeEssence = ZERO_TIME_COMBAT_ESSENCE_HRIDS.has(cost.itemHrid);
+            const isZeroTimeEssence = ZERO_TIME_COMBAT_ESSENCE_HRIDS.has(cost.itemHrid) ||
+                (cost.itemHrid === LABYRINTH_ESSENCE_HRID && materialSeconds === 0);
             const canConvertTime = cost.itemHrid !== "/items/coin" && (isZeroTimeEssence || isResolvableItemSeconds(cost.itemHrid, materialSeconds));
             enhancementMaterialCounts.push({
                 itemHrid: cost.itemHrid,
@@ -17687,8 +17888,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                     materialSeconds <= 0 &&
                     !canConvertTime &&
                     !(isUniqueLifeEquipmentEnhancing && materialSeconds === 0) &&
-                    !(isLifeSkillCapeEnhancing && materialSeconds === 0) &&
-                    !(isLabyrinthShoeEnhancing && materialSeconds === 0 && LABYRINTH_SHOE_ZERO_ENHANCEMENT_MATERIAL_ITEM_HRIDS.has(cost.itemHrid))
+                    !(isLifeSkillCapeEnhancing && materialSeconds === 0)
                 )) {
                 state.itemFailureReasonCache.set(itemHrid, getDependencyFailureReason(cost.itemHrid));
                 return null;
@@ -17945,11 +18145,6 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
 
         const successNode = panel.querySelector('[class*="SkillActionDetail_successRate"] [class*="SkillActionDetail_value"]');
         const timeNode = panel.querySelector('[class*="SkillActionDetail_timeCost"] [class*="SkillActionDetail_value"]');
-        const successChance = parseUiPercent(successNode?.textContent || 0);
-        const actionSeconds = parseUiDurationSeconds(timeNode?.textContent || 0);
-        if (!Number.isFinite(successChance) || successChance <= 0 || !Number.isFinite(actionSeconds) || actionSeconds <= 0) {
-            return null;
-        }
         const transmuteAction = state.actionDetailMap?.["/actions/alchemy/transmute"];
         const actionSummary = transmuteAction ? getActionSummary(transmuteAction) : null;
         const efficiencyFraction = getAlchemyDecomposeEfficiencyFraction(sourceItemHrid, actionSummary);
@@ -17962,6 +18157,13 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         const catalystItemHrid = catalystElement
             ? (extractItemHridFromElement(catalystElement) || findItemHridByDisplayName(catalystElement.getAttribute("aria-label") || ""))
             : "";
+        const successChance = liveProfile
+            ? getAlchemyTransmuteSuccessChance(sourceItemHrid, actionSummary, catalystItemHrid)
+            : parseUiPercent(successNode?.textContent || 0);
+        const actionSeconds = liveProfile ? actionSummary?.seconds : parseUiDurationSeconds(timeNode?.textContent || 0);
+        if (!Number.isFinite(successChance) || successChance <= 0 || !Number.isFinite(actionSeconds) || actionSeconds <= 0) {
+            return null;
+        }
 
         const outputItems = parseAlchemyDropRows(panel, '[class*="SkillActionDetail_alchemyOutput"] [class*="SkillActionDetail_drop__"]', "output");
         const essenceDrops = parseAlchemyDropRows(panel, '[class*="SkillActionDetail_essenceDrops"] [class*="SkillActionDetail_drop__"]', "essence");
@@ -18331,7 +18533,15 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             useLabyrinthPhiloRoute: Boolean(nextSettings?.useLabyrinthPhiloRoute),
         };
         saveTimeCalculatorData();
-        queueTimeCalculatorRefresh();
+        const hours = state.timeCalculatorContainer?.querySelector("[data-ictime-mirror-labyrinth-hours]");
+        const floor = state.timeCalculatorContainer?.querySelector("[data-ictime-mirror-labyrinth-floor]");
+        if (hours) hours.value = String(state.mirrorTimeSettings.labyrinthHours);
+        if (floor) floor.value = String(state.mirrorTimeSettings.labyrinthFloor);
+        if (rareChainUiState.activeSubTab === "settings" && state.timeCalculatorContainer?.isConnected) {
+            renderTimeCalculatorPanel();
+        } else {
+            queueTimeCalculatorSummaryRefresh();
+        }
         refreshOpenTooltips();
     }
 
@@ -18391,13 +18601,15 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         const labyrinthSeconds = rawLabyrinthSeconds + configuredConsumables.totalSeconds;
         const completedFloor = Math.max(0, Number(settings.labyrinthFloor || 0) - 1);
         const refinementChestByFloor = [];
-        let refinementChestCount = 0;
+        // Sum in fifths so each exit adds exactly 1 + (floor - 6) / 5 expected chests.
+        let chestFifths = 0;
         for (let floor = 6; floor <= completedFloor; floor += 1) {
-            const count = Math.max(0, (floor - 4) / 2);
-            refinementChestByFloor.push({ floor, count });
-            refinementChestCount += count;
+            const fifths = 5 + (floor - 6);
+            refinementChestByFloor.push({ floor, count: fifths / 5 });
+            chestFifths += fifths;
         }
-        const refinementShardCount = refinementChestCount * 1.875;
+        const refinementChestCount = chestFifths / 5;
+        const refinementShardCount = refinementChestCount * LABYRINTH_SHARDS_PER_CHEST;
         if (!(labyrinthSeconds > 0) || !(refinementShardCount > 0)) return null;
         const shardSeconds = labyrinthSeconds / refinementShardCount;
         const refinementChestSeconds = labyrinthSeconds / refinementChestCount;
@@ -18612,7 +18824,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             [essenceHrid]: nextSourceItemHrid,
         };
         saveTimeCalculatorData();
-        rerenderTimeCalculatorPanel();
+        queueTimeCalculatorSummaryRefresh();
         refreshOpenTooltips();
         renderAlchemyTransmuteInference();
         renderEnhancingRecommendation();
@@ -18625,6 +18837,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         }
         state.timeCalculatorLoadedCharacterId = characterId;
         state.timeCalculatorEntries = [];
+        state.simulatorPanelTime = null;
         state.configuredTimeCalculatorEntryMap = null;
         state.autoShowTimePanel = false;
         state.gourmetScrollPermanent = false;
@@ -18635,12 +18848,13 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         state.detailPanelScalePercent = 100;
         state.timeCalculatorEssenceSourceItemHrids = { ...TIME_CALCULATOR_DEFAULT_ESSENCE_SOURCE_ITEM_HRIDS };
         state.mirrorTimeSettings = { ...MIRROR_TIME_DEFAULT_SETTINGS };
-        const raw = localStorage.getItem(getTimeCalculatorStorageKey(characterId));
+        const raw = liveProfile ? liveProfile.calculator : localStorage.getItem(getTimeCalculatorStorageKey(characterId));
         if (!raw) {
             return;
         }
         try {
             const parsed = JSON.parse(raw);
+            state.simulatorPanelTime = parsed?.simulatorPanelTime || null;
             state.autoShowTimePanel = parsed?.autoShowTimePanel === true;
             state.gourmetScrollPermanent = parsed?.gourmetScrollPermanent === true;
             state.radiantFabricThreadSource = parsed?.radiantFabricThreadSource === true;
@@ -18768,6 +18982,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             .filter((entry) => entry && isTimeCalculatorSupportedItem(entry.itemHrid));
         loadTimeCalculatorData();
         state.timeCalculatorEntries = entries;
+        state.simulatorPanelTime = null;
         saveTimeCalculatorData();
         rerenderTimeCalculatorPanel();
         refreshOpenTooltips();
@@ -18781,10 +18996,17 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     }
 
     function saveTimeCalculatorData(shouldClearDerivedCaches = true) {
+        if (isTestServer) {
+            state.configuredTimeCalculatorEntryMap = null;
+            if (shouldClearDerivedCaches) {
+                clearCaches();
+            }
+            return;
+        }
         const characterId = getCurrentCharacterId();
         state.timeCalculatorLoadedCharacterId = characterId;
         state.configuredTimeCalculatorEntryMap = null;
-        localStorage.setItem(getTimeCalculatorStorageKey(characterId), JSON.stringify({
+        const calculator = JSON.stringify({
             autoShowTimePanel: Boolean(state.autoShowTimePanel),
             gourmetScrollPermanent: Boolean(state.gourmetScrollPermanent),
             radiantFabricThreadSource: state.radiantFabricThreadSource,
@@ -18798,8 +19020,11 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             },
             mirrorTimeSettings: getMirrorTimeSettings(),
             mirrorTimeSettingsVersion: 1,
+            simulatorPanelTime: state.simulatorPanelTime,
             entries: state.timeCalculatorEntries.map((entry, index) => normalizeTimeCalculatorEntry(entry, index)).filter(Boolean),
-        }));
+        });
+        localStorage.setItem(getTimeCalculatorStorageKey(characterId), calculator);
+        void syncLiveCalculator(characterId, calculator).catch(error => console.warn("[ICTime] Failed to sync settings.", error));
         if (shouldClearDerivedCaches) {
             clearCaches();
         }
@@ -18843,7 +19068,8 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         if (state.autoShowTimePanel === nextValue) return;
         state.autoShowTimePanel = nextValue;
         saveTimeCalculatorData(false);
-        rerenderTimeCalculatorPanel();
+        const input = state.timeCalculatorContainer?.querySelector("[data-ictime-auto-show-time-panel]");
+        if (input) input.checked = nextValue;
         if (!nextValue) hideIctimeDetailPanel();
         refreshOpenTooltips();
     }
@@ -18874,7 +19100,8 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             state.detailPanel.style.transform = `scale(${nextValue / 100})`;
             positionIctimeDetailPanel(state.detailPanel, state.activeDetailTooltip);
         }
-        rerenderTimeCalculatorPanel();
+        const select = state.timeCalculatorContainer?.querySelector("[data-ictime-detail-panel-scale]");
+        if (select) select.value = String(nextValue);
     }
 
     function setGourmetScrollPermanentEnabled(enabled) {
@@ -18883,7 +19110,9 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         if (state.gourmetScrollPermanent === nextValue) return;
         state.gourmetScrollPermanent = nextValue;
         saveTimeCalculatorData(true);
-        rerenderTimeCalculatorPanel();
+        const input = state.timeCalculatorContainer?.querySelector("[data-ictime-gourmet-scroll-permanent]");
+        if (input) input.checked = nextValue;
+        queueTimeCalculatorSummaryRefresh();
         refreshOpenTooltips();
     }
 
@@ -19216,16 +19445,17 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         return activeCharacterLabel || "";
     }
 
-    async function publishSimulatorFragmentTime() {
+    async function publishSimulatorFragmentTime(snapshot) {
         if (state.isShutDown || !state.itemDetailMap || !state.actionDetailMap) return;
+        if (snapshot === undefined) snapshot = await sharedGetValue(SIMULATOR_IMPORT_STORAGE_KEY, null);
+        if (!snapshot?.characters?.length || !state.currentCharacterName) return;
         const invalidatedAt = Number(await sharedGetValue(SIMULATOR_RUN_INVALIDATED_AT_KEY, 0)) || 0;
         if (state.simulatorFragmentTimeInvalidatedAt !== invalidatedAt) {
             state.simulatorFragmentTimeInvalidatedAt = invalidatedAt;
             state.simulatorFragmentTimeSignature = "";
             state.simulatorFragmentTimeComputedAt = 0;
         }
-        const snapshot = await sharedGetValue(SIMULATOR_IMPORT_STORAGE_KEY, null);
-        if (!snapshot?.characters?.length || !state.currentCharacterName) return;
+        if (invalidatedAt && Number(snapshot.capturedAt || 0) < invalidatedAt) return;
         const characterName = getCurrentCharacterName();
         const matched = snapshot.characters.find((entry) =>
             normalizeCharacterName(entry.name) === normalizeCharacterName(characterName));
@@ -19234,7 +19464,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         if (!signature || (signature === state.simulatorFragmentTimeSignature &&
             Date.now() - state.simulatorFragmentTimeComputedAt < 10000)) return;
         const cached = await sharedGetValue(getSimulatorSignatureTimeKey(signature), null);
-        if (cached?.signature === signature && cached.gameCharacterName === characterName &&
+        if (cached?.signature === signature && cached.gameInstanceId === instanceId && cached.gameCharacterName === characterName &&
             (!invalidatedAt || Number(cached.sourceCapturedAt || 0) >= invalidatedAt) &&
             Date.now() - Number(cached.computedAt || 0) < 10000) return;
         const selectedName = String(snapshot.selectedCharacterName || snapshot.characters[0]?.name || "").trim();
@@ -19260,6 +19490,9 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         const result = {
             signature,
             status: "matched",
+            gameInstanceId: instanceId,
+            gameServer: location.hostname,
+            gameCharacterId: getCurrentCharacterId(),
             characterName: matched.name,
             gameCharacterName: characterName,
             sourceCapturedAt: Number(snapshot.capturedAt || 0),
@@ -19429,30 +19662,43 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
 
     async function importFromSimulatorSnapshot() {
         ensureRuntimeStateFresh(true, { refreshTooltips: false });
-        const previousSnapshot = await sharedGetValue(SIMULATOR_IMPORT_STORAGE_KEY, null);
+        const characterName = getCurrentCharacterName();
+        const characterId = getCurrentCharacterId();
         const requestAt = Date.now();
-        await sharedSetValue(SIMULATOR_IMPORT_REQUEST_KEY, { requestedAt: requestAt });
-        let snapshot = null;
-        const startedAt = Date.now();
-        while (Date.now() - startedAt < 12000) {
-            const response = await sharedGetValue(SIMULATOR_IMPORT_RESPONSE_KEY, null);
-            if (response?.importRequestedAt === requestAt && response?.characters?.length) {
-                snapshot = response;
-                break;
+        const response = await requestSharedReply(SIMULATOR_IMPORT_REQUEST_KEY,
+            { requestedAt: requestAt, characterName }, SIMULATOR_IMPORT_RESPONSE_KEY,
+            value => value?.importRequestedAt === requestAt && value.characters?.length, 12000);
+        const snapshot = response || await sharedGetValue(SIMULATOR_IMPORT_STORAGE_KEY, null);
+        if (state.isShutDown || getCurrentCharacterId() !== characterId || getCurrentCharacterName() !== characterName) return false;
+        return applySimulatorSnapshot(snapshot);
+    }
+
+    let lastSimulatorPushId = "";
+    async function receiveSimulatorPush(request) {
+        if (request === undefined) request = await sharedGetValue(SIMULATOR_PUSH_KEY, null);
+        if (state.isShutDown || request?.target !== instanceId || !request.id ||
+            request.id === lastSimulatorPushId || !(request.expiresAt > Date.now())) return;
+        lastSimulatorPushId = request.id;
+        const { id, snapshot } = request;
+        let ok = false;
+        let message = "当前结果没有可导入的钥匙碎片或副本宝箱";
+        try {
+            ensureRuntimeStateFresh(true, { refreshTooltips: false });
+            const name = state.currentCharacterName;
+            if (!name || !request.characterId || request.characterId !== getCurrentCharacterId() || name !== snapshot?.selectedCharacterName ||
+                snapshot.characters?.length !== 1 || snapshot.characters[0].name !== name) {
+                message = "游戏角色已切换，请重新匹配";
+            } else {
+                ok = applySimulatorSnapshot(snapshot);
             }
-            const candidate = await sharedGetValue(SIMULATOR_IMPORT_STORAGE_KEY, null);
-            if (candidate?.characters?.length) {
-                snapshot = candidate;
-            }
-            if (candidate?.importRequestedAt === requestAt && candidate?.characters?.length) {
-                snapshot = candidate;
-                break;
-            }
-            await new Promise((resolve) => setTimeout(resolve, 250));
+        } catch (error) {
+            message = "游戏端导入失败，请检查时间计算面板";
+            console.error("[ICTime] Failed to import simulator result.", error);
         }
-        if ((!snapshot?.characters?.length) && previousSnapshot?.characters?.length) {
-            snapshot = previousSnapshot;
-        }
+        await sharedSetValue(SIMULATOR_PUSH_ACK_KEY, { id, ok, message });
+    }
+
+    function applySimulatorSnapshot(snapshot) {
         state.lastSimulatorImportSnapshot = snapshot;
         if (!snapshot?.characters?.length) {
             return false;
@@ -19464,6 +19710,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         if (!matched) {
             return false;
         }
+        loadTimeCalculatorData();
         const { foods, drinks } = buildSimulatorConsumables(matched.consumables);
         let importedCount = 0;
         const chestItemHrid = mappedChestItemHrid || (matched.nonRandomDrops || []).map((drop) => {
@@ -19532,8 +19779,16 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         if (!importedCount) {
             return false;
         }
+        const panelTime = snapshot.panelTime;
+        state.simulatorPanelTime = panelTime?.durationSeconds > 0 ? {
+            activity: snapshot.dungeonName,
+            durationSeconds: panelTime.durationSeconds,
+            consumableSeconds: panelTime.consumableSeconds,
+            lootSeconds: panelTime.lootSeconds,
+        } : null;
         saveTimeCalculatorData();
         rerenderTimeCalculatorPanel();
+        refreshOpenTooltips();
         return true;
     }
 
@@ -19854,7 +20109,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         }
     }
 
-    function createTimeCalculatorSearchControl(options, placeholderText, addButtonText, onAdd, config = {}) {
+    function createTimeCalculatorSearchControl(loadOptions, placeholderText, addButtonText, onAdd, config = {}) {
         const {
             getDraftValue = () => "",
             setDraftValue = () => {},
@@ -19903,7 +20158,9 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         searchResults.style.left = "4px";
         searchResults.style.top = "36px";
 
-        const optionMap = new Map(options.map((option) => [option.itemName, option]));
+        let options;
+        const getOptions = () => (options ??= loadOptions());
+        searchResults.className = "ictime-timecalc-search-results";
         const hideResults = () => {
             searchResults.style.display = "none";
         };
@@ -19943,11 +20200,12 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             searchResults.style.display = filteredOptions.length ? "block" : "none";
         };
         const triggerAdd = () => {
-            const option = optionMap.get(input.value.trim()) || null;
+            const name = input.value.trim();
+            const option = getOptions().findLast(item => item.itemName === name);
             if (!option?.itemHrid) {
                 return;
             }
-            onAdd(option.itemHrid);
+            onAdd(option.itemHrid, option);
             input.value = "";
             setDraftValue("");
             hideResults();
@@ -19959,7 +20217,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             }, 0);
             const searchTerm = input.value.toLowerCase().trim();
             if (searchTerm.length >= 1) {
-                const filtered = options.filter((option) => option.itemName.toLowerCase().includes(searchTerm));
+                const filtered = getOptions().filter((option) => option.itemName.toLowerCase().includes(searchTerm));
                 populateResults(filtered);
             }
         });
@@ -19970,7 +20228,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                 hideResults();
                 return;
             }
-            const filtered = options.filter((option) => option.itemName.toLowerCase().includes(searchTerm));
+            const filtered = getOptions().filter((option) => option.itemName.toLowerCase().includes(searchTerm));
             populateResults(filtered);
         });
         input.addEventListener("keydown", (event) => {
@@ -19981,12 +20239,6 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                 hideResults();
             }
         });
-        document.addEventListener("click", (event) => {
-            if (!wrapper.contains(event.target)) {
-                hideResults();
-            }
-        });
-
         wrapper.appendChild(input);
         wrapper.appendChild(addButton);
         wrapper.appendChild(searchResults);
@@ -20041,9 +20293,12 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         rateInput.style.width = "88px";
         rateInput.title = isZh ? "每小时消耗数量" : "Per-hour consumption";
         const commitRateInput = () => {
-            item.perHour = Math.max(0, Number(rateInput.value || 0));
+            const next = parseNonNegativeDecimal(rateInput.value);
+            rateInput.value = String(next);
+            if (item.perHour === next) return;
+            item.perHour = next;
             saveTimeCalculatorData();
-            rerenderTimeCalculatorPanel();
+            queueTimeCalculatorSummaryRefresh();
         };
         rateInput.addEventListener("change", commitRateInput);
         rateInput.addEventListener("blur", commitRateInput);
@@ -20071,6 +20326,80 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         });
         row.appendChild(removeButton);
         return row;
+    }
+
+    function renderTimeCalculatorSummary(card, summary) {
+        card.dataset.summaryRevision = String(state.calculationRevision);
+        const isDrop = summary.itemType === "combat_drop";
+        const label = isDrop ? (isZh ? "单个耗时" : "Time per item")
+            : summary.itemType === "refinement_chest" ? (isZh ? "获得一个精炼箱子耗时" : "Time per refinement chest")
+            : (isZh ? "获得一个宝箱耗时" : "Time per chest");
+        const headline = card.querySelector(".ictime-timecalc-unit");
+        const text = summary.failureReason || `${label}: ${formatAutoDuration(summary.secondsPerChest)}`;
+        if (headline.textContent !== text) headline.textContent = text;
+        const detail = card.querySelector(".ictime-timecalc-breakdown");
+        if (!detail) return;
+        const lines = [
+            isDrop ? `${isZh ? "单个耗时" : "Time/item"}: ${formatAutoDuration(summary.secondsPerChest)}`
+                : `${isZh ? "地牢钥匙时间" : "Entry key time"}: ${formatAutoDuration(summary.dungeonEntryKeyContributionSeconds || 0)}`,
+            `${isZh ? "食物时间" : "Food time"}: ${formatAutoDuration(isDrop ? summary.foodSeconds : summary.foodContributionSeconds || 0)}`,
+            `${isZh ? "饮料时间" : "Drink time"}: ${formatAutoDuration(isDrop ? summary.drinkSeconds : summary.drinkContributionSeconds || 0)}`,
+        ].join("\n");
+        if (detail.textContent !== lines) detail.textContent = lines;
+    }
+
+    let summaryTimer = 0;
+    let summaryFrame = 0;
+    function cancelTimeCalculatorSummaryRefresh() {
+        clearTimeout(summaryTimer);
+        cancelAnimationFrame(summaryFrame);
+        summaryTimer = summaryFrame = 0;
+    }
+
+    function queueTimeCalculatorSummaryRefresh() {
+        cancelTimeCalculatorSummaryRefresh();
+        const host = state.timeCalculatorContainer?.querySelector(".ictime-timecalc-entries");
+        if (!host?.isConnected || state.isShutDown) return;
+        // Coalesce rapid changes and keep the controls, focus and scroll position intact.
+        summaryTimer = setTimeout(() => {
+            summaryTimer = 0;
+            const entries = new Map(state.timeCalculatorEntries.map(entry => [entry.id, entry]));
+            const cards = Array.from(host.children);
+            let revision = state.calculationRevision;
+            let passes = iterateGemTransmuteTimePlans();
+            let index = 0;
+            const refreshBatch = () => {
+                summaryFrame = 0;
+                if (state.isShutDown || !host.isConnected) return;
+                const start = performance.now();
+                if (revision !== state.calculationRevision) {
+                    revision = state.calculationRevision;
+                    passes = iterateGemTransmuteTimePlans();
+                    index = 0;
+                }
+                // The first chest can require the entire gem solve. Warm only a previously
+                // used dependency, and only publish the completed result for this revision.
+                while (host.dataset.usesGemPrices && !state.calculationRequestCache.has("gem-transmute-plans")) {
+                    const step = passes.next();
+                    if (step.done && revision === state.calculationRevision) {
+                        state.calculationRequestCache.set("gem-transmute-plans", { result: step.value });
+                    }
+                    if (revision !== state.calculationRevision || performance.now() - start >= 5) {
+                        summaryFrame = requestAnimationFrame(refreshBatch);
+                        return;
+                    }
+                }
+                while (index < cards.length) {
+                    const card = cards[index++];
+                    const entry = entries.get(card.dataset.entryId);
+                    if (!entry || !card.isConnected) continue;
+                    renderTimeCalculatorSummary(card, getTimeCalculatorEntrySummary(entry));
+                    if (performance.now() - start >= 5) break;
+                }
+                if (index < cards.length) summaryFrame = requestAnimationFrame(refreshBatch);
+            };
+            summaryFrame = requestAnimationFrame(refreshBatch);
+        }, 120);
     }
 
     function createTimeCalculatorEntryCard(entry) {
@@ -20121,27 +20450,13 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         headerButtons.appendChild(dragHandle);
 
         const toggleButton = document.createElement("button");
-        toggleButton.textContent = entry.collapsed
-            ? (isZh ? "展开" : "Expand")
-            : (isZh ? "折叠" : "Collapse");
+        toggleButton.type = "button";
         toggleButton.style.background = "#4a4c6a";
         toggleButton.style.color = "#ffffff";
         toggleButton.style.border = "none";
         toggleButton.style.borderRadius = "4px";
         toggleButton.style.padding = "4px 8px";
         toggleButton.style.cursor = "pointer";
-        toggleButton.textContent = entry.collapsed
-            ? (isZh ? "\u5c55\u5f00" : "Expand")
-            : (isZh ? "\u6298\u53e0" : "Collapse");
-        toggleButton.addEventListener("click", () => {
-            entry.collapsed = !entry.collapsed;
-            saveTimeCalculatorData(false);
-            if (card.isConnected) {
-                card.replaceWith(createTimeCalculatorEntryCard(entry));
-                return;
-            }
-            rerenderTimeCalculatorPanel();
-        });
         headerButtons.appendChild(toggleButton);
 
         const removeButton = document.createElement("button");
@@ -20165,49 +20480,56 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         collapsedSummary.style.fontSize = "0.82rem";
         collapsedSummary.style.lineHeight = "1.35";
         collapsedSummary.style.textAlign = "left";
-        collapsedSummary.textContent = summary.itemType === "combat_drop"
-            ? `${isZh ? "获得一个耗时" : "Time per item"}：${formatAutoDuration(summary.secondsPerChest)}`
-            : `${isZh ? "获得一个耗时" : "Time per chest"}：${formatAutoDuration(summary.secondsPerChest)}`;
+        collapsedSummary.className = "ictime-timecalc-unit";
         card.appendChild(collapsedSummary);
-        /*
-        collapsedSummary.textContent = summary.itemType === "combat_drop"
-            ? `${isZh ? "鑾峰緱涓€涓€楁椂" : "Time per item"}锛?{formatAutoDuration(summary.secondsPerChest)}`
-            : summary.itemType === "refinement_chest"
-                ? `${isZh ? "鑾峰緱涓€涓簿鐐煎疂绠辨椂闂? : "Time per refinement chest"}锛?{formatAutoDuration(summary.secondsPerChest)}`
-                : `${isZh ? "鑾峰緱涓€涓€楁椂" : "Time per chest"}锛?{formatAutoDuration(summary.secondsPerChest)}`;
 
-        */
-        collapsedSummary.textContent = summary.itemType === "combat_drop"
-            ? `Time per item: ${formatAutoDuration(summary.secondsPerChest)}`
-            : summary.itemType === "refinement_chest"
-                ? `Time per refinement chest: ${formatAutoDuration(summary.secondsPerChest)}`
-                : `Time per chest: ${formatAutoDuration(summary.secondsPerChest)}`;
-        collapsedSummary.textContent = summary.itemType === "combat_drop"
-            ? `${isZh ? "\u5355\u4e2a\u8017\u65f6" : "Time per item"}: ${formatAutoDuration(summary.secondsPerChest)}`
-            : summary.itemType === "refinement_chest"
-                ? `${isZh ? "\u83b7\u5f97\u4e00\u4e2a\u7cbe\u70bc\u7bb1\u5b50\u8017\u65f6" : "Time per refinement chest"}: ${formatAutoDuration(summary.secondsPerChest)}`
-                : `${isZh ? "\u83b7\u5f97\u4e00\u4e2a\u5b9d\u7bb1\u8017\u65f6" : "Time per chest"}: ${formatAutoDuration(summary.secondsPerChest)}`;
-        if (summary.failureReason) collapsedSummary.textContent = summary.failureReason;
+        // Keep both summaries current even while the editor is collapsed.
+        const details = document.createElement("div");
+        const summaryBlock = document.createElement("div");
+        summaryBlock.className = "ictime-timecalc-breakdown";
+        summaryBlock.style.cssText = "margin-top:8px;font-size:.78rem;line-height:1.35;text-align:left;white-space:pre-line";
+        details.appendChild(summaryBlock);
+        card.appendChild(details);
+        renderTimeCalculatorSummary(card, summary);
 
-        if (entry.collapsed) {
-            return card;
-        }
+        let editorCreated = false;
+        const syncExpanded = () => {
+            if (!entry.collapsed && !editorCreated) {
+                populateTimeCalculatorEditor(details, entry, summary.itemType);
+                editorCreated = true;
+            }
+            details.hidden = entry.collapsed;
+            toggleButton.setAttribute("aria-expanded", String(!entry.collapsed));
+            toggleButton.textContent = entry.collapsed
+                ? (isZh ? "展开" : "Expand")
+                : (isZh ? "折叠" : "Collapse");
+        };
+        syncExpanded();
+        toggleButton.addEventListener("click", () => {
+            entry.collapsed = !entry.collapsed;
+            syncExpanded();
+            saveTimeCalculatorData(false);
+            if (card.dataset.summaryRevision !== String(state.calculationRevision) && !summaryTimer && !summaryFrame) {
+                queueTimeCalculatorSummaryRefresh();
+            }
+        });
+        return card;
+    }
 
+    function populateTimeCalculatorEditor(details, entry, itemType) {
+        const fields = document.createDocumentFragment();
         const timeRow = document.createElement("div");
         timeRow.style.display = "flex";
         timeRow.style.alignItems = "center";
         timeRow.style.gap = "6px";
         timeRow.style.marginTop = "8px";
         timeRow.style.textAlign = "left";
-        card.appendChild(timeRow);
+        fields.appendChild(timeRow);
 
         const timeLabel = document.createElement("div");
-        timeLabel.textContent = summary.itemType === "combat_drop"
+        timeLabel.textContent = itemType === "combat_drop"
             ? (isZh ? "24小时产量" : "24h yield")
             : (isZh ? "单次地牢时间(分钟)" : "Dungeon time (min)");
-        timeLabel.textContent = summary.itemType === "combat_drop"
-            ? (isZh ? "24\u5c0f\u65f6\u4ea7\u91cf" : "24h yield")
-            : (isZh ? "\u5355\u6b21\u5730\u7262\u65f6\u95f4(\u5206\u949f)" : "Dungeon time (min)");
         timeLabel.style.flex = "1";
         timeRow.appendChild(timeLabel);
 
@@ -20216,37 +20538,26 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         timeInput.min = "0";
         timeInput.step = "any";
         timeInput.inputMode = "decimal";
-        timeInput.value = String(parseNonNegativeDecimal(summary.itemType === "combat_drop" ? entry.quantityPer24h || 0 : entry.runMinutes || 0));
+        const timeField = itemType === "combat_drop" ? "quantityPer24h" : "runMinutes";
+        timeInput.value = String(parseNonNegativeDecimal(entry[timeField]));
         timeInput.style.background = "#dde2f8";
         timeInput.style.color = "#000000";
         timeInput.style.border = "none";
         timeInput.style.borderRadius = "4px";
         timeInput.style.padding = "4px";
         timeInput.style.width = "96px";
-        let lastCommittedTimeValue = timeInput.value;
         const commitTimeInput = () => {
-            if (summary.itemType === "combat_drop") {
-                entry.quantityPer24h = parseNonNegativeDecimal(timeInput.value);
-            } else {
-                entry.runMinutes = parseNonNegativeDecimal(timeInput.value);
-            }
-            timeInput.value = String(summary.itemType === "combat_drop" ? entry.quantityPer24h : entry.runMinutes);
-            lastCommittedTimeValue = timeInput.value;
+            const next = parseNonNegativeDecimal(timeInput.value);
+            if (entry[timeField] === next) return;
+            entry[timeField] = next;
             saveTimeCalculatorData();
-            if (document.activeElement === timeInput) {
-                state.timeCalculatorRefreshPending = true;
-            } else {
-                rerenderTimeCalculatorPanel();
-            }
+            queueTimeCalculatorSummaryRefresh();
         };
         timeInput.addEventListener("input", commitTimeInput);
-        timeInput.addEventListener("change", () => {
-            commitTimeInput();
-            rerenderTimeCalculatorPanel();
-        });
+        timeInput.addEventListener("change", commitTimeInput);
         timeInput.addEventListener("blur", () => {
             commitTimeInput();
-            rerenderTimeCalculatorPanel();
+            timeInput.value = String(entry[timeField]);
         });
         timeInput.addEventListener("keydown", (event) => {
             if (event.key === "Enter") {
@@ -20256,14 +20567,14 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         });
         timeRow.appendChild(timeInput);
 
-        if (summary.itemType === "chest" || summary.itemType === "refinement_chest") {
+        if (itemType === "chest" || itemType === "refinement_chest") {
             const partyRow = document.createElement("div");
             partyRow.style.display = "flex";
             partyRow.style.alignItems = "center";
             partyRow.style.gap = "6px";
             partyRow.style.marginTop = "8px";
             partyRow.style.textAlign = "left";
-            card.appendChild(partyRow);
+            fields.appendChild(partyRow);
 
             const partyLabel = document.createElement("div");
             partyLabel.textContent = isZh ? "\u4eba\u6570" : "Party size";
@@ -20286,19 +20597,19 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             partySelect.addEventListener("change", () => {
                 entry.partyCount = normalizeDungeonPartyCount(partySelect.value || 5);
                 saveTimeCalculatorData();
-                rerenderTimeCalculatorPanel();
+                queueTimeCalculatorSummaryRefresh();
             });
             partyRow.appendChild(partySelect);
         }
 
-        if (summary.itemType === "refinement_chest") {
+        if (itemType === "refinement_chest") {
             const tierRow = document.createElement("div");
             tierRow.style.display = "flex";
             tierRow.style.alignItems = "center";
             tierRow.style.gap = "6px";
             tierRow.style.marginTop = "8px";
             tierRow.style.textAlign = "left";
-            card.appendChild(tierRow);
+            fields.appendChild(tierRow);
 
             const tierLabel = document.createElement("div");
             tierLabel.textContent = isZh ? "\u5730\u7262T\u7b49\u7ea7" : "Dungeon tier";
@@ -20324,65 +20635,16 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             tierSelect.addEventListener("change", () => {
                 entry.dungeonTier = normalizeDungeonTier(tierSelect.value || 1);
                 saveTimeCalculatorData();
-                rerenderTimeCalculatorPanel();
+                queueTimeCalculatorSummaryRefresh();
             });
             tierRow.appendChild(tierSelect);
         }
 
-        const summaryBlock = document.createElement("div");
-        summaryBlock.style.marginTop = "8px";
-        summaryBlock.style.fontSize = "0.78rem";
-        summaryBlock.style.lineHeight = "1.35";
-        summaryBlock.style.textAlign = "left";
-        summaryBlock.innerHTML = summary.itemType === "combat_drop"
-            ? [
-                `${isZh ? "单碎片时间" : "Time/item"}：${formatAutoDuration(summary.secondsPerChest)}`,
-                `${isZh ? "食物时间" : "Food time"}：${formatAutoDuration(summary.foodSeconds)}`,
-                `${isZh ? "饮料时间" : "Drink time"}：${formatAutoDuration(summary.drinkSeconds)}`,
-            ].join("<br>")
-            : [
-                `${isZh ? "单次总时间" : "Total/run"}：${formatAutoDuration(summary.totalSeconds)}`,
-                `${isZh ? "单箱时间" : "Time/chest"}：${formatAutoDuration(summary.secondsPerChest)}`,
-                `${isZh ? "地牢钥匙时间" : "Entry key time"}：${formatAutoDuration(summary.dungeonEntryKeySeconds)}`,
-                `${isZh ? "食物时间" : "Food time"}：${formatAutoDuration(summary.foodSeconds)}`,
-                `${isZh ? "饮料时间" : "Drink time"}：${formatAutoDuration(summary.drinkSeconds)}`,
-            ].join("<br>");
-        card.appendChild(summaryBlock);
-        summaryBlock.innerHTML = summary.itemType === "combat_drop"
-            ? [
-                `${isZh ? "\u5355\u4e2a\u8017\u65f6" : "Time/item"}: ${formatAutoDuration(summary.secondsPerChest)}`,
-                `${isZh ? "\u98df\u7269\u65f6\u95f4" : "Food time"}: ${formatAutoDuration(summary.foodSeconds)}`,
-                `${isZh ? "\u996e\u6599\u65f6\u95f4" : "Drink time"}: ${formatAutoDuration(summary.drinkSeconds)}`,
-            ].join("<br>")
-            : [
-                `${isZh ? "\u5730\u7262\u94a5\u5319\u65f6\u95f4" : "Entry key time"}: ${formatAutoDuration(summary.dungeonEntryKeyContributionSeconds || 0)}`,
-                `${isZh ? "\u98df\u7269\u65f6\u95f4" : "Food time"}: ${formatAutoDuration(summary.foodContributionSeconds || 0)}`,
-                `${isZh ? "\u996e\u6599\u65f6\u95f4" : "Drink time"}: ${formatAutoDuration(summary.drinkContributionSeconds || 0)}`,
-            ].join("<br>");
-        if (summary.itemType !== "combat_drop") {
-            summaryBlock.innerHTML = [
-                `${isZh ? "鍦扮墷閽ュ寵鏃堕棿" : "Entry key time"}锛?{formatAutoDuration(summary.dungeonEntryKeyContributionSeconds || 0)}`,
-                `${isZh ? "椋熺墿鏃堕棿" : "Food time"}锛?{formatAutoDuration(summary.foodContributionSeconds || 0)}`,
-                `${isZh ? "楗枡鏃堕棿" : "Drink time"}锛?{formatAutoDuration(summary.drinkContributionSeconds || 0)}`,
-            ].join("<br>");
-        }
-
-        summaryBlock.innerHTML = summary.itemType === "combat_drop"
-            ? [
-                `${isZh ? "\u5355\u4e2a\u8017\u65f6" : "Time/item"}: ${formatAutoDuration(summary.secondsPerChest)}`,
-                `${isZh ? "\u98df\u7269\u65f6\u95f4" : "Food time"}: ${formatAutoDuration(summary.foodSeconds)}`,
-                `${isZh ? "\u996e\u6599\u65f6\u95f4" : "Drink time"}: ${formatAutoDuration(summary.drinkSeconds)}`,
-            ].join("<br>")
-            : [
-                `${isZh ? "\u5730\u7262\u94a5\u5319\u65f6\u95f4" : "Entry key time"}: ${formatAutoDuration(summary.dungeonEntryKeyContributionSeconds || 0)}`,
-                `${isZh ? "\u98df\u7269\u65f6\u95f4" : "Food time"}: ${formatAutoDuration(summary.foodContributionSeconds || 0)}`,
-                `${isZh ? "\u996e\u6599\u65f6\u95f4" : "Drink time"}: ${formatAutoDuration(summary.drinkContributionSeconds || 0)}`,
-            ].join("<br>");
-
+        details.prepend(fields);
         const consumableSection = document.createElement("div");
         consumableSection.style.marginTop = "10px";
         consumableSection.style.textAlign = "left";
-        card.appendChild(consumableSection);
+        details.appendChild(consumableSection);
 
         const consumableHeader = document.createElement("div");
         consumableHeader.textContent = isZh ? "消耗品（每小时消耗）" : "Consumables (per hour)";
@@ -20395,14 +20657,10 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         consumableSection.appendChild(consumableControls);
 
         consumableControls.appendChild(createTimeCalculatorSearchControl(
-            getTimeCalculatorConsumableOptions(),
+            getTimeCalculatorConsumableOptions,
             isZh ? "搜索食物或饮料..." : "Search food or drink...",
             isZh ? "加入消耗品" : "Add consumable",
-            (itemHrid) => {
-                const option = getTimeCalculatorConsumableOptions().find((candidate) => candidate.itemHrid === itemHrid);
-                if (!option) {
-                    return;
-                }
+            (itemHrid, option) => {
                 const targetKey = option.kind === "food" ? "foods" : "drinks";
                 const existing = [...(entry.foods || []), ...(entry.drinks || [])].find((item) => item.itemHrid === itemHrid);
                 if (!existing) {
@@ -20444,11 +20702,10 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         for (const item of entry.drinks || []) {
             consumableSection.appendChild(makeTimeCalculatorItemRow(entry, "drinks", item));
         }
-
-        return card;
     }
 
     function renderTimeCalculatorPanel() {
+        cancelTimeCalculatorSummaryRefresh();
         if (isMissingDerivedRuntimeState()) {
             ensureRuntimeStateFresh();
         }
@@ -20536,6 +20793,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         const settingsButton = document.createElement("button");
         settingsButton.type = "button";
         settingsButton.dataset.ictimeTimeCalcSettingsButton = "true";
+        settingsButton.setAttribute("aria-expanded", String(isTimeCalculatorSettingsOpen()));
         settingsButton.textContent = "\u2699";
         settingsButton.title = isZh ? "\u8bbe\u7f6e" : "Settings";
         settingsButton.setAttribute("aria-label", isZh ? "\u8bbe\u7f6e" : "Settings");
@@ -20694,11 +20952,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         settingsCloseButton.onclick = (event) => {
             event.preventDefault();
             event.stopPropagation();
-            if (!state.timeCalculatorSettingsOpen) {
-                return false;
-            }
-            state.timeCalculatorSettingsOpen = false;
-            rerenderTimeCalculatorPanel();
+            setTimeCalculatorSettingsOpen(false);
             return false;
         };
         settingsPanelHeader.appendChild(settingsCloseButton);
@@ -20762,8 +21016,8 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
 
         for (const [setting, labelText] of [
             ["radiantFabricThreadSource", isZh ? "专精之线按光辉袍服计算" : "Calculate Thread of Expertise time using Radiant Robe Top"],
-            ["newGatheringRareScrollCoverage", isZh ? "稀有卷轴常驻：永恒神圣奶牛、远古奥秘树" : "Keep Rare Find Scroll active for Eternal Holy Cow and Ancient Arcane Tree"],
-            ["newGatheringTaskCoverage", isZh ? "任务覆盖：永恒神圣奶牛、远古奥秘树" : "Apply task bonuses to Eternal Holy Cow and Ancient Arcane Tree"],
+            ["newGatheringRareScrollCoverage", isZh ? "稀有卷轴常驻：永恒神圣奶牛、远古奥秘树、蜃景星云" : "Keep Rare Find Scroll active for Eternal Holy Cow, Ancient Arcane Tree and Mirage Nebula"],
+            ["newGatheringTaskCoverage", isZh ? "任务覆盖：永恒神圣奶牛、远古奥秘树、蜃景星云" : "Apply task bonuses to Eternal Holy Cow, Ancient Arcane Tree and Mirage Nebula"],
         ]) {
             const row = document.createElement("label");
             row.style.cssText = "display:flex;align-items:center;gap:6px;cursor:pointer;font-size:.82rem";
@@ -20773,7 +21027,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             input.addEventListener("change", () => {
                 state[setting] = input.checked;
                 saveTimeCalculatorData();
-                rerenderTimeCalculatorPanel();
+                queueTimeCalculatorSummaryRefresh();
                 hideIctimeDetailPanel();
                 refreshOpenTooltips();
                 updateBattleLootTimePanels();
@@ -20932,12 +21186,35 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         });
         addSection.appendChild(importButton);
 
+        const lastRun = state.simulatorPanelTime;
+        if (lastRun) {
+            const details = document.createElement("details");
+            details.style.cssText = "font-size:.82rem;margin-top:6px;line-height:1.55;overflow-wrap:anywhere";
+            const summary = document.createElement("summary");
+            summary.style.cursor = "pointer";
+            summary.textContent = [isZh ? "上次模拟器推送" : "Last simulator push", lastRun.activity,
+                formatAutoDuration(lastRun.durationSeconds)].filter(Boolean).join(" · ");
+            details.appendChild(summary);
+            const earned = lastRun.lootSeconds - lastRun.durationSeconds - lastRun.consumableSeconds;
+            const lines = [
+                [isZh ? "消耗品耗时" : "Consumable time", lastRun.consumableSeconds],
+                [isZh ? "物资时间" : "Loot time", lastRun.lootSeconds],
+            ];
+            if (earned > 0) lines.push([isZh ? "赚取时间" : "Time earned", earned]);
+            for (const [label, seconds] of lines) {
+                const line = document.createElement("div");
+                line.textContent = `${label}　${formatAutoDuration(seconds)}`;
+                details.appendChild(line);
+            }
+            addSection.appendChild(details);
+        }
+
         const addControls = document.createElement("div");
         addControls.style.marginTop = "6px";
         addSection.appendChild(addControls);
 
         addControls.appendChild(createTimeCalculatorSearchControl(
-            getTimeCalculatorItemOptions(),
+            getTimeCalculatorItemOptions,
             isZh ? "搜索宝箱或钥匙碎片..." : "Search chests or combat drops...",
             isZh ? "加入" : "Add",
             (itemHrid) => {
@@ -20988,6 +21265,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                 entriesHost.appendChild(createTimeCalculatorEntryCard(entry));
             }
         }
+        if (state.calculationRequestCache.has("gem-transmute-plans")) entriesHost.dataset.usesGemPrices = "true";
         enableTimeCalculatorPointerSort(entriesHost);
     }
 
@@ -22150,7 +22428,9 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             const seconds = itemHrid === "/items/labyrinth_refinement_chest" ? info?.refinementChestSeconds
                 : info?.shardSeconds;
             if (Number.isFinite(seconds) && seconds > 0) {
-                const sourceText = isZh ? `迷宫 ${formatAutoDuration(info.labyrinthSeconds)} · 到达第${info.labyrinthFloor}层未通关（累计第6–${info.completedFloor}层） · ${formatNumber(info.refinementChestCount)}精炼箱 · ${formatNumber(info.refinementShardCount)}精炼碎片` : `Labyrinth ${formatAutoDuration(info.labyrinthSeconds)} · cumulative floors 6-${info.completedFloor}`;
+                const sourceText = isZh
+                    ? `迷宫 ${formatAutoDuration(info.labyrinthSeconds)} · 到达第${info.labyrinthFloor}层未通关 · 第6层1箱，此后每层多0.2箱 · 期望${formatQuantityValue(info.refinementChestCount)}箱、${formatQuantityValue(info.refinementShardCount)}片`
+                    : `Labyrinth ${formatAutoDuration(info.labyrinthSeconds)} · Reached floor ${info.labyrinthFloor} · 1 chest on floor 6, +0.2 per floor · Expected ${formatQuantityValue(info.refinementChestCount)} chests and ${formatQuantityValue(info.refinementShardCount)} shards`;
                 const data = {
                     itemHrid,
                     seconds,
@@ -22176,7 +22456,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                         floorRows: info.refinementChestByFloor || [],
                         chestCount: Number(info.refinementChestCount || 0),
                         chestSeconds: Number(info.refinementChestSeconds || 0),
-                        shardsPerChest: 1.875,
+                        shardsPerChest: LABYRINTH_SHARDS_PER_CHEST,
                         shardCount: Number(info.refinementShardCount || 0),
                         shardSeconds: Number(info.shardSeconds || 0),
                     },
@@ -23063,6 +23343,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     function renderIctimeDungeonMaterialBreakdown(panel, breakdown) {
         appendIctimeMetricGrid(panel, breakdown);
         const conversion = breakdown.conversion;
+        const formatExpected = breakdown.isRefinementShard ? formatPreciseNumber : formatNumber;
         const sourceRows = [{
             itemHrid: breakdown.chestItemHrid,
             name: breakdown.chestName || getSafePanelItemName(breakdown.chestItemHrid),
@@ -23095,7 +23376,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             itemHrid: breakdown.itemHrid,
             name: isZh ? "直接掉落期望" : "Direct drop expectation",
             sub: isZh ? "单次开箱直接获得" : "Directly obtained per opening",
-            value: formatNumber(breakdown.directExpected),
+            value: formatExpected(breakdown.directExpected),
             color: "#71d7a0",
         });
         if (breakdown.tokenExpected > 0) outputRows.push({
@@ -23124,7 +23405,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             name: isZh ? "每箱总期望" : "Total expected per chest",
             sub: [breakdown.directExpected, breakdown.shopExpected, ...(conversion?.targetCount > 0 ? [conversion.targetCount] : [])]
                 .map((count) => formatPreciseNumber(count)).join(" + "),
-            value: formatNumber(breakdown.totalExpected),
+            value: formatExpected(breakdown.totalExpected),
             color: "#71d7a0",
         });
         appendIctimeRowsSection(panel, isZh ? "每次开箱产出" : "Output per opening", outputRows, "#71d7a0");
@@ -23171,23 +23452,23 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         const floorRows = (breakdown.floorRows || []).map((entry) => ({
             itemHrid: "/items/labyrinth_refinement_chest",
             name: `${isZh ? "第" : "Floor "}${entry.floor}${isZh ? "层" : ""}`,
-            sub: `${isZh ? "该层精炼箱期望" : "Expected refinement chests"} = (${entry.floor} - 4) ÷ 2`,
-            value: formatNumber(entry.count),
+            sub: isZh ? "通关出口期望箱数" : "Expected chests at the exit",
+            value: formatQuantityValue(entry.count),
             color: "#71d7a0",
         }));
-        appendIctimeRowsSection(panel, isZh ? "逐层精炼箱" : "Refinement chests by floor", floorRows, "#71d7a0");
+        appendIctimeRowsSection(panel, isZh ? "逐层精炼箱期望" : "Expected refinement chests by floor", floorRows, "#71d7a0");
         const totalRows = [{
             itemHrid: "/items/labyrinth_refinement_chest",
-            name: isZh ? "精炼箱合计" : "Total refinement chests",
-            sub: `${isZh ? `到达第${breakdown.reachedFloor}层未通关 · 累计第6–${breakdown.completedFloor}层` : `Reached ${breakdown.reachedFloor}, cumulative floors 6-${breakdown.completedFloor}`}`,
-            value: formatNumber(breakdown.chestCount),
+            name: isZh ? "精炼箱期望合计" : "Total expected refinement chests",
+            sub: isZh ? `到达第${breakdown.reachedFloor}层未通关 · 第6层1箱，此后每层多0.2箱` : `Reached floor ${breakdown.reachedFloor} · 1 chest on floor 6, +0.2 per floor`,
+            value: formatQuantityValue(breakdown.chestCount),
             color: "#71d7a0",
         }];
         if (breakdown.itemType === "shard") totalRows.push({
             itemHrid: "/items/labyrinth_refinement_shard",
             name: isZh ? "精炼碎片期望" : "Expected refinement shards",
-            sub: `${formatNumber(breakdown.chestCount)}${isZh ? "箱" : " chests"} × ${formatNumber(breakdown.shardsPerChest)}`,
-            value: formatNumber(breakdown.shardCount),
+            sub: `${breakdown.chestCount}${isZh ? "箱" : " chests"} × ${formatPreciseNumber(breakdown.shardsPerChest)}`,
+            value: formatQuantityValue(breakdown.shardCount),
             color: "#71d7a0",
         });
         appendIctimeRowsSection(panel, isZh ? "迷宫产出" : "Labyrinth output", totalRows, "#71d7a0");
@@ -23216,14 +23497,14 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         }, {
             itemHrid: "/items/labyrinth_refinement_chest",
             name: isZh ? "单个精炼箱" : "Per refinement chest",
-            sub: `${formatAutoDuration(breakdown.labyrinthSeconds)} ÷ ${formatNumber(breakdown.chestCount)}`,
+            sub: `${formatAutoDuration(breakdown.labyrinthSeconds)} ÷ ${breakdown.chestCount}`,
             value: formatAutoDuration(breakdown.chestSeconds),
             color: "#9fb5ff",
         });
         if (breakdown.itemType === "shard") timeRows.push({
             itemHrid: "/items/labyrinth_refinement_shard",
             name: isZh ? "单个精炼碎片" : "Per refinement shard",
-            sub: `${formatAutoDuration(breakdown.labyrinthSeconds)} ÷ ${formatNumber(breakdown.shardCount)}`,
+            sub: `${formatAutoDuration(breakdown.labyrinthSeconds)} ÷ ${formatQuantityValue(breakdown.shardCount)}`,
             value: formatAutoDuration(breakdown.shardSeconds),
             color: "#f4f6ff",
         });
@@ -23647,7 +23928,12 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         }
         appendIctimeRowsSection(panel, isZh ? "信用点" : "Guild credit", creditRows, "#8ed7c7");
 
-        if (renderData.loadoutText) appendIctimeRowsSection(panel, isZh ? "来源与配装" : "Source and loadout", [{ itemHrid, name: isZh ? "当前计算来源" : "Current source", sub: renderData.loadoutText, value: "", color: "#9fb5ff" }], "#9fb5ff");
+        if (renderData.loadoutText || liveProfile) {
+            appendIctimeRowsSection(panel, isZh ? "来源与配装" : "Source and loadout", [{
+                itemHrid, name: liveProfile?.name || (isZh ? "当前计算来源" : "Current source"),
+                sub: renderData.loadoutText || "", value: "", color: "#9fb5ff",
+            }], "#9fb5ff");
+        }
     }
 
     function appendIctimeTeaRecommendation(panel, itemHrid, breakdown) {
@@ -24280,16 +24566,22 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         return Boolean(node.querySelector?.(selector));
     }
 
-    function observeTimeCalculatorUI() {
+    function observeCharacterTabs() {
         state.timeCalculatorUiObserver?.disconnect();
         state.timeCalculatorUiObserver = null;
-        domMutationHub.register("timeCalcUi", queueTimeCalculatorRefresh);
+        domMutationHub.register("timeCalcUi", () => {
+            if (isTestServer && isMissingDerivedRuntimeState()) {
+                hydrateFromReactState();
+            }
+            queueTimeCalculatorRefresh();
+        });
     }
 
     function shutdownInstance() {
         state.isShutDown = true;
         domMutationHub.disconnectAll();
         destroyCombatSimWorkerPool("ICTime instance shutdown");
+        cancelTimeCalculatorSummaryRefresh();
         state.taskTimeObserver?.disconnect();
         state.taskTimeObserver = null;
         document.querySelectorAll(".ictime-task-time").forEach((node) => node.remove());
@@ -24342,7 +24634,15 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         }
         if (!state.eventAbortController) {
             state.eventAbortController = new AbortController();
-            window.addEventListener("storage", handleTimeCalculatorStorageChange, { signal: state.eventAbortController.signal });
+            if (isTestServer) observeLiveProfile(state.eventAbortController.signal);
+            else window.addEventListener("storage", handleTimeCalculatorStorageChange, { signal: state.eventAbortController.signal });
+            document.addEventListener("click", (event) => {
+                state.timeCalculatorContainer?.querySelectorAll(".ictime-timecalc-search-results").forEach(results => {
+                    if (results.style.display !== "none" && !results.parentElement.contains(event.target)) {
+                        results.style.display = "none";
+                    }
+                });
+            }, { signal: state.eventAbortController.signal });
             const enhancingEventHandler = (event) => {
                 runUiGuarded("enhancingEventHandler", () => {
                     if (shouldRefreshEnhancingFromTarget(event.target)) {
@@ -24412,12 +24712,27 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         observeTooltips();
         observeBattleLootTime();
         observeTaskTime();
-        observeTimeCalculatorUI();
-        if (!state.simulatorFragmentTimeTimer) {
-            state.simulatorFragmentTimeTimer = setInterval(() => {
+        observeCharacterTabs();
+        if (!isTestServer && !state.simulatorFragmentTimeTimer) {
+            const stopPush = watchSharedValue(SIMULATOR_PUSH_KEY, receiveSimulatorPush);
+            const stopSnapshot = watchSharedValue(SIMULATOR_IMPORT_STORAGE_KEY, publishSimulatorFragmentTime);
+            state.eventAbortController.signal.addEventListener("abort", () => {
+                stopPush?.();
+                stopSnapshot?.();
+            }, { once: true });
+            const syncSimulator = () => {
+                // Detect SPA character changes without adding a timer or republishing on hover.
+                if (publishedCharacterId !== getCurrentCharacterId()) {
+                    if (!getCurrentCharacterId()) publishedCharacterId = 0;
+                    else hydrateFromReactState();
+                }
+                void receiveSimulatorPush().catch((error) =>
+                    console.error("[ICTime] Failed to receive simulator import.", error));
                 void publishSimulatorFragmentTime().catch((error) =>
                     console.error("[ICTime] Failed to calculate simulator fragment time.", error));
-            }, 2500);
+            };
+            syncSimulator();
+            state.simulatorFragmentTimeTimer = setInterval(syncSimulator, stopPush && stopSnapshot ? 2500 : 500);
         }
         refreshOpenTooltips();
         queueEnhancingRefresh();

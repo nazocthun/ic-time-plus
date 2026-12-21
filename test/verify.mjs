@@ -1163,7 +1163,7 @@ for (const marker of [
             (h) => h,
             () => null,
             () => 1,
-            () => ({ refinementShardCount: 25.3125 })
+            () => ({ refinementShardCount: 16.875 })
         );
 
         // 19a. Toggle OFF (default) with 5h / 12F configured still takes transmute_fallback
@@ -1180,7 +1180,7 @@ for (const marker of [
             throw new Error(`Expected labyrinth route when useLabyrinthPhiloRoute=true, got ${JSON.stringify(onPlan)}`);
         }
         assertClose("Labyrinth netCapesPerStone (p=0.625)", onPlan.netCapesPerStone, 7, 1e-6);
-        assertClose("Labyrinth runsPerStone (5h/F12, 25.3125 shards/run)", onPlan.labyrinthRunsPerStone, 700 / 25.3125, 1e-4);
+        assertClose("Labyrinth runsPerStone (5h/F12, 16.875 shards/run)", onPlan.labyrinthRunsPerStone, 700 / 16.875, 1e-4);
 
         console.log("  [PASS CHECK] Labyrinth Philo route switch (default OFF -> transmute) + runsPerStone");
     }
@@ -1245,7 +1245,7 @@ for (const marker of [
         }
     }
     for (const required of [
-        'if (itemHrid === "/items/coin" || LABYRINTH_SHOE_ZERO_ENHANCEMENT_MATERIAL_ITEM_HRIDS.has(itemHrid))',
+        'if (itemHrid === "/items/coin" || itemHrid === LABYRINTH_ESSENCE_HRID)',
         "未配置战斗/特殊来源（按 ∞ 无限时间计）",
         "if (LIFESKILL_CAPE_ITEM_HRIDS.has(itemHrid))",
         "isIntentionalZeroTimeItem",
@@ -1315,7 +1315,7 @@ for (const marker of [
         "findActionForItem",
         "getCombatMaterialTransmuteTimePlan",
         "getTeaLeafTransmuteFallbackPlan",
-        "LABYRINTH_SHOE_ZERO_ENHANCEMENT_MATERIAL_ITEM_HRIDS", "getLocalizedItemName",
+        "LABYRINTH_ESSENCE_HRID", "getLocalizedItemName",
         "calculateProcessingPair", "getActionSummary", "PROCESSABLE_ITEM_MAP", "SPECIAL_GATHERING_BYPRODUCTS", "isProductionAction",
         "getEffectiveOutputCountPerAction", "getAdjustedInputs", "getDependencyFailureReason",
         "itemDependsOnCurrentRecipe", "getDependentTeaTimeRelation", "isRecursiveDependencyFailureReason",
@@ -1381,7 +1381,7 @@ for (const marker of [
         (hrid) => test21Actions.get(hrid) || null,
         () => mockCombatTransmutePlan,
         () => null,
-        new Set(["/items/labyrinth_essence"]),
+        "/items/labyrinth_essence",
         (hrid, fallback) => fallback || hrid,
         () => null,
         () => ({ seconds: 10, teaBuffs: { durationSeconds: 300, activeTeas: [] } }),
@@ -1435,11 +1435,11 @@ for (const marker of [
 
     console.log("  [PASS CHECK] Unconfigured combat/special materials priced as infinite (null / ∞) & exempt items preserved");
 
-    // 22. Verify upstream ICTime v1.0.43 rebase + multiplicative catalyst & infinite-time protections
-    if (!src.includes("// @version      1.0.43-mod.3") || !src.includes('window.__ICTIME_VERSION__ = "1.0.43-mod.3"')) {
-        throw new Error("Expected version 1.0.43-mod.3 metadata in dist/ICTime.user.js");
+    // 22. Verify upstream ICTime v1.0.56 rebase + multiplicative catalyst & infinite-time protections
+    if (!src.includes("// @version      1.0.56-mod.1") || !src.includes('window.__ICTIME_VERSION__ = "1.0.56-mod.1"')) {
+        throw new Error("Expected version 1.0.56-mod.1 metadata in dist/ICTime.user.js");
     }
-    for (const staleSym of ["FLAT_DUNGEON_CHEST_HRID_SET", "TIME_CALCULATOR_ITEM_HRIDS", "getItemHridFromHoveredSource", "taskTimeRefreshFrame"]) {
+    for (const staleSym of ["FLAT_DUNGEON_CHEST_HRID_SET", "TIME_CALCULATOR_ITEM_HRIDS", "getItemHridFromHoveredSource", "taskTimeRefreshFrame", "LABYRINTH_SHOE_ZERO_ENHANCEMENT_MATERIAL_ITEM_HRIDS"]) {
         if (new RegExp(`\\b${staleSym}\\b`).test(src)) {
             throw new Error(`Found stale removed symbol in bundle: ${staleSym}`);
         }
@@ -1452,9 +1452,17 @@ for (const marker of [
         "SkillAction_skillAction__",
         "queueIctimeDetailVisibilityCheck",
         "getDynamicFlatDungeonGroups",
+        "REFINEMENT_SHARD_EXPECTED_COUNT_PER_CHEST = 1.725",
+        "LABYRINTH_SHARDS_PER_CHEST = 1.875",
+        "function* iterateGemTransmuteTimePlans()",
+        '"/items/ethereal_fiber"',
+        '"/actions/foraging/ethereal_radiant_fiber"',
+        "function publishLiveProfile(",
+        "function observeLiveProfile(",
+        'const LABYRINTH_ESSENCE_HRID = "/items/labyrinth_essence"',
     ]) {
         if (!src.includes(marker1043)) {
-            throw new Error(`Missing upstream v1.0.43 / merged marker in bundle: ${marker1043}`);
+            throw new Error(`Missing upstream v1.0.56 / merged marker in bundle: ${marker1043}`);
         }
     }
     for (const forbiddenFlat of [
@@ -1615,6 +1623,90 @@ for (const marker of [
             state.teaLeafFallbackPlanCache.clear();
             state.computingTeaLeafFallbackSet.clear();
         }
+    }
+
+    // 24. Verify v1.0.56 Labyrinth chest formula, Mirage Nebula mappings, and test-server tab/cache behavior
+    {
+        // 24a. buildLabyrinthRefinementTimeInfo math (1 + (floor - 6)/5 chests, 1.875 shards/chest)
+        const labFnBlock = extract("function buildLabyrinthRefinementTimeInfo()", "    function getRefinedCapeTimeInfo()");
+        let mockMirrorSettings = { labyrinthHours: 5, labyrinthFloor: 12, useLabyrinthPhiloRoute: true };
+        const buildLabInfo = new Function(
+            "getMirrorTimeSettings", "getLabyrinthConfiguredConsumableCosts", "LABYRINTH_SHARDS_PER_CHEST",
+            `${labFnBlock}\nreturn buildLabyrinthRefinementTimeInfo;`
+        )(() => mockMirrorSettings, () => ({ rows: [], totalSeconds: 0 }), 1.875);
+
+        const f12 = buildLabInfo();
+        if (!f12) throw new Error("Expected F12 / 5h Labyrinth info to be non-null");
+        assertClose("F12 Labyrinth refinementChestCount", f12.refinementChestCount, 9, 1e-9);
+        assertClose("F12 Labyrinth refinementShardCount", f12.refinementShardCount, 16.875, 1e-9);
+        assertClose("F12 Labyrinth shardSeconds", f12.shardSeconds, 18000 / 16.875, 1e-6);
+
+        mockMirrorSettings = { labyrinthHours: 5, labyrinthFloor: 7, useLabyrinthPhiloRoute: true };
+        const f7 = buildLabInfo();
+        if (!f7) throw new Error("Expected F7 / 5h Labyrinth info to be non-null");
+        assertClose("F7 Labyrinth refinementChestCount", f7.refinementChestCount, 1, 1e-9);
+        assertClose("F7 Labyrinth refinementShardCount", f7.refinementShardCount, 1.875, 1e-9);
+
+        mockMirrorSettings = { labyrinthHours: 5, labyrinthFloor: 6, useLabyrinthPhiloRoute: true };
+        const f6 = buildLabInfo();
+        if (f6 !== null) throw new Error(`Expected F6 / 5h Labyrinth info to be null, got ${JSON.stringify(f6)}`);
+
+        // 24b. Mirage Nebula / Ethereal Fiber mappings
+        if (!src.includes('["/items/ethereal_fiber", "/items/ethereal_fabric"]')) {
+            throw new Error("Missing PROCESSABLE_ITEM_MAP entry for ethereal_fiber -> ethereal_fabric");
+        }
+        if (!src.includes('"/items/ethereal_fiber": "/items/radiant_fiber"')) {
+            throw new Error("Missing SPECIAL_GATHERING_BYPRODUCTS entry for ethereal_fiber -> radiant_fiber");
+        }
+
+        // 24c. Test-server behavior: queueTimeCalculatorRefresh allowed, saveTimeCalculatorData clears caches without writing storage or syncing
+        const queueRefreshBlock = extract("function queueTimeCalculatorRefresh()", "    function getConsumableValueDetail(");
+        if (queueRefreshBlock.includes("isTestServer")) {
+            throw new Error("Expected queueTimeCalculatorRefresh not to bail out on isTestServer");
+        }
+        let testQueueRan = false;
+        const queueRefreshFn = new Function(
+            "state", "shouldDeferTimeCalculatorRefresh", "requestAnimationFrame", "ensureTimeCalculatorUI",
+            `${queueRefreshBlock}\nreturn queueTimeCalculatorRefresh;`
+        )(
+            { isShutDown: false, timeCalculatorRefreshPending: false, timeCalculatorRefreshQueued: false },
+            () => false,
+            (cb) => cb(),
+            () => { testQueueRan = true; }
+        );
+        queueRefreshFn();
+        if (!testQueueRan) {
+            throw new Error("Expected queueTimeCalculatorRefresh to run ensureTimeCalculatorUI on test server");
+        }
+
+        const saveBlock = extract("function saveTimeCalculatorData(shouldClearDerivedCaches = true)", "    function handleTimeCalculatorStorageChange(");
+        let saveCleared = 0;
+        let storageWrites = 0;
+        let syncCalls = 0;
+        const saveState = { configuredTimeCalculatorEntryMap: new Map() };
+        const saveFn = new Function(
+            "isTestServer", "state", "clearCaches", "localStorage", "syncLiveCalculator",
+            "getCurrentCharacterId", "getTimeCalculatorStorageKey", "TIME_CALCULATOR_DEFAULT_ESSENCE_SOURCE_ITEM_HRIDS",
+            "normalizeDetailPanelScalePercent", "getMirrorTimeSettings", "normalizeTimeCalculatorEntry",
+            `${saveBlock}\nreturn saveTimeCalculatorData;`
+        )(
+            true,
+            saveState,
+            () => { saveCleared += 1; },
+            { setItem: () => { storageWrites += 1; } },
+            () => { syncCalls += 1; return Promise.resolve(); },
+            () => 1,
+            () => "k",
+            {},
+            (x) => x,
+            () => ({}),
+            (x) => x
+        );
+        saveFn(true);
+        if (saveState.configuredTimeCalculatorEntryMap !== null || saveCleared !== 1 || storageWrites !== 0 || syncCalls !== 0) {
+            throw new Error(`Unexpected test-server saveTimeCalculatorData behavior: map=${saveState.configuredTimeCalculatorEntryMap}, cleared=${saveCleared}, writes=${storageWrites}, sync=${syncCalls}`);
+        }
+        console.log("  [PASS CHECK] Upstream v1.0.56 math (F12=9 chests/16.875 shards), Mirage Nebula, & test-server protections");
     }
 }
 
