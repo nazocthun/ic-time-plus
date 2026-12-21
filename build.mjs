@@ -56,7 +56,7 @@ code = replaceExact(
 // @name:en      ICTime Plus
 // @name:zh-CN   ICTime Plus 铁牛时间与稀有链计算
 // @namespace    https://github.com/nazocthun/ic-time-plus
-// @version      1.0.56-mod.5
+// @version      1.0.56-mod.6
 // @description  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:en  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:zh-CN  在 Milky Way Idle 中显示物品时间成本、稀有转化链规划与铁牛辅助信息（MIT 重构增强版）。
@@ -67,7 +67,7 @@ code = replaceExact(
 code = replaceExact(
     code,
     `    window.__ICTIME_VERSION__ = "1.0.56";`,
-    `    window.__ICTIME_VERSION__ = "1.0.56-mod.5";`,
+    `    window.__ICTIME_VERSION__ = "1.0.56-mod.6";`,
     "runtime-version"
 );
 
@@ -1420,7 +1420,9 @@ code = replaceExact(
         isAttachedRareYieldEnabled,
         setAttachedRareYieldEnabled,
         solveTransmuteMarkovChain,
-        resolveRareChainTopology,`,
+        resolveRareChainTopology,
+        getConfiguredCombatZoneHourlySnapshots,
+        buildSunstoneCombatZoneFarmRows,`,
     "hook-debug-exports-attached-rare"
 );
 

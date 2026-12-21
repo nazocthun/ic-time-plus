@@ -863,14 +863,12 @@
         return bestDrops;
     }
 
-    function getCombatDropTimeMap() {
+    function getConfiguredCombatZoneHourlySnapshots() {
         loadCombatEphConfig();
-        if (state.combatDropPlanMapCache) return state.combatDropPlanMapCache;
-
-        const bestMap = new Map();
+        const snapshots = [];
         const actionMap = state.actionDetailMap;
         if (!actionMap || !state.cachedInitClientData?.combatMonsterDetailMap) {
-            return bestMap;
+            return snapshots;
         }
 
         let globalConsInfo = null;
@@ -923,38 +921,61 @@
                     }
                     consInfo = globalConsInfo;
                 }
-                const effectiveHourSeconds = 3600 + consInfo.totalSeconds;
                 const loadoutName = (cand.simMeta && !cand.simMeta.allUnsafe && cand.simMeta.loadoutName)
                     ? cand.simMeta.loadoutName
                     : "";
+                snapshots.push({
+                    zoneHrid,
+                    zoneName: getCombatZoneDisplayName(zoneAction),
+                    zoneNameEn: zoneAction.name || zoneHrid,
+                    tier: cand.tier,
+                    partySize: cand.partySize,
+                    eph: cand.eph,
+                    loadoutName,
+                    effectiveHourSeconds: 3600 + consInfo.totalSeconds,
+                    consumableSecondsPerHour: consInfo.totalSeconds,
+                    consumables: consInfo.rows,
+                    dropsPerHourMap: dphMap,
+                });
+            }
+        }
+        return snapshots;
+    }
 
-                for (const [itemHrid, dropsPerHour] of dphMap.entries()) {
-                    if (itemHrid === "/items/coin") continue;
-                    if (!(dropsPerHour > 0)) continue;
-                    const secondsPerItem = effectiveHourSeconds / dropsPerHour;
-                    const combatSecondsPerItem = 3600 / dropsPerHour;
-                    const consumableSecondsPerItem = consInfo.totalSeconds / dropsPerHour;
-                    const prev = bestMap.get(itemHrid);
-                    if (!prev || secondsPerItem < prev.secondsPerItem) {
-                        bestMap.set(itemHrid, {
-                            kind: "combat_zone_drop",
-                            itemHrid,
-                            zoneHrid,
-                            zoneName: getCombatZoneDisplayName(zoneAction),
-                            tier: cand.tier,
-                            eph: cand.eph,
-                            partySize: cand.partySize,
-                            loadoutName,
-                            dropsPerHour,
-                            effectiveHourSeconds,
-                            consumableSecondsPerHour: consInfo.totalSeconds,
-                            consumables: consInfo.rows,
-                            combatSecondsPerItem,
-                            consumableSecondsPerItem,
-                            secondsPerItem,
-                            unitSeconds: secondsPerItem,
-                        });
-                    }
+    function getCombatDropTimeMap() {
+        loadCombatEphConfig();
+        if (state.combatDropPlanMapCache) return state.combatDropPlanMapCache;
+
+        const bestMap = new Map();
+        const snapshots = getConfiguredCombatZoneHourlySnapshots();
+        for (let i = 0; i < snapshots.length; i += 1) {
+            const snap = snapshots[i];
+            for (const [itemHrid, dropsPerHour] of snap.dropsPerHourMap.entries()) {
+                if (itemHrid === "/items/coin") continue;
+                if (!(dropsPerHour > 0)) continue;
+                const secondsPerItem = snap.effectiveHourSeconds / dropsPerHour;
+                const combatSecondsPerItem = 3600 / dropsPerHour;
+                const consumableSecondsPerItem = snap.consumableSecondsPerHour / dropsPerHour;
+                const prev = bestMap.get(itemHrid);
+                if (!prev || secondsPerItem < prev.secondsPerItem) {
+                    bestMap.set(itemHrid, {
+                        kind: "combat_zone_drop",
+                        itemHrid,
+                        zoneHrid: snap.zoneHrid,
+                        zoneName: snap.zoneName,
+                        tier: snap.tier,
+                        eph: snap.eph,
+                        partySize: snap.partySize,
+                        loadoutName: snap.loadoutName,
+                        dropsPerHour,
+                        effectiveHourSeconds: snap.effectiveHourSeconds,
+                        consumableSecondsPerHour: snap.consumableSecondsPerHour,
+                        consumables: snap.consumables,
+                        combatSecondsPerItem,
+                        consumableSecondsPerItem,
+                        secondsPerItem,
+                        unitSeconds: secondsPerItem,
+                    });
                 }
             }
         }

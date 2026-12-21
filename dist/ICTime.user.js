@@ -3,7 +3,7 @@
 // @name:en      ICTime Plus
 // @name:zh-CN   ICTime Plus 铁牛时间与稀有链计算
 // @namespace    https://github.com/nazocthun/ic-time-plus
-// @version      1.0.56-mod.5
+// @version      1.0.56-mod.6
 // @description  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:en  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:zh-CN  在 Milky Way Idle 中显示物品时间成本、稀有转化链规划与铁牛辅助信息（MIT 重构增强版）。
@@ -1198,7 +1198,7 @@
         return;
     }
 
-    window.__ICTIME_VERSION__ = "1.0.56-mod.5";
+    window.__ICTIME_VERSION__ = "1.0.56-mod.6";
     const previousController = window.__ICTIME_CONTROLLER__;
     if (previousController && typeof previousController.shutdown === "function") {
         previousController.shutdown();
@@ -5188,14 +5188,12 @@
         return bestDrops;
     }
 
-    function getCombatDropTimeMap() {
+    function getConfiguredCombatZoneHourlySnapshots() {
         loadCombatEphConfig();
-        if (state.combatDropPlanMapCache) return state.combatDropPlanMapCache;
-
-        const bestMap = new Map();
+        const snapshots = [];
         const actionMap = state.actionDetailMap;
         if (!actionMap || !state.cachedInitClientData?.combatMonsterDetailMap) {
-            return bestMap;
+            return snapshots;
         }
 
         let globalConsInfo = null;
@@ -5248,38 +5246,61 @@
                     }
                     consInfo = globalConsInfo;
                 }
-                const effectiveHourSeconds = 3600 + consInfo.totalSeconds;
                 const loadoutName = (cand.simMeta && !cand.simMeta.allUnsafe && cand.simMeta.loadoutName)
                     ? cand.simMeta.loadoutName
                     : "";
+                snapshots.push({
+                    zoneHrid,
+                    zoneName: getCombatZoneDisplayName(zoneAction),
+                    zoneNameEn: zoneAction.name || zoneHrid,
+                    tier: cand.tier,
+                    partySize: cand.partySize,
+                    eph: cand.eph,
+                    loadoutName,
+                    effectiveHourSeconds: 3600 + consInfo.totalSeconds,
+                    consumableSecondsPerHour: consInfo.totalSeconds,
+                    consumables: consInfo.rows,
+                    dropsPerHourMap: dphMap,
+                });
+            }
+        }
+        return snapshots;
+    }
 
-                for (const [itemHrid, dropsPerHour] of dphMap.entries()) {
-                    if (itemHrid === "/items/coin") continue;
-                    if (!(dropsPerHour > 0)) continue;
-                    const secondsPerItem = effectiveHourSeconds / dropsPerHour;
-                    const combatSecondsPerItem = 3600 / dropsPerHour;
-                    const consumableSecondsPerItem = consInfo.totalSeconds / dropsPerHour;
-                    const prev = bestMap.get(itemHrid);
-                    if (!prev || secondsPerItem < prev.secondsPerItem) {
-                        bestMap.set(itemHrid, {
-                            kind: "combat_zone_drop",
-                            itemHrid,
-                            zoneHrid,
-                            zoneName: getCombatZoneDisplayName(zoneAction),
-                            tier: cand.tier,
-                            eph: cand.eph,
-                            partySize: cand.partySize,
-                            loadoutName,
-                            dropsPerHour,
-                            effectiveHourSeconds,
-                            consumableSecondsPerHour: consInfo.totalSeconds,
-                            consumables: consInfo.rows,
-                            combatSecondsPerItem,
-                            consumableSecondsPerItem,
-                            secondsPerItem,
-                            unitSeconds: secondsPerItem,
-                        });
-                    }
+    function getCombatDropTimeMap() {
+        loadCombatEphConfig();
+        if (state.combatDropPlanMapCache) return state.combatDropPlanMapCache;
+
+        const bestMap = new Map();
+        const snapshots = getConfiguredCombatZoneHourlySnapshots();
+        for (let i = 0; i < snapshots.length; i += 1) {
+            const snap = snapshots[i];
+            for (const [itemHrid, dropsPerHour] of snap.dropsPerHourMap.entries()) {
+                if (itemHrid === "/items/coin") continue;
+                if (!(dropsPerHour > 0)) continue;
+                const secondsPerItem = snap.effectiveHourSeconds / dropsPerHour;
+                const combatSecondsPerItem = 3600 / dropsPerHour;
+                const consumableSecondsPerItem = snap.consumableSecondsPerHour / dropsPerHour;
+                const prev = bestMap.get(itemHrid);
+                if (!prev || secondsPerItem < prev.secondsPerItem) {
+                    bestMap.set(itemHrid, {
+                        kind: "combat_zone_drop",
+                        itemHrid,
+                        zoneHrid: snap.zoneHrid,
+                        zoneName: snap.zoneName,
+                        tier: snap.tier,
+                        eph: snap.eph,
+                        partySize: snap.partySize,
+                        loadoutName: snap.loadoutName,
+                        dropsPerHour,
+                        effectiveHourSeconds: snap.effectiveHourSeconds,
+                        consumableSecondsPerHour: snap.consumableSecondsPerHour,
+                        consumables: snap.consumables,
+                        combatSecondsPerItem,
+                        consumableSecondsPerItem,
+                        secondsPerItem,
+                        unitSeconds: secondsPerItem,
+                    });
                 }
             }
         }
@@ -10148,6 +10169,117 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         return det;
     }
 
+    function buildSunstoneCombatZoneFarmRows(topo, solvedByCat, catInfoByHrid, conservation) {
+        if (typeof getConfiguredCombatZoneHourlySnapshots !== "function") return [];
+        const snapshots = getConfiguredCombatZoneHourlySnapshots();
+        if (!Array.isArray(snapshots) || snapshots.length === 0) return [];
+        const bestByKey = new Map();
+        for (let sIdx = 0; sIdx < snapshots.length; sIdx += 1) {
+            const snap = snapshots[sIdx];
+            for (let cIdx = 0; cIdx < FLATTENED_CATALYST_OPTIONS.length; cIdx += 1) {
+                const catOpt = FLATTENED_CATALYST_OPTIONS[cIdx];
+                const solvedCat = solvedByCat.get(catOpt.hrid);
+                if (!solvedCat?.unitStats) continue;
+                let targetPerHour = 0;
+                let actionsPerHour = 0;
+                let actionSecPerHour = 0;
+                let teaSecPerHour = 0;
+                let catsPerHour = 0;
+                const dropContribs = [];
+                for (let tIdx = 0; tIdx < topo.sources.length; tIdx += 1) {
+                    const srcHrid = topo.sources[tIdx];
+                    const dph = Number(snap.dropsPerHourMap?.get(srcHrid) || 0);
+                    if (!(dph > 0)) continue;
+                    const u = solvedCat.unitStats.get(srcHrid);
+                    if (!u || !(u.expectedTarget > 1e-9)) continue;
+                    const contribTarget = dph * u.expectedTarget;
+                    targetPerHour += contribTarget;
+                    actionsPerHour += dph * u.expectedActions;
+                    actionSecPerHour += dph * u.expectedActionSeconds;
+                    teaSecPerHour += dph * u.expectedTeaSeconds;
+                    catsPerHour += dph * u.expectedCatalysts;
+                    dropContribs.push({
+                        itemHrid: srcHrid,
+                        dph,
+                        perUnitTarget: u.expectedTarget,
+                        targetPerHour: contribTarget,
+                        isChest: Boolean(u.isChest),
+                    });
+                }
+                if (!(targetPerHour > 1e-9)) continue;
+                dropContribs.sort((a, b) => b.targetPerHour - a.targetPerHour);
+                const catInfo = catInfoByHrid.get(catOpt.hrid) || { known: true, seconds: 0 };
+                const catOk = !catOpt.hrid || Boolean(catInfo.known);
+                const hoursNeeded = 1 / targetPerHour;
+                const unitCombatTime = hoursNeeded * 3600;
+                const unitConsumableTime = hoursNeeded * Number(snap.consumableSecondsPerHour || 0);
+                const unitSourceTime = hoursNeeded * Number(snap.effectiveHourSeconds || 3600);
+                const unitActionTime = hoursNeeded * actionSecPerHour;
+                const unitTeaTime = hoursNeeded * teaSecPerHour;
+                const unitCats = catOpt.hrid ? hoursNeeded * catsPerHour * conservation : 0;
+                const unitCatCraftTime = catInfo.known ? unitCats * Number(catInfo.seconds || 0) : 0;
+                const unitTotalTime = catOk
+                    ? (unitSourceTime + unitActionTime + unitTeaTime + unitCatCraftTime)
+                    : Infinity;
+                const dedupKey = `${snap.zoneHrid}|${catOpt.hrid}`;
+                const prev = bestByKey.get(dedupKey);
+                const isBetter = !prev
+                    || (Number.isFinite(unitTotalTime) && (!Number.isFinite(prev.unitTotalTime) || unitTotalTime < prev.unitTotalTime))
+                    || (!Number.isFinite(unitTotalTime) && !Number.isFinite(prev.unitTotalTime) && hoursNeeded < prev.unitNeeded);
+                if (!isBetter) continue;
+                const partySuffix = snap.partySize > 1 ? ` · ${snap.partySize}P` : "";
+                const zhName = `${snap.zoneName} T${snap.tier}${partySuffix}`;
+                const enName = `${snap.zoneNameEn} T${snap.tier}${partySuffix}`;
+                const dropNamesText = dropContribs
+                    .map((d) => `${getSafePanelItemName(d.itemHrid)} ${state.itemDetailMap?.[d.itemHrid]?.name || ""}`)
+                    .join(" ");
+                bestByKey.set(dedupKey, {
+                    isCombatZoneFarm: true,
+                    hrid: snap.zoneHrid,
+                    zhName,
+                    enName,
+                    zhLower: `${zhName} 战斗专刷 战斗 ${dropNamesText}`.toLowerCase(),
+                    enLower: `${enName} combat farm ${dropNamesText}`.toLowerCase(),
+                    catalystHrid: catOpt.hrid,
+                    catOpt,
+                    catInfo,
+                    solvedRef: solvedCat,
+                    u: null,
+                    isChest: false,
+                    rate: 1,
+                    unitNeeded: hoursNeeded,
+                    unitCombatTime,
+                    unitConsumableTime,
+                    unitActionTime,
+                    unitTeaTime,
+                    unitCats,
+                    unitCatCraftTime,
+                    unitActionsPerTarget: hoursNeeded * actionsPerHour,
+                    transmuteTargetPerUnit: 0,
+                    attachTargetPerUnit: 0,
+                    effectiveTargetPerUnit: 0,
+                    timeTier: catOk ? 0 : 2,
+                    unitTotalTime,
+                    unpricedInputs: [],
+                    failReason: catOk ? "" : (isZh ? "催化剂制作耗时未知（∞）" : "Catalyst craft time N/A (∞)"),
+                    combatFarmMeta: {
+                        zoneHrid: snap.zoneHrid,
+                        zoneName: snap.zoneName,
+                        tier: snap.tier,
+                        partySize: snap.partySize,
+                        eph: snap.eph,
+                        loadoutName: snap.loadoutName,
+                        consumableSecondsPerHour: snap.consumableSecondsPerHour,
+                        consumables: snap.consumables || [],
+                        targetPerHour,
+                        dropContribs,
+                    },
+                });
+            }
+        }
+        return Array.from(bestByKey.values());
+    }
+
     function openRareChainRouteDetailModal({
         def,
         topo,
@@ -10166,13 +10298,15 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         const targetHrid = topo.targets[0];
         const targetName = getSafePanelItemName(targetHrid);
         const srcName = row.zhName;
-        const explained = typeof solved.explainSource === "function" ? solved.explainSource(row.hrid) : null;
+        const isFarm = Boolean(row.isCombatZoneFarm && row.combatFarmMeta);
+        const farmMeta = isFarm ? row.combatFarmMeta : null;
+        const explained = !isFarm && typeof solved.explainSource === "function" ? solved.explainSource(row.hrid) : null;
         const u = row.u || explained?.unit || solved.unitStats.get(row.hrid);
-        const srcUnitSec = calculateItemSeconds(row.hrid);
-        const srcValid = Number.isFinite(srcUnitSec) && (srcUnitSec > 0 || (srcUnitSec === 0 && isIntentionalZeroTimeItem(row.hrid)));
-        const srcTotalSec = srcValid ? row.needed * srcUnitSec : Infinity;
+        const srcUnitSec = isFarm ? 3600 : calculateItemSeconds(row.hrid);
+        const srcValid = isFarm ? true : (Number.isFinite(srcUnitSec) && (srcUnitSec > 0 || (srcUnitSec === 0 && isIntentionalZeroTimeItem(row.hrid))));
+        const srcTotalSec = isFarm ? (Number(row.combatTime || 0) + Number(row.consumableTime || 0)) : (srcValid ? row.needed * srcUnitSec : Infinity);
         const teaTotalSec = Number(row.teaTime || 0);
-        const totalActions = row.needed * Number(u?.expectedActions || 0);
+        const totalActions = isFarm ? Number(row.totalActions || 0) : (row.needed * Number(u?.expectedActions || 0));
         const catName = catalystHrid ? getSafePanelItemName(catalystHrid) : (isZh ? "无催化剂" : "None");
         const hasLiveTea = Boolean(liveSummary?.teaBuffs?.activeTeas?.includes("/items/catalytic_tea"));
         const liveAlchLvl = Number(liveSummary?.effectiveLevel || getSkillLevel("/skills/alchemy") || 1);
@@ -10200,8 +10334,11 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         const header = document.createElement("div");
         header.style.cssText = "flex-shrink:0;display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:12px 16px;background:#161b2e;border-bottom:1px solid rgba(255,255,255,0.12);";
         const titleBox = document.createElement("div");
+        const headerTitle = isFarm
+            ? `⚔️ ${isZh ? "战斗专刷" : "Combat Farm"}：${escapeRcHtml(srcName)} (${fmtRcNum(farmMeta.eph, 0)} EPH${farmMeta.loadoutName ? ` · ${escapeRcHtml(farmMeta.loadoutName)}` : ""}) → ${want} ${isZh ? "个" : "×"} ${escapeRcHtml(targetName)}`
+            : `🔎 ${escapeRcHtml(srcName)} → ${want} ${isZh ? "个" : "×"} ${escapeRcHtml(targetName)}`;
         titleBox.innerHTML = `
-            <div style="font-size:14px;font-weight:800;color:#fff;">🔎 ${escapeRcHtml(srcName)} → ${want} ${isZh ? "个" : "×"} ${escapeRcHtml(targetName)}</div>
+            <div style="font-size:14px;font-weight:800;color:#fff;">${headerTitle}</div>
             <div style="font-size:11px;color:#9aa4bf;margin-top:3px;">
                 ${isZh ? `全链路计算拆解 · 炼金 Lv.${liveAlchLvl} · 催化剂：${escapeRcHtml(catName)} · 催化茶：${hasLiveTea ? "已开" : "未开"} · 节约：${((1 - conservation) * 100).toFixed(1)}%` : `Full chain breakdown · Alchemy Lv.${liveAlchLvl} · Catalyst: ${escapeRcHtml(catName)} · CatTea: ${hasLiveTea ? "ON" : "OFF"}`}
             </div>
@@ -10236,11 +10373,13 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                 accent: row.timeTier === 0 ? "#3fb950" : "#f85149",
             },
             {
-                title: isZh ? "需投入上游原料" : "Source Needed",
-                val: `${fmtRcNum(row.needed, 2)}`,
-                sub: srcValid
-                    ? `${isZh ? "单件" : "Unit"} ${formatAutoDuration(srcUnitSec)} · ${isZh ? "共" : "Sum"} ${formatAutoDuration(srcTotalSec)}`
-                    : (isZh ? "原料耗时 ∞（未配置战斗/特殊来源）" : "Source time ∞ (unconfigured)"),
+                title: isFarm ? (isZh ? "需战斗挂机时长" : "Combat Hours") : (isZh ? "需投入上游原料" : "Source Needed"),
+                val: isFarm ? `${fmtRcNum(row.needed, 2)} ${isZh ? "小时" : "h"}` : `${fmtRcNum(row.needed, 2)}`,
+                sub: isFarm
+                    ? `${isZh ? "战斗" : "Combat"} ${formatAutoDuration(row.combatTime || 0)}${(row.consumableTime || 0) > 0 ? ` + ${isZh ? "消耗品" : "Cons"} ${formatAutoDuration(row.consumableTime || 0)}` : ""}`
+                    : (srcValid
+                        ? `${isZh ? "单件" : "Unit"} ${formatAutoDuration(srcUnitSec)} · ${isZh ? "共" : "Sum"} ${formatAutoDuration(srcTotalSec)}`
+                        : (isZh ? "原料耗时 ∞（未配置战斗/特殊来源）" : "Source time ∞ (unconfigured)")),
                 accent: "#f0b429",
             },
             {
@@ -10272,36 +10411,78 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         sec1.innerHTML = `<div style="font-weight:700;margin-bottom:6px;color:#fff;">🧮 ${isZh ? "一、总工时汇总公式" : "1. Total Time Formula"}</div>`;
         const fTable = document.createElement("table");
         fTable.style.cssText = "width:100%;border-collapse:collapse;font-size:11px;";
-        const fRows = [
-            [
-                isZh ? "① 上游原料制备" : "1. Source Crafting",
-                `${fmtRcNum(row.needed, 2)} × ${srcValid ? formatAutoDuration(srcUnitSec) : "∞"}`,
-                srcValid ? formatAutoDuration(srcTotalSec) : "∞",
-                srcValid ? "#f0b429" : "#f85149",
-            ],
-            [
-                isZh ? "② 炼金转化动作" : "2. Transmute Actions",
-                `${fmtRcNum(totalActions, 2)} ${isZh ? "次（按各阶段炼金效率折算）" : "actions (with efficiency)"}`,
-                formatAutoDuration(row.actionTime),
-                "#58a6ff",
-            ],
-            [
-                isZh ? "③ 炼金茶饮消耗" : "3. Alchemy Teas",
-                teaSecPerAction > 0
-                    ? `${isZh ? "单次炼金茶" : "Tea/act"} ${formatAutoDuration(teaSecPerAction)} × ${fmtRcNum(totalActions, 2)} ${isZh ? "次（含效率折算）" : "acts"}`
-                    : (isZh ? "当前未计入炼金茶耗时" : "No alchemy tea cost"),
-                formatAutoDuration(teaTotalSec),
-                "#79c0ff",
-            ],
-            [
-                isZh ? "④ 催化剂制作" : "4. Catalyst Crafting",
-                catalystHrid
-                    ? `${escapeRcHtml(catName)} ${fmtRcNum(row.cats, 2)} ${isZh ? "个" : "ea"} × ${catInfo.known ? formatAutoDuration(catInfo.seconds) : (isZh ? "未知" : "N/A")}`
-                    : (isZh ? "未使用催化剂" : "No catalyst"),
-                catalystHrid ? (catInfo.known ? formatAutoDuration(row.catCraftTime) : (isZh ? "未知" : "N/A")) : "0",
-                "#bc8cff",
-            ],
-        ];
+        const consSummaryText = isFarm && farmMeta.consumables.length > 0
+            ? farmMeta.consumables.map((c) => `${getSafePanelItemName(c.itemHrid)} ${fmtRcNum(c.perHour, 1)}/h`).join("、")
+            : "";
+        const fRows = isFarm
+            ? [
+                [
+                    isZh ? "① 战斗挂机时间" : "1. Combat Farming",
+                    `${fmtRcNum(row.needed, 2)}h × 1h（${fmtRcNum(farmMeta.targetPerHour, 3)} ${escapeRcHtml(targetName)}/${isZh ? "时" : "h"}）`,
+                    formatAutoDuration(row.combatTime || 0),
+                    "#f0b429",
+                ],
+                [
+                    isZh ? "② 战斗消耗品" : "2. Combat Consumables",
+                    consSummaryText
+                        ? `${fmtRcNum(row.needed, 2)}h × (${escapeRcHtml(consSummaryText)})`
+                        : (isZh ? "当前无战斗消耗品" : "No combat consumables"),
+                    formatAutoDuration(row.consumableTime || 0),
+                    "#ffa657",
+                ],
+                [
+                    isZh ? "③ 炼金转化动作" : "3. Transmute Actions",
+                    `${fmtRcNum(totalActions, 2)} ${isZh ? "次（按各阶段炼金效率折算）" : "actions (with efficiency)"}`,
+                    formatAutoDuration(row.actionTime),
+                    "#58a6ff",
+                ],
+                [
+                    isZh ? "④ 炼金茶饮消耗" : "4. Alchemy Teas",
+                    teaSecPerAction > 0
+                        ? `${isZh ? "单次炼金茶" : "Tea/act"} ${formatAutoDuration(teaSecPerAction)} × ${fmtRcNum(totalActions, 2)} ${isZh ? "次（含效率折算）" : "acts"}`
+                        : (isZh ? "当前未计入炼金茶耗时" : "No alchemy tea cost"),
+                    formatAutoDuration(teaTotalSec),
+                    "#79c0ff",
+                ],
+                [
+                    isZh ? "⑤ 催化剂制作" : "5. Catalyst Crafting",
+                    catalystHrid
+                        ? `${escapeRcHtml(catName)} ${fmtRcNum(row.cats, 2)} ${isZh ? "个" : "ea"} × ${catInfo.known ? formatAutoDuration(catInfo.seconds) : (isZh ? "未知" : "N/A")}`
+                        : (isZh ? "未使用催化剂" : "No catalyst"),
+                    catalystHrid ? (catInfo.known ? formatAutoDuration(row.catCraftTime) : (isZh ? "未知" : "N/A")) : "0",
+                    "#bc8cff",
+                ],
+            ]
+            : [
+                [
+                    isZh ? "① 上游原料制备" : "1. Source Crafting",
+                    `${fmtRcNum(row.needed, 2)} × ${srcValid ? formatAutoDuration(srcUnitSec) : "∞"}`,
+                    srcValid ? formatAutoDuration(srcTotalSec) : "∞",
+                    srcValid ? "#f0b429" : "#f85149",
+                ],
+                [
+                    isZh ? "② 炼金转化动作" : "2. Transmute Actions",
+                    `${fmtRcNum(totalActions, 2)} ${isZh ? "次（按各阶段炼金效率折算）" : "actions (with efficiency)"}`,
+                    formatAutoDuration(row.actionTime),
+                    "#58a6ff",
+                ],
+                [
+                    isZh ? "③ 炼金茶饮消耗" : "3. Alchemy Teas",
+                    teaSecPerAction > 0
+                        ? `${isZh ? "单次炼金茶" : "Tea/act"} ${formatAutoDuration(teaSecPerAction)} × ${fmtRcNum(totalActions, 2)} ${isZh ? "次（含效率折算）" : "acts"}`
+                        : (isZh ? "当前未计入炼金茶耗时" : "No alchemy tea cost"),
+                    formatAutoDuration(teaTotalSec),
+                    "#79c0ff",
+                ],
+                [
+                    isZh ? "④ 催化剂制作" : "4. Catalyst Crafting",
+                    catalystHrid
+                        ? `${escapeRcHtml(catName)} ${fmtRcNum(row.cats, 2)} ${isZh ? "个" : "ea"} × ${catInfo.known ? formatAutoDuration(catInfo.seconds) : (isZh ? "未知" : "N/A")}`
+                        : (isZh ? "未使用催化剂" : "No catalyst"),
+                    catalystHrid ? (catInfo.known ? formatAutoDuration(row.catCraftTime) : (isZh ? "未知" : "N/A")) : "0",
+                    "#bc8cff",
+                ],
+            ];
         if (Number(row.attachTargetPerUnit || 0) > 0) {
             const totalAttach = row.needed * row.attachTargetPerUnit;
             const sharePct = (100 * row.attachTargetPerUnit) / Math.max(row.effectiveTargetPerUnit, 1e-12);
@@ -10328,11 +10509,31 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         }
         body.appendChild(sec1);
 
-        // Section 2: Recursive Upstream Material Breakdown Tree
+        // Section 2: Recursive Upstream Material Breakdown Tree (or Combat Farm Drop Contribution Table)
         const sec2 = document.createElement("div");
         sec2.style.cssText = "flex-shrink:0;background:#161b2e;border:1px solid rgba(255,255,255,0.10);border-radius:8px;padding:10px 12px;";
-        sec2.innerHTML = `<div style="font-weight:700;margin-bottom:6px;color:#fff;">🌲 ${isZh ? `二、上游原料全链路工时拆解（${escapeRcHtml(srcName)} × ${fmtRcNum(row.needed, 2)}）` : `2. Full Upstream Cost Tree (${escapeRcHtml(srcName)} × ${fmtRcNum(row.needed, 2)})`}</div><div style="font-size:11px;color:#9aa4bf;margin-bottom:6px;">${isZh ? "点击节点可展开或收起子原料；宝石/太阳石节点下方附带贤者之石单价锚点以便追根溯源。" : "Click any node to expand/collapse sub-ingredients."}</div>`;
-        sec2.appendChild(renderUpstreamCostTreeNode(row.hrid, row.needed, 0, new Set(), false));
+        if (isFarm) {
+            sec2.innerHTML = `<div style="font-weight:700;margin-bottom:6px;color:#fff;">⚔️ ${isZh ? `二、该图每小时宝箱与直掉宝石贡献拆解（${escapeRcHtml(srcName)}）` : `2. Hourly Chest & Direct Gem Contributions (${escapeRcHtml(srcName)})`}</div><div style="font-size:11px;color:#9aa4bf;margin-bottom:6px;">${isZh ? `合计 ${fmtRcNum(farmMeta.targetPerHour, 4)} ${escapeRcHtml(targetName)}/小时 → 获取 ${want} 个需挂机 ${fmtRcNum(row.needed, 2)} 小时` : `Total ${fmtRcNum(farmMeta.targetPerHour, 4)} ${escapeRcHtml(targetName)}/h → ${fmtRcNum(row.needed, 2)}h needed for ${want}`}</div>`;
+            const cTable = document.createElement("table");
+            cTable.style.cssText = "width:100%;border-collapse:collapse;font-size:11px;";
+            cTable.innerHTML = `<thead><tr style="color:#9aa4bf;border-bottom:1px solid rgba(255,255,255,0.1);"><th style="text-align:left;padding:4px;">${isZh ? "掉落物品" : "Drop Item"}</th><th style="text-align:right;padding:4px;">${isZh ? "每小时掉落" : "Drops/h"}</th><th style="text-align:right;padding:4px;">${isZh ? `单件期望${escapeRcHtml(targetName)}` : "Target/ea"}</th><th style="text-align:right;padding:4px;">${isZh ? `每小时${escapeRcHtml(targetName)}贡献` : "Target/h"}</th><th style="text-align:right;padding:4px;">${isZh ? "贡献占比" : "Share"}</th></tr></thead>`;
+            const cBody = document.createElement("tbody");
+            for (const d of farmMeta.dropContribs) {
+                const tr = document.createElement("tr");
+                tr.style.borderBottom = "1px solid rgba(255,255,255,0.06)";
+                const tag = d.isChest
+                    ? `<span style="color:#f0b429;font-size:10px;">[${isZh ? "箱" : "Chest"}]</span>`
+                    : `<span style="color:#58a6ff;font-size:10px;">[${isZh ? "直掉" : "Gem"}]</span>`;
+                const share = farmMeta.targetPerHour > 0 ? (100 * d.targetPerHour / farmMeta.targetPerHour) : 0;
+                tr.innerHTML = `<td style="padding:4px;">${escapeRcHtml(getSafePanelItemName(d.itemHrid))} ${tag}</td><td style="text-align:right;padding:4px;">${fmtRcNum(d.dph, 3)}</td><td style="text-align:right;padding:4px;color:#9aa4bf;">${fmtRcNum(d.perUnitTarget, 4)}</td><td style="text-align:right;padding:4px;color:#3fb950;font-weight:700;">${fmtRcNum(d.targetPerHour, 4)}</td><td style="text-align:right;padding:4px;color:#f0b429;">${share.toFixed(1)}%</td>`;
+                cBody.appendChild(tr);
+            }
+            cTable.appendChild(cBody);
+            sec2.appendChild(cTable);
+        } else {
+            sec2.innerHTML = `<div style="font-weight:700;margin-bottom:6px;color:#fff;">🌲 ${isZh ? `二、上游原料全链路工时拆解（${escapeRcHtml(srcName)} × ${fmtRcNum(row.needed, 2)}）` : `2. Full Upstream Cost Tree (${escapeRcHtml(srcName)} × ${fmtRcNum(row.needed, 2)})`}</div><div style="font-size:11px;color:#9aa4bf;margin-bottom:6px;">${isZh ? "点击节点可展开或收起子原料；宝石/太阳石节点下方附带贤者之石单价锚点以便追根溯源。" : "Click any node to expand/collapse sub-ingredients."}</div>`;
+            sec2.appendChild(renderUpstreamCostTreeNode(row.hrid, row.needed, 0, new Set(), false));
+        }
         body.appendChild(sec2);
 
         // Section 3: Markov Chain Transmutation Stage Breakdown
@@ -11119,6 +11320,12 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                         });
                     }
                 }
+                if (targetHrid0 === "/items/sunstone") {
+                    const farmRows = buildSunstoneCombatZoneFarmRows(topo, solvedByCat, catInfoByHrid, conservation);
+                    for (let i = 0; i < farmRows.length; i += 1) {
+                        baseRows.push(farmRows[i]);
+                    }
+                }
                 _rareChainReverseCache = { key: revCacheKey, conservation, baseRows };
             }
 
@@ -11198,6 +11405,11 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                     }
                     const totalTime = br.timeTier === 2 ? Infinity : br.unitTotalTime * want;
                     rows.push({
+                        isCombatZoneFarm: Boolean(br.isCombatZoneFarm),
+                        combatFarmMeta: br.combatFarmMeta || null,
+                        combatTime: br.isCombatZoneFarm ? br.unitCombatTime * want : 0,
+                        consumableTime: br.isCombatZoneFarm ? br.unitConsumableTime * want : 0,
+                        totalActions: br.isCombatZoneFarm ? br.unitActionsPerTarget * want : 0,
                         hrid: br.hrid,
                         zhName: br.zhName,
                         catalystHrid: br.catalystHrid,
@@ -11273,9 +11485,11 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                         });
                     });
 
-                    let badgeHtml = r.isChest
-                        ? '<span style="color:#f0b429;font-size:10px;">[箱]</span>'
-                        : `<span style="color:#8b949e;">(${(r.rate * 100).toFixed(0)}%)</span>`;
+                    let badgeHtml = r.isCombatZoneFarm
+                        ? `<span style="color:#3fb950;font-size:10px;border:1px solid rgba(63,185,80,0.45);border-radius:3px;padding:0 3px;background:rgba(63,185,80,0.12);">${isZh ? "战斗专刷" : "Combat Farm"}</span> <span style="color:#8b949e;">(${fmtRcNum(r.combatFarmMeta?.eph || 0, 0)} EPH)</span>`
+                        : r.isChest
+                            ? '<span style="color:#f0b429;font-size:10px;">[箱]</span>'
+                            : `<span style="color:#8b949e;">(${(r.rate * 100).toFixed(0)}%)</span>`;
                     if (r.unpricedInputs.length > 0) {
                         const tip = (isZh ? "含未配置战斗/特殊来源（按 ∞ 计）：" : "Unconfigured inputs (∞): ") + r.unpricedInputs.join("、");
                         badgeHtml += ` <span title="${escapeRcHtml(tip)}" style="color:#f85149;font-size:10px;border:1px solid rgba(248,81,73,0.45);border-radius:3px;padding:0 3px;">${isZh ? "缺来源 ∞" : "Missing ∞"}</span>`;
@@ -11297,7 +11511,8 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                         totalCellHtml = `<span title="${escapeRcHtml(r.failReason)}" style="color:#f85149;font-weight:700;">∞</span> <span title="${escapeRcHtml(r.failReason)}" style="color:#8b949e;font-size:10px;">${escapeRcHtml(shortReason)}</span>`;
                     }
 
-                    tr.innerHTML = `<td style="padding:4px;">${i === 0 && r.timeTier === 0 ? "🏆 " : ""}<span style="text-decoration:underline dotted rgba(88,166,255,0.55);text-underline-offset:2px;">${escapeRcHtml(r.zhName)}</span> ${badgeHtml}</td><td style="padding:4px;">${catBadgeHtml}</td><td style="text-align:right;padding:4px;color:#f0b429;font-weight:700;">${fmtRcNum(r.needed, 1)}</td><td style="text-align:right;padding:4px;white-space:nowrap;">${catCellHtml}</td><td style="text-align:right;padding:4px;">${formatAutoDuration(r.actionTime)}</td><td style="text-align:right;padding:4px;">${totalCellHtml}</td>`;
+                    const neededCellHtml = r.isCombatZoneFarm ? `${fmtRcNum(r.needed, 2)}h` : fmtRcNum(r.needed, 1);
+                    tr.innerHTML = `<td style="padding:4px;">${i === 0 && r.timeTier === 0 ? "🏆 " : ""}<span style="text-decoration:underline dotted rgba(88,166,255,0.55);text-underline-offset:2px;">${escapeRcHtml(r.zhName)}</span> ${badgeHtml}</td><td style="padding:4px;">${catBadgeHtml}</td><td style="text-align:right;padding:4px;color:#f0b429;font-weight:700;">${neededCellHtml}</td><td style="text-align:right;padding:4px;white-space:nowrap;">${catCellHtml}</td><td style="text-align:right;padding:4px;">${formatAutoDuration(r.actionTime)}</td><td style="text-align:right;padding:4px;">${totalCellHtml}</td>`;
                     rBody.appendChild(tr);
                 }
                 rTable.appendChild(rBody);
@@ -24907,6 +25122,8 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         setAttachedRareYieldEnabled,
         solveTransmuteMarkovChain,
         resolveRareChainTopology,
+        getConfiguredCombatZoneHourlySnapshots,
+        buildSunstoneCombatZoneFarmRows,
         getItemSecondsLinearRelationToTarget,
         getSkillingScrollTimeSavings,
         getItemScrollValueEntries,

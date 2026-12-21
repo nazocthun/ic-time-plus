@@ -1436,8 +1436,8 @@ for (const marker of [
     console.log("  [PASS CHECK] Unconfigured combat/special materials priced as infinite (null / ∞) & exempt items preserved");
 
     // 22. Verify upstream ICTime v1.0.56 rebase + multiplicative catalyst & infinite-time protections
-    if (!src.includes("// @version      1.0.56-mod.5") || !src.includes('window.__ICTIME_VERSION__ = "1.0.56-mod.5"')) {
-        throw new Error("Expected version 1.0.56-mod.5 metadata in dist/ICTime.user.js");
+    if (!src.includes("// @version      1.0.56-mod.6") || !src.includes('window.__ICTIME_VERSION__ = "1.0.56-mod.6"')) {
+        throw new Error("Expected version 1.0.56-mod.6 metadata in dist/ICTime.user.js");
     }
     for (const staleSym of ["FLAT_DUNGEON_CHEST_HRID_SET", "TIME_CALCULATOR_ITEM_HRIDS", "getItemHridFromHoveredSource", "taskTimeRefreshFrame", "LABYRINTH_SHOE_ZERO_ENHANCEMENT_MATERIAL_ITEM_HRIDS"]) {
         if (new RegExp(`\\b${staleSym}\\b`).test(src)) {
@@ -2055,6 +2055,145 @@ for (const marker of [
             throw new Error(`OFF tooltip (${planOff.totalSeconds}) vs reverse (${revOff}) diverged by ${(relDiffOff * 100).toFixed(6)}%`);
         }
         console.log(`  [PASS CHECK] Unified Oil tooltip vs Rare Chain reverse (ON: ${planOn.itemHrid.split("/").pop()}+${(planOn.catalystItemHrid || "none").split("/").pop()}=${(planOn.totalSeconds / 86400).toFixed(2)}d, OFF: ${planOff.itemHrid.split("/").pop()}+${(planOff.catalystItemHrid || "none").split("/").pop()}=${(planOff.totalSeconds / 86400).toFixed(2)}d, exact diff<1e-6)`);
+    }
+
+    // 28. Verify Sunstone Combat Zone Dedicated Farming Routes (chests + direct gem drops combined)
+    {
+        if (!src.includes("战斗专刷") || !src.includes("function getConfiguredCombatZoneHourlySnapshots(") || !src.includes("function buildSunstoneCombatZoneFarmRows(")) {
+            throw new Error("Missing Sunstone combat farm route markers in bundle");
+        }
+        const workerPath = path.join(__dirname, "fixtures", "shykai_src_worker.js");
+        const workerLines = fs.readFileSync(workerPath, "utf8").split("\n");
+        const am = vm.runInNewContext(workerLines.find((l) => l.includes('"/actions/alchemy/coinify":{"hrid"')).replace(/^.*?=\s*/, ""));
+        const im = vm.runInNewContext(workerLines.find((l) => l.includes('"/items/abyssal_essence":{"hrid"')).replace(/^.*?=\s*/, ""));
+        const mm = vm.runInNewContext(workerLines.find((l) => l.includes('"/monsters/fly":{"hrid"')).replace(/^.*?=\s*/, ""));
+        const prefixMatch = src.match(/const COMBAT_EPH_STORAGE_PREFIX = "([^"]+)"/);
+        const combatKey = `${prefixMatch[1]}:default`;
+        const zones = {
+            "/actions/combat/twilight_zone": {
+                parties: {
+                    1: {
+                        tiers: {
+                            0: { eph: 300 },
+                            1: { eph: 250 },
+                        },
+                    },
+                },
+            },
+            "/actions/combat/golem_cave": {
+                parties: {
+                    1: {
+                        tiers: {
+                            0: { eph: 350 },
+                        },
+                    },
+                },
+            },
+        };
+        const storage = new Map([[combatKey, JSON.stringify({
+            combatDropRatePct: 0,
+            combatDropQtyPct: 0,
+            combatRareFindPct: 0,
+            globalConsumables: [],
+            zones,
+        })]]);
+        const simSandbox = {
+            console, Math, Date, JSON, Array, Object, Map, Set, Number, String, Boolean, RegExp, Error, TypeError, RangeError, Promise,
+            parseInt, parseFloat, isNaN, isFinite, encodeURIComponent, decodeURIComponent,
+            setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
+            requestAnimationFrame: () => 0, cancelAnimationFrame: () => {},
+            AbortController, URL, URLSearchParams, Blob,
+            location: { hostname: "www.milkywayidle.com", origin: "https://www.milkywayidle.com", href: "https://www.milkywayidle.com/", search: "" },
+            navigator: { language: "zh-CN", languages: ["zh-CN"] },
+            localStorage: { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, String(v)), removeItem: (k) => storage.delete(k) },
+            document: { body: null, documentElement: { lang: "zh-CN" }, getElementById: () => null, querySelector: () => null, querySelectorAll: () => [], addEventListener: () => {}, createElement: () => ({ style: {}, dataset: {}, classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } }, appendChild() {}, append() {}, addEventListener() {}, setAttribute() {} }) },
+            GM_getValue: (k, d) => (storage.has(k) ? storage.get(k) : d),
+            GM_setValue: (k, v) => storage.set(k, v),
+            GM_addValueChangeListener: () => 0, GM_removeValueChangeListener: () => {},
+            MutationObserver: class { observe() {} disconnect() {} },
+            Element: class {}, HTMLElement: class {}, Node: { TEXT_NODE: 3 }, WebSocket: class { constructor() {} },
+            addEventListener: () => {}, removeEventListener: () => {},
+        };
+        simSandbox.window = simSandbox;
+        simSandbox.globalThis = simSandbox;
+        simSandbox.unsafeWindow = simSandbox;
+        simSandbox.self = simSandbox;
+        vm.runInNewContext(src, simSandbox);
+        const dbg = simSandbox.__ICTIME_DEBUG__;
+        const st = dbg.state;
+        st.actionDetailMap = am;
+        st.itemDetailMap = im;
+        st.cachedInitClientData = {
+            actionDetailMap: am,
+            itemDetailMap: im,
+            combatMonsterDetailMap: mm,
+            openableLootDropMap,
+        };
+        st.characterSkillMap = { "/skills/alchemy": { skillHrid: "/skills/alchemy", level: 100 } };
+        st.characterSkills = Object.values(st.characterSkillMap);
+        st.characterItemMap = {};
+        st.characterItems = [];
+        st.characterItemByLocationMap = {};
+        st.characterLoadoutDict = {};
+
+        const snaps = dbg.getConfiguredCombatZoneHourlySnapshots();
+        if (snaps.length !== 3) {
+            throw new Error(`Expected 3 snapshots (twilight T0/T1 + golem T0), got ${snaps.length}`);
+        }
+        const sunDef = api.RARE_TRANSMUTE_CHAIN_DEFS.find((d) => d.id === "sunstone");
+        const sunTopo = dbg.resolveRareChainTopology(sunDef);
+        const summary = { seconds: 10, effectiveLevel: 100, alchemySuccessFraction: 0.05, successRateFraction: 0, conservationFraction: 0.1 };
+        const solvedByCat = new Map();
+        const catInfoByHrid = new Map([
+            ["", { known: true, seconds: 0 }],
+            ["/items/catalyst_of_transmutation", { known: true, seconds: 150 }],
+            ["/items/prime_catalyst", { known: true, seconds: 3000 }],
+        ]);
+        for (const catHrid of ["", "/items/catalyst_of_transmutation", "/items/prime_catalyst"]) {
+            solvedByCat.set(catHrid, dbg.solveTransmuteMarkovChain({
+                targetHrids: sunTopo.targets,
+                activeHrids: sunTopo.defaultRecycleSet,
+                sourceHrids: sunTopo.sources,
+                actionSummary: summary,
+                catalystItemHrid: catHrid,
+                teaSecondsPerAction: 2,
+            }));
+        }
+        const conservation = 0.9;
+        const farmRows = dbg.buildSunstoneCombatZoneFarmRows(sunTopo, solvedByCat, catInfoByHrid, conservation);
+        if (farmRows.length !== 6) {
+            throw new Error(`Expected 6 deduplicated farm rows (2 zones × 3 catalysts), got ${farmRows.length}`);
+        }
+        const twiRow = farmRows.find((r) => r.hrid === "/actions/combat/twilight_zone" && r.catalystHrid === "/items/catalyst_of_transmutation");
+        const golRow = farmRows.find((r) => r.hrid === "/actions/combat/golem_cave" && r.catalystHrid === "/items/catalyst_of_transmutation");
+        if (!twiRow || !golRow) {
+            throw new Error("Missing expected Twilight Zone or Golem Cave farm row");
+        }
+        const twiDrops = new Set(twiRow.combatFarmMeta.dropContribs.map((d) => d.itemHrid));
+        if (!twiDrops.has("/items/large_treasure_chest") || !twiDrops.has("/items/moonstone")) {
+            throw new Error(`Twilight Zone should combine chest + moonstone, got ${Array.from(twiDrops)}`);
+        }
+        const golDrops = new Set(golRow.combatFarmMeta.dropContribs.map((d) => d.itemHrid));
+        if (!golDrops.has("/items/garnet") || !golDrops.has("/items/jade") || !golDrops.has("/items/amethyst")) {
+            throw new Error(`Golem Cave should include direct garnet/jade/amethyst drops, got ${Array.from(golDrops)}`);
+        }
+        // Verify exact formula match for Twilight Zone row
+        const twiSnap = snaps.find((s) => s.zoneHrid === "/actions/combat/twilight_zone" && s.tier === twiRow.combatFarmMeta.tier);
+        const solvedT = solvedByCat.get("/items/catalyst_of_transmutation");
+        let expTph = 0, expActSec = 0, expTeaSec = 0, expCats = 0;
+        for (const h of sunTopo.sources) {
+            const dph = twiSnap.dropsPerHourMap.get(h) || 0;
+            if (!(dph > 0)) continue;
+            const u = solvedT.unitStats.get(h);
+            if (!u || !(u.expectedTarget > 1e-9)) continue;
+            expTph += dph * u.expectedTarget;
+            expActSec += dph * u.expectedActionSeconds;
+            expTeaSec += dph * u.expectedTeaSeconds;
+            expCats += dph * u.expectedCatalysts;
+        }
+        const expTotal = (1 / expTph) * (twiSnap.effectiveHourSeconds + expActSec + expTeaSec + expCats * conservation * 150);
+        assertClose("Twilight Zone Sunstone farm unitTotalTime (s)", twiRow.unitTotalTime, expTotal, 1e-6);
+        console.log(`  [PASS CHECK] Sunstone combat farm routes (Twilight ${(twiRow.unitTotalTime / 3600).toFixed(2)}h/ea, Golem ${(golRow.unitTotalTime / 3600).toFixed(2)}h/ea, chest+direct gems combined)`);
     }
 }
 
