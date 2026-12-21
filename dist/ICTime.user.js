@@ -3,7 +3,7 @@
 // @name:en      ICTime Plus
 // @name:zh-CN   ICTime Plus 铁牛时间与稀有链计算
 // @namespace    https://github.com/nazocthun/ic-time-plus
-// @version      1.0.43-mod.2
+// @version      1.0.43-mod.3
 // @description  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:en  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:zh-CN  在 Milky Way Idle 中显示物品时间成本、稀有转化链规划与铁牛辅助信息（MIT 重构增强版）。
@@ -1091,7 +1091,7 @@
         return;
     }
 
-    window.__ICTIME_VERSION__ = "1.0.43-mod.2";
+    window.__ICTIME_VERSION__ = "1.0.43-mod.3";
     const previousController = window.__ICTIME_CONTROLLER__;
     if (previousController && typeof previousController.shutdown === "function") {
         previousController.shutdown();
@@ -1588,6 +1588,8 @@
         fixedDecomposePlanCache: new Map(),
         fixedTransmutePlanCache: new Map(),
         rareChainPlanCache: new Map(),
+        teaLeafFallbackPlanCache: new Map(),
+        computingTeaLeafFallbackSet: new Set(),
         combatDropPlanMapCache: null,
         computingPhiloFallbackPlan: false,
         lastCalcFingerprint: "",
@@ -2191,6 +2193,7 @@
         state.fixedDecomposePlanCache.clear();
         state.fixedTransmutePlanCache.clear();
         state.rareChainPlanCache.clear();
+        state.teaLeafFallbackPlanCache.clear();
         state.combatDropPlanMapCache = null;
         state.fixedAttachedRareTooltipPlanCache.clear();
         state.attachedRareYieldCache.clear();
@@ -2219,6 +2222,8 @@
             fixedDecomposePlanCache: state.fixedDecomposePlanCache,
             fixedTransmutePlanCache: state.fixedTransmutePlanCache,
             rareChainPlanCache: state.rareChainPlanCache,
+            teaLeafFallbackPlanCache: state.teaLeafFallbackPlanCache,
+            computingTeaLeafFallbackSet: state.computingTeaLeafFallbackSet,
             combatDropPlanMapCache: state.combatDropPlanMapCache,
             computingPhiloFallbackPlan: state.computingPhiloFallbackPlan,
             fixedAttachedRareTooltipPlanCache: state.fixedAttachedRareTooltipPlanCache,
@@ -2254,6 +2259,8 @@
         state.fixedDecomposePlanCache = new Map();
         state.fixedTransmutePlanCache = new Map();
         state.rareChainPlanCache = new Map();
+        state.teaLeafFallbackPlanCache = new Map();
+        state.computingTeaLeafFallbackSet = new Set();
         state.combatDropPlanMapCache = null;
         state.computingPhiloFallbackPlan = false;
         state.fixedAttachedRareTooltipPlanCache = new Map();
@@ -2277,6 +2284,8 @@
             state.fixedDecomposePlanCache = snapshot.fixedDecomposePlanCache;
             state.fixedTransmutePlanCache = snapshot.fixedTransmutePlanCache;
             state.rareChainPlanCache = snapshot.rareChainPlanCache;
+            state.teaLeafFallbackPlanCache = snapshot.teaLeafFallbackPlanCache;
+            state.computingTeaLeafFallbackSet = snapshot.computingTeaLeafFallbackSet;
             state.combatDropPlanMapCache = snapshot.combatDropPlanMapCache;
             state.computingPhiloFallbackPlan = snapshot.computingPhiloFallbackPlan;
             state.fixedAttachedRareTooltipPlanCache = snapshot.fixedAttachedRareTooltipPlanCache;
@@ -7387,6 +7396,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                 // Static always-priced leaves
                 if (cur === "/items/coin") continue;
                 if (typeof ZERO_TIME_COMBAT_ESSENCE_HRIDS !== "undefined" && ZERO_TIME_COMBAT_ESSENCE_HRIDS.has(cur)) continue;
+                if (typeof TEA_LEAF_ITEM_HRIDS !== "undefined" && TEA_LEAF_ITEM_HRIDS.has(cur)) continue;
                 if (typeof FIXED_ATTACHED_RARE_TOOLTIP_SOURCE_RULES !== "undefined" && FIXED_ATTACHED_RARE_TOOLTIP_SOURCE_RULES[cur]) continue;
                 if (typeof FIXED_DECOMPOSE_SOURCE_RULES !== "undefined" && FIXED_DECOMPOSE_SOURCE_RULES[cur]) continue;
                 if (typeof FIXED_TRANSMUTE_SOURCE_RULES !== "undefined" && FIXED_TRANSMUTE_SOURCE_RULES[cur]) continue;
@@ -7596,6 +7606,223 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             return bestPlan;
         } finally {
             state.computingPhiloFallbackPlan = false;
+        }
+    }
+
+    // =========================================================================
+    // [ICTime-Mod] Tea Leaf Transmutation Fallback
+    // Priority: Combat Drop EPH -> Cheapest Transmutation from foraged sources
+    // (coffee beans / berries / fruits) or EPH-priced adjacent tea leaves.
+    // =========================================================================
+    const TEA_LEAF_ITEM_HRIDS = new Set([
+        "/items/green_tea_leaf",
+        "/items/black_tea_leaf",
+        "/items/burble_tea_leaf",
+        "/items/moolong_tea_leaf",
+        "/items/red_tea_leaf",
+        "/items/emp_tea_leaf",
+    ]);
+
+    function getTeaLeafTransmuteFallbackPlan(itemHrid, stack = new Set()) {
+        if (!TEA_LEAF_ITEM_HRIDS.has(itemHrid)) {
+            return null;
+        }
+        // Combat Drop EPH always takes priority when configured for this tea leaf
+        if (typeof getCombatZoneDropTimePlan === "function" && getCombatZoneDropTimePlan(itemHrid)) {
+            return null;
+        }
+        if (stack.size === 0 && state.teaLeafFallbackPlanCache?.has(itemHrid)) {
+            return state.teaLeafFallbackPlanCache.get(itemHrid);
+        }
+        const guardSet = state.computingTeaLeafFallbackSet || (state.computingTeaLeafFallbackSet = new Set());
+        if (guardSet.has(itemHrid)) {
+            return null;
+        }
+        const transmuteAction = state.actionDetailMap?.["/actions/alchemy/transmute"];
+        if (!transmuteAction || !state.itemDetailMap) {
+            return null;
+        }
+
+        const { transmuteRev } = ensureTransmuteGraphIndex();
+        const candidateEdges = transmuteRev.get(itemHrid) || [];
+        const candidates = [];
+        for (let i = 0; i < candidateEdges.length; i += 1) {
+            const sourceItemHrid = candidateEdges[i]?.sourceHrid;
+            if (!sourceItemHrid || sourceItemHrid === itemHrid || stack.has(sourceItemHrid)) continue;
+            const hasGatherAction = typeof findActionForItem === "function" && Boolean(findActionForItem(sourceItemHrid));
+            const hasAdjacentLeafEph = TEA_LEAF_ITEM_HRIDS.has(sourceItemHrid) &&
+                typeof getCombatZoneDropTimePlan === "function" &&
+                Boolean(getCombatZoneDropTimePlan(sourceItemHrid));
+            if (hasGatherAction || hasAdjacentLeafEph) {
+                candidates.push(sourceItemHrid);
+            }
+        }
+        if (candidates.length === 0) {
+            return null;
+        }
+
+        guardSet.add(itemHrid);
+        try {
+            const actionSummary = getActionSummary(transmuteAction);
+            const actionSeconds = Number(actionSummary?.seconds || 0);
+            const conservationFactor = Math.max(0, 1 - Number(actionSummary?.conservationFraction || 0));
+
+            const sourceStack = new Set(stack);
+            sourceStack.add(itemHrid);
+
+            const teaPerAction = actionSeconds / Math.max(actionSummary?.teaBuffs?.durationSeconds || 300, 1);
+            let teaSecondsTotal = 0;
+            let teaCyclicSkip = false;
+            const teas = [];
+            for (const teaItemHrid of (actionSummary?.teaBuffs?.activeTeas || [])) {
+                if (
+                    teaItemHrid === itemHrid ||
+                    sourceStack.has(teaItemHrid) ||
+                    (typeof itemDependsOnCurrentRecipe === "function" && itemDependsOnCurrentRecipe(teaItemHrid, itemHrid))
+                ) {
+                    teaCyclicSkip = true;
+                    continue;
+                }
+                const teaSeconds = calculateItemSeconds(teaItemHrid, new Set(sourceStack));
+                if (teaSeconds == null || !Number.isFinite(teaSeconds) || teaSeconds < 0) {
+                    teaCyclicSkip = true;
+                    continue;
+                }
+                const tSec = teaPerAction * teaSeconds;
+                teaSecondsTotal += tSec;
+                teas.push({ itemHrid: teaItemHrid, totalSeconds: tSec });
+            }
+
+            const catalystOptions = [{ hrid: "", seconds: 0 }];
+            for (const catHrid of ["/items/catalyst_of_transmutation", "/items/prime_catalyst"]) {
+                if (sourceStack.has(catHrid)) continue;
+                const catSec = calculateItemSeconds(catHrid, new Set(sourceStack));
+                if (Number.isFinite(catSec) && catSec > 0) {
+                    catalystOptions.push({ hrid: catHrid, seconds: catSec });
+                }
+            }
+
+            let bestPlan = null;
+            const sideDropSecCache = new Map();
+
+            for (let i = 0; i < candidates.length; i += 1) {
+                const sourceItemHrid = candidates[i];
+                const sourceItemDetail = state.itemDetailMap[sourceItemHrid];
+                const dropTable = sourceItemDetail?.alchemyDetail?.transmuteDropTable || [];
+                const transmuteDrop = dropTable.find((d) => d?.itemHrid === itemHrid);
+                if (!transmuteDrop) continue;
+
+                const sourceItemSeconds = calculateItemSeconds(sourceItemHrid, new Set(sourceStack));
+                if (sourceItemSeconds == null || !Number.isFinite(sourceItemSeconds) || sourceItemSeconds <= 0) {
+                    continue;
+                }
+
+                const bulkMultiplier = Math.max(1, Number(sourceItemDetail?.alchemyDetail?.bulkMultiplier || 1));
+                const efficiencyFraction = getAlchemyDecomposeEfficiencyFraction(sourceItemHrid, actionSummary);
+                const efficiencyMultiplier = Math.max(1 + efficiencyFraction, 1);
+                const averageTargetCount = ((Number(transmuteDrop.minCount || 0) + Number(transmuteDrop.maxCount || 0)) / 2) * Number(transmuteDrop.dropRate || 0);
+                if (!Number.isFinite(averageTargetCount) || averageTargetCount <= 0) continue;
+
+                const sourceBaseSeconds = sourceItemSeconds * bulkMultiplier;
+                const sourceSeconds = sourceBaseSeconds * efficiencyMultiplier;
+
+                for (let c = 0; c < catalystOptions.length; c += 1) {
+                    const catOpt = catalystOptions[c];
+                    const successChance = getAlchemyTransmuteSuccessChance(sourceItemHrid, actionSummary, catOpt.hrid);
+                    const expectedOutputCount = successChance * averageTargetCount * efficiencyMultiplier;
+                    if (!Number.isFinite(expectedOutputCount) || expectedOutputCount <= 0) continue;
+
+                    const catalystSecondsTotal = catOpt.hrid
+                        ? catOpt.seconds * successChance * efficiencyMultiplier * conservationFactor
+                        : 0;
+
+                    let sideOutputSeconds = 0;
+                    let sideCyclicSkip = false;
+                    const sideOutputs = [];
+                    for (let dIdx = 0; dIdx < dropTable.length; dIdx += 1) {
+                        const drop = dropTable[dIdx];
+                        if (!drop?.itemHrid || drop.itemHrid === itemHrid || drop.itemHrid === "/items/coin") continue;
+                        const avgCnt = (Number(drop.minCount || 0) + Number(drop.maxCount || 0)) / 2;
+                        const expCnt = successChance * Number(drop.dropRate || 0) * avgCnt * efficiencyMultiplier;
+                        if (!Number.isFinite(expCnt) || expCnt <= 0) continue;
+
+                        let outSec = null;
+                        if (drop.itemHrid === sourceItemHrid) {
+                            outSec = sourceItemSeconds;
+                        } else if (sourceStack.has(drop.itemHrid)) {
+                            sideCyclicSkip = true;
+                            continue;
+                        } else if (sideDropSecCache.has(drop.itemHrid)) {
+                            outSec = sideDropSecCache.get(drop.itemHrid);
+                            if (outSec === null) sideCyclicSkip = true;
+                        } else {
+                            const candSec = calculateItemSeconds(drop.itemHrid, new Set(sourceStack));
+                            outSec = Number.isFinite(candSec) && candSec > 0 ? candSec : null;
+                            if (outSec === null) sideCyclicSkip = true;
+                            sideDropSecCache.set(drop.itemHrid, outSec);
+                        }
+                        if (!Number.isFinite(outSec) || outSec <= 0) continue;
+
+                        const expSec = expCnt * outSec;
+                        sideOutputSeconds += expSec;
+                        sideOutputs.push({
+                            itemHrid: drop.itemHrid,
+                            itemName: typeof getLocalizedItemName === "function"
+                                ? getLocalizedItemName(drop.itemHrid, state.itemDetailMap?.[drop.itemHrid]?.name || drop.itemHrid)
+                                : (state.itemDetailMap?.[drop.itemHrid]?.name || drop.itemHrid),
+                            expectedCount: expCnt,
+                            outputSeconds: outSec,
+                            expectedSeconds: expSec,
+                        });
+                    }
+
+                    const netSeconds = Math.max(0, actionSeconds + teaSecondsTotal + catalystSecondsTotal + sourceSeconds - sideOutputSeconds);
+                    const totalSeconds = netSeconds / expectedOutputCount;
+                    if (!Number.isFinite(totalSeconds) || totalSeconds <= 0) continue;
+
+                    if (!bestPlan || totalSeconds < bestPlan.totalSeconds) {
+                        const itemName = typeof getLocalizedItemName === "function"
+                            ? getLocalizedItemName(sourceItemHrid, sourceItemDetail?.name || sourceItemHrid)
+                            : (sourceItemDetail?.name || sourceItemHrid);
+                        bestPlan = {
+                            kind: "tea_leaf_transmute_fallback",
+                            routeKind: "transmute_fallback",
+                            itemHrid: sourceItemHrid,
+                            sourceItemHrid,
+                            itemName,
+                            bulkMultiplier,
+                            successChance,
+                            sourceItemSeconds,
+                            sourceBaseSeconds,
+                            sourceSeconds,
+                            teaSecondsTotal,
+                            teas,
+                            catalystItemHrid: catOpt.hrid,
+                            catalystSecondsTotal,
+                            sideOutputSeconds,
+                            netSeconds,
+                            actionSeconds,
+                            rawActionSeconds: actionSummary.seconds,
+                            efficiencyFraction,
+                            efficiencyMultiplier,
+                            expectedOutputCount,
+                            averageTargetCount,
+                            transmuteDropRate: Number(transmuteDrop.dropRate || 0),
+                            totalSeconds,
+                            sideOutputs,
+                            action: transmuteAction,
+                            hadCyclicSkip: teaCyclicSkip || sideCyclicSkip,
+                        };
+                    }
+                }
+            }
+
+            if (stack.size === 0 && state.teaLeafFallbackPlanCache && (!bestPlan || !bestPlan.hadCyclicSkip)) {
+                state.teaLeafFallbackPlanCache.set(itemHrid, bestPlan);
+            }
+            return bestPlan;
+        } finally {
+            guardSet.delete(itemHrid);
         }
     }
 
@@ -9436,6 +9663,9 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                         if (fp?.routeKind === "transmute_fallback") {
                             return { label: isZh ? "转化兜底" : "Transmute Fallback", color: "#f5b74a" };
                         }
+                    }
+                    if (typeof TEA_LEAF_ITEM_HRIDS !== "undefined" && TEA_LEAF_ITEM_HRIDS.has(itemHrid)) {
+                        return { label: isZh ? "转化兜底" : "Transmute Fallback", color: "#f5b74a" };
                     }
                     return {
                         label: bd.alchemyMode === "decompose" ? (isZh ? "分解" : "Decompose") : (isZh ? "转化" : "Transmute"),
@@ -12999,6 +13229,14 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                     state.itemTimeCache.set(itemHrid, transmutePlan.unitSeconds);
                     return transmutePlan.unitSeconds;
                 }
+                const teaLeafFallbackPlan = getTeaLeafTransmuteFallbackPlan(itemHrid, stack);
+                if (teaLeafFallbackPlan && Number.isFinite(teaLeafFallbackPlan.totalSeconds) && teaLeafFallbackPlan.totalSeconds > 0) {
+                    state.itemFailureReasonCache.delete(itemHrid);
+                    if (stack.size === 0 && !teaLeafFallbackPlan.hadCyclicSkip) {
+                        state.itemTimeCache.set(itemHrid, teaLeafFallbackPlan.totalSeconds);
+                    }
+                    return teaLeafFallbackPlan.totalSeconds;
+                }
                 if (itemHrid === "/items/coin" || LABYRINTH_SHOE_ZERO_ENHANCEMENT_MATERIAL_ITEM_HRIDS.has(itemHrid)) {
                     state.itemFailureReasonCache.delete(itemHrid);
                     state.itemTimeCache.set(itemHrid, 0);
@@ -14831,7 +15069,8 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         const attachedRarePlan = getFixedAttachedRareTooltipPlan(itemHrid);
         const rareChainPlan = attachedRarePlan ? null : getRareChainTimePlan(itemHrid);
         const transmutePlan = (attachedRarePlan || rareChainPlan) ? null : getFixedTransmutePlan(itemHrid);
-        const plan = attachedRarePlan || rareChainPlan || transmutePlan || getFixedDecomposePlan(itemHrid) || getEssenceDecomposePlan(itemHrid);
+        const teaLeafFallbackPlan = (attachedRarePlan || rareChainPlan || transmutePlan) ? null : getTeaLeafTransmuteFallbackPlan(itemHrid);
+        const plan = attachedRarePlan || rareChainPlan || transmutePlan || teaLeafFallbackPlan || getFixedDecomposePlan(itemHrid) || getEssenceDecomposePlan(itemHrid);
         if (!plan) return null;
         const isAttachedRare = Number.isFinite(plan.effectiveTargetExpectedCount);
         const effectiveOutputCount = isAttachedRare
@@ -14876,7 +15115,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             sourceCountIncludesEfficiency: true,
             sourceSecondsPerItem: Number(plan.sourceItemSeconds || 0),
             sourceTotalSeconds: sourceTotal,
-            baseOutputCount: Number(transmutePlan?.averageTargetCount ?? (plan.outputCount || plan.targetOutputCount || effectiveOutputCount)),
+            baseOutputCount: Number((transmutePlan || teaLeafFallbackPlan)?.averageTargetCount ?? (plan.outputCount || plan.targetOutputCount || effectiveOutputCount)),
             expectedOutputCount: effectiveOutputCount,
             attachedRareOutput: isAttachedRare ? {
                 direct: plan.directTargetExpectedCount,
@@ -16098,7 +16337,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             }
             return parts.join(" | ");
         }
-        const fixedTransmutePlan = getFixedTransmutePlan(itemHrid);
+        const fixedTransmutePlan = getFixedTransmutePlan(itemHrid) || getTeaLeafTransmuteFallbackPlan(itemHrid);
         if (fixedTransmutePlan) {
             const parts = [
                 isZh ? `单次转化${formatAutoDuration(fixedTransmutePlan.actionSeconds)}` : `transmute ${formatAutoDuration(fixedTransmutePlan.actionSeconds)}`,
@@ -16214,7 +16453,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         if (fixedDecomposePlan) {
             return `${isZh ? `分解: ${fixedDecomposePlan.itemName}` : `Decompose: ${fixedDecomposePlan.itemName}`} | ${getLoadoutDisplayText(fixedDecomposePlan.action)}`;
         }
-        const fixedTransmutePlan = getFixedTransmutePlan(itemHrid);
+        const fixedTransmutePlan = getFixedTransmutePlan(itemHrid) || getTeaLeafTransmuteFallbackPlan(itemHrid);
         if (fixedTransmutePlan) {
             if (fixedTransmutePlan.routeKind === "transmute_fallback") {
                 const catName = fixedTransmutePlan.catalystItemHrid

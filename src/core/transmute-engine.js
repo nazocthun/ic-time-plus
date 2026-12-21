@@ -1128,6 +1128,7 @@
                 // Static always-priced leaves
                 if (cur === "/items/coin") continue;
                 if (typeof ZERO_TIME_COMBAT_ESSENCE_HRIDS !== "undefined" && ZERO_TIME_COMBAT_ESSENCE_HRIDS.has(cur)) continue;
+                if (typeof TEA_LEAF_ITEM_HRIDS !== "undefined" && TEA_LEAF_ITEM_HRIDS.has(cur)) continue;
                 if (typeof FIXED_ATTACHED_RARE_TOOLTIP_SOURCE_RULES !== "undefined" && FIXED_ATTACHED_RARE_TOOLTIP_SOURCE_RULES[cur]) continue;
                 if (typeof FIXED_DECOMPOSE_SOURCE_RULES !== "undefined" && FIXED_DECOMPOSE_SOURCE_RULES[cur]) continue;
                 if (typeof FIXED_TRANSMUTE_SOURCE_RULES !== "undefined" && FIXED_TRANSMUTE_SOURCE_RULES[cur]) continue;
@@ -1337,5 +1338,222 @@
             return bestPlan;
         } finally {
             state.computingPhiloFallbackPlan = false;
+        }
+    }
+
+    // =========================================================================
+    // [ICTime-Mod] Tea Leaf Transmutation Fallback
+    // Priority: Combat Drop EPH -> Cheapest Transmutation from foraged sources
+    // (coffee beans / berries / fruits) or EPH-priced adjacent tea leaves.
+    // =========================================================================
+    const TEA_LEAF_ITEM_HRIDS = new Set([
+        "/items/green_tea_leaf",
+        "/items/black_tea_leaf",
+        "/items/burble_tea_leaf",
+        "/items/moolong_tea_leaf",
+        "/items/red_tea_leaf",
+        "/items/emp_tea_leaf",
+    ]);
+
+    function getTeaLeafTransmuteFallbackPlan(itemHrid, stack = new Set()) {
+        if (!TEA_LEAF_ITEM_HRIDS.has(itemHrid)) {
+            return null;
+        }
+        // Combat Drop EPH always takes priority when configured for this tea leaf
+        if (typeof getCombatZoneDropTimePlan === "function" && getCombatZoneDropTimePlan(itemHrid)) {
+            return null;
+        }
+        if (stack.size === 0 && state.teaLeafFallbackPlanCache?.has(itemHrid)) {
+            return state.teaLeafFallbackPlanCache.get(itemHrid);
+        }
+        const guardSet = state.computingTeaLeafFallbackSet || (state.computingTeaLeafFallbackSet = new Set());
+        if (guardSet.has(itemHrid)) {
+            return null;
+        }
+        const transmuteAction = state.actionDetailMap?.["/actions/alchemy/transmute"];
+        if (!transmuteAction || !state.itemDetailMap) {
+            return null;
+        }
+
+        const { transmuteRev } = ensureTransmuteGraphIndex();
+        const candidateEdges = transmuteRev.get(itemHrid) || [];
+        const candidates = [];
+        for (let i = 0; i < candidateEdges.length; i += 1) {
+            const sourceItemHrid = candidateEdges[i]?.sourceHrid;
+            if (!sourceItemHrid || sourceItemHrid === itemHrid || stack.has(sourceItemHrid)) continue;
+            const hasGatherAction = typeof findActionForItem === "function" && Boolean(findActionForItem(sourceItemHrid));
+            const hasAdjacentLeafEph = TEA_LEAF_ITEM_HRIDS.has(sourceItemHrid) &&
+                typeof getCombatZoneDropTimePlan === "function" &&
+                Boolean(getCombatZoneDropTimePlan(sourceItemHrid));
+            if (hasGatherAction || hasAdjacentLeafEph) {
+                candidates.push(sourceItemHrid);
+            }
+        }
+        if (candidates.length === 0) {
+            return null;
+        }
+
+        guardSet.add(itemHrid);
+        try {
+            const actionSummary = getActionSummary(transmuteAction);
+            const actionSeconds = Number(actionSummary?.seconds || 0);
+            const conservationFactor = Math.max(0, 1 - Number(actionSummary?.conservationFraction || 0));
+
+            const sourceStack = new Set(stack);
+            sourceStack.add(itemHrid);
+
+            const teaPerAction = actionSeconds / Math.max(actionSummary?.teaBuffs?.durationSeconds || 300, 1);
+            let teaSecondsTotal = 0;
+            let teaCyclicSkip = false;
+            const teas = [];
+            for (const teaItemHrid of (actionSummary?.teaBuffs?.activeTeas || [])) {
+                if (
+                    teaItemHrid === itemHrid ||
+                    sourceStack.has(teaItemHrid) ||
+                    (typeof itemDependsOnCurrentRecipe === "function" && itemDependsOnCurrentRecipe(teaItemHrid, itemHrid))
+                ) {
+                    teaCyclicSkip = true;
+                    continue;
+                }
+                const teaSeconds = calculateItemSeconds(teaItemHrid, new Set(sourceStack));
+                if (teaSeconds == null || !Number.isFinite(teaSeconds) || teaSeconds < 0) {
+                    teaCyclicSkip = true;
+                    continue;
+                }
+                const tSec = teaPerAction * teaSeconds;
+                teaSecondsTotal += tSec;
+                teas.push({ itemHrid: teaItemHrid, totalSeconds: tSec });
+            }
+
+            const catalystOptions = [{ hrid: "", seconds: 0 }];
+            for (const catHrid of ["/items/catalyst_of_transmutation", "/items/prime_catalyst"]) {
+                if (sourceStack.has(catHrid)) continue;
+                const catSec = calculateItemSeconds(catHrid, new Set(sourceStack));
+                if (Number.isFinite(catSec) && catSec > 0) {
+                    catalystOptions.push({ hrid: catHrid, seconds: catSec });
+                }
+            }
+
+            let bestPlan = null;
+            const sideDropSecCache = new Map();
+
+            for (let i = 0; i < candidates.length; i += 1) {
+                const sourceItemHrid = candidates[i];
+                const sourceItemDetail = state.itemDetailMap[sourceItemHrid];
+                const dropTable = sourceItemDetail?.alchemyDetail?.transmuteDropTable || [];
+                const transmuteDrop = dropTable.find((d) => d?.itemHrid === itemHrid);
+                if (!transmuteDrop) continue;
+
+                const sourceItemSeconds = calculateItemSeconds(sourceItemHrid, new Set(sourceStack));
+                if (sourceItemSeconds == null || !Number.isFinite(sourceItemSeconds) || sourceItemSeconds <= 0) {
+                    continue;
+                }
+
+                const bulkMultiplier = Math.max(1, Number(sourceItemDetail?.alchemyDetail?.bulkMultiplier || 1));
+                const efficiencyFraction = getAlchemyDecomposeEfficiencyFraction(sourceItemHrid, actionSummary);
+                const efficiencyMultiplier = Math.max(1 + efficiencyFraction, 1);
+                const averageTargetCount = ((Number(transmuteDrop.minCount || 0) + Number(transmuteDrop.maxCount || 0)) / 2) * Number(transmuteDrop.dropRate || 0);
+                if (!Number.isFinite(averageTargetCount) || averageTargetCount <= 0) continue;
+
+                const sourceBaseSeconds = sourceItemSeconds * bulkMultiplier;
+                const sourceSeconds = sourceBaseSeconds * efficiencyMultiplier;
+
+                for (let c = 0; c < catalystOptions.length; c += 1) {
+                    const catOpt = catalystOptions[c];
+                    const successChance = getAlchemyTransmuteSuccessChance(sourceItemHrid, actionSummary, catOpt.hrid);
+                    const expectedOutputCount = successChance * averageTargetCount * efficiencyMultiplier;
+                    if (!Number.isFinite(expectedOutputCount) || expectedOutputCount <= 0) continue;
+
+                    const catalystSecondsTotal = catOpt.hrid
+                        ? catOpt.seconds * successChance * efficiencyMultiplier * conservationFactor
+                        : 0;
+
+                    let sideOutputSeconds = 0;
+                    let sideCyclicSkip = false;
+                    const sideOutputs = [];
+                    for (let dIdx = 0; dIdx < dropTable.length; dIdx += 1) {
+                        const drop = dropTable[dIdx];
+                        if (!drop?.itemHrid || drop.itemHrid === itemHrid || drop.itemHrid === "/items/coin") continue;
+                        const avgCnt = (Number(drop.minCount || 0) + Number(drop.maxCount || 0)) / 2;
+                        const expCnt = successChance * Number(drop.dropRate || 0) * avgCnt * efficiencyMultiplier;
+                        if (!Number.isFinite(expCnt) || expCnt <= 0) continue;
+
+                        let outSec = null;
+                        if (drop.itemHrid === sourceItemHrid) {
+                            outSec = sourceItemSeconds;
+                        } else if (sourceStack.has(drop.itemHrid)) {
+                            sideCyclicSkip = true;
+                            continue;
+                        } else if (sideDropSecCache.has(drop.itemHrid)) {
+                            outSec = sideDropSecCache.get(drop.itemHrid);
+                            if (outSec === null) sideCyclicSkip = true;
+                        } else {
+                            const candSec = calculateItemSeconds(drop.itemHrid, new Set(sourceStack));
+                            outSec = Number.isFinite(candSec) && candSec > 0 ? candSec : null;
+                            if (outSec === null) sideCyclicSkip = true;
+                            sideDropSecCache.set(drop.itemHrid, outSec);
+                        }
+                        if (!Number.isFinite(outSec) || outSec <= 0) continue;
+
+                        const expSec = expCnt * outSec;
+                        sideOutputSeconds += expSec;
+                        sideOutputs.push({
+                            itemHrid: drop.itemHrid,
+                            itemName: typeof getLocalizedItemName === "function"
+                                ? getLocalizedItemName(drop.itemHrid, state.itemDetailMap?.[drop.itemHrid]?.name || drop.itemHrid)
+                                : (state.itemDetailMap?.[drop.itemHrid]?.name || drop.itemHrid),
+                            expectedCount: expCnt,
+                            outputSeconds: outSec,
+                            expectedSeconds: expSec,
+                        });
+                    }
+
+                    const netSeconds = Math.max(0, actionSeconds + teaSecondsTotal + catalystSecondsTotal + sourceSeconds - sideOutputSeconds);
+                    const totalSeconds = netSeconds / expectedOutputCount;
+                    if (!Number.isFinite(totalSeconds) || totalSeconds <= 0) continue;
+
+                    if (!bestPlan || totalSeconds < bestPlan.totalSeconds) {
+                        const itemName = typeof getLocalizedItemName === "function"
+                            ? getLocalizedItemName(sourceItemHrid, sourceItemDetail?.name || sourceItemHrid)
+                            : (sourceItemDetail?.name || sourceItemHrid);
+                        bestPlan = {
+                            kind: "tea_leaf_transmute_fallback",
+                            routeKind: "transmute_fallback",
+                            itemHrid: sourceItemHrid,
+                            sourceItemHrid,
+                            itemName,
+                            bulkMultiplier,
+                            successChance,
+                            sourceItemSeconds,
+                            sourceBaseSeconds,
+                            sourceSeconds,
+                            teaSecondsTotal,
+                            teas,
+                            catalystItemHrid: catOpt.hrid,
+                            catalystSecondsTotal,
+                            sideOutputSeconds,
+                            netSeconds,
+                            actionSeconds,
+                            rawActionSeconds: actionSummary.seconds,
+                            efficiencyFraction,
+                            efficiencyMultiplier,
+                            expectedOutputCount,
+                            averageTargetCount,
+                            transmuteDropRate: Number(transmuteDrop.dropRate || 0),
+                            totalSeconds,
+                            sideOutputs,
+                            action: transmuteAction,
+                            hadCyclicSkip: teaCyclicSkip || sideCyclicSkip,
+                        };
+                    }
+                }
+            }
+
+            if (stack.size === 0 && state.teaLeafFallbackPlanCache && (!bestPlan || !bestPlan.hadCyclicSkip)) {
+                state.teaLeafFallbackPlanCache.set(itemHrid, bestPlan);
+            }
+            return bestPlan;
+        } finally {
+            guardSet.delete(itemHrid);
         }
     }

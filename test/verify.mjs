@@ -79,6 +79,8 @@ const state = {
     },
     cachedInitClientData: { openableLootDropMap },
     rareChainPlanCache: new Map(),
+    teaLeafFallbackPlanCache: new Map(),
+    computingTeaLeafFallbackSet: new Set(),
     itemTimeCache: new Map(),
     characterItems: [
         { itemHrid: "/items/pearl", count: 436, enhancementLevel: 0, itemLocationHrid: "/item_locations/inventory" },
@@ -161,6 +163,8 @@ const api = new Function(
         getRareChainTimePlan,
         isEligiblePhiloFallbackSource,
         getPhilosophersStoneTransmuteFallbackPlan,
+        TEA_LEAF_ITEM_HRIDS,
+        getTeaLeafTransmuteFallbackPlan,
         getAlchemyTransmuteSuccessChance,
         getAlchemyDecomposeSuccessChance,
         getAlchemyCoinifySuccessChance,
@@ -1310,6 +1314,7 @@ for (const marker of [
         "getEssenceDecomposePlan", "ESSENCE_DECOMPOSE_RULES",
         "findActionForItem",
         "getCombatMaterialTransmuteTimePlan",
+        "getTeaLeafTransmuteFallbackPlan",
         "LABYRINTH_SHOE_ZERO_ENHANCEMENT_MATERIAL_ITEM_HRIDS", "getLocalizedItemName",
         "calculateProcessingPair", "getActionSummary", "PROCESSABLE_ITEM_MAP", "SPECIAL_GATHERING_BYPRODUCTS", "isProductionAction",
         "getEffectiveOutputCountPerAction", "getAdjustedInputs", "getDependencyFailureReason",
@@ -1375,6 +1380,7 @@ for (const marker of [
         {},
         (hrid) => test21Actions.get(hrid) || null,
         () => mockCombatTransmutePlan,
+        () => null,
         new Set(["/items/labyrinth_essence"]),
         (hrid, fallback) => fallback || hrid,
         () => null,
@@ -1430,8 +1436,8 @@ for (const marker of [
     console.log("  [PASS CHECK] Unconfigured combat/special materials priced as infinite (null / ∞) & exempt items preserved");
 
     // 22. Verify upstream ICTime v1.0.43 rebase + multiplicative catalyst & infinite-time protections
-    if (!src.includes("// @version      1.0.43-mod.2") || !src.includes('window.__ICTIME_VERSION__ = "1.0.43-mod.2"')) {
-        throw new Error("Expected version 1.0.43-mod.2 metadata in dist/ICTime.user.js");
+    if (!src.includes("// @version      1.0.43-mod.3") || !src.includes('window.__ICTIME_VERSION__ = "1.0.43-mod.3"')) {
+        throw new Error("Expected version 1.0.43-mod.3 metadata in dist/ICTime.user.js");
     }
     for (const staleSym of ["FLAT_DUNGEON_CHEST_HRID_SET", "TIME_CALCULATOR_ITEM_HRIDS", "getItemHridFromHoveredSource", "taskTimeRefreshFrame"]) {
         if (new RegExp(`\\b${staleSym}\\b`).test(src)) {
@@ -1486,6 +1492,130 @@ for (const marker of [
     assertClose("Dynamic dragon_key_fragment with Combat EPH (s)", dragonPriced, 450, 1e-6);
 
     console.log("  [PASS CHECK] Upstream v1.0.43 improvements merged cleanly with mod protections");
+
+    // 23. Verify tea leaf transmutation fallback (Combat EPH priority -> cheapest transmutation w/ bulkMultiplier=2)
+    {
+        for (const marker of [
+            "teaLeafFallbackPlanCache",
+            "computingTeaLeafFallbackSet",
+            "function getTeaLeafTransmuteFallbackPlan(",
+            "TEA_LEAF_ITEM_HRIDS",
+        ]) {
+            if (!src.includes(marker)) {
+                throw new Error(`Missing tea leaf fallback bundle marker: ${marker}`);
+            }
+        }
+
+        const forageItems = [
+            ["/items/apple", 4],
+            ["/items/blueberry", 3],
+            ["/items/arabica_coffee_bean", 10],
+            ["/items/orange", 6],
+            ["/items/blackberry", 4],
+            ["/items/robusta_coffee_bean", 12],
+            ["/items/plum", 8],
+            ["/items/strawberry", 6],
+            ["/items/liberica_coffee_bean", 15],
+            ["/items/peach", 10],
+            ["/items/mooberry", 8],
+            ["/items/excelsa_coffee_bean", 18],
+            ["/items/dragon_fruit", 12],
+            ["/items/marsberry", 10],
+            ["/items/fieriosa_coffee_bean", 22],
+            ["/items/star_fruit", 14],
+            ["/items/spaceberry", 12],
+            ["/items/spacia_coffee_bean", 26],
+        ];
+        const savedUnitSec = new Map();
+        const savedActions = new Map();
+        const savedCombatDrops = new Map();
+        for (const [h, s] of forageItems) {
+            savedUnitSec.set(h, mockUnitSec[h]);
+            savedActions.set(h, mockActionByOutput.get(h));
+            mockUnitSec[h] = s;
+            mockActionByOutput.set(h, { inputItems: [] });
+        }
+        for (const leaf of api.TEA_LEAF_ITEM_HRIDS) {
+            savedCombatDrops.set(leaf, mockCombatDropPlan.get(leaf));
+            savedUnitSec.set(leaf, mockUnitSec[leaf]);
+            mockCombatDropPlan.delete(leaf);
+            delete mockUnitSec[leaf];
+        }
+        const prevCombatCache = state.combatDropPlanMapCache;
+        state.combatDropPlanMapCache = mockCombatDropPlan;
+        state.teaLeafFallbackPlanCache.clear();
+        state.computingTeaLeafFallbackSet.clear();
+
+        try {
+            // 23a. Unconfigured emp_tea_leaf falls back to cheapest transmutation with exact bulkMultiplier=2 math
+            const empPlan = api.getTeaLeafTransmuteFallbackPlan("/items/emp_tea_leaf");
+            if (!empPlan || empPlan.routeKind !== "transmute_fallback" || empPlan.bulkMultiplier !== 2) {
+                throw new Error(`Invalid emp_tea_leaf fallback plan: ${JSON.stringify(empPlan)}`);
+            }
+            const srcDetail = itemDetailMap[empPlan.sourceItemHrid];
+            const drops = srcDetail.alchemyDetail.transmuteDropTable;
+            const p = empPlan.successChance;
+            const E = empPlan.efficiencyMultiplier;
+            const bulk = empPlan.bulkMultiplier;
+            const catSec = empPlan.catalystItemHrid ? (mockUnitSec[empPlan.catalystItemHrid] || 0) : 0;
+            let expectedSide = 0;
+            for (const d of drops) {
+                if (d.itemHrid === "/items/emp_tea_leaf" || d.itemHrid === "/items/coin") continue;
+                const dSec = d.itemHrid === empPlan.sourceItemHrid ? mockUnitSec[empPlan.sourceItemHrid] : mockUnitSec[d.itemHrid];
+                if (!Number.isFinite(dSec) || dSec <= 0) continue;
+                expectedSide += p * d.dropRate * ((d.minCount + d.maxCount) / 2) * E * dSec;
+            }
+            const targetDrop = drops.find((d) => d.itemHrid === "/items/emp_tea_leaf");
+            const expOut = p * targetDrop.dropRate * ((targetDrop.minCount + targetDrop.maxCount) / 2) * E;
+            const expectedTotal = Math.max(0, empPlan.actionSeconds + empPlan.teaSecondsTotal + catSec * p * E + mockUnitSec[empPlan.sourceItemHrid] * bulk * E - expectedSide) / expOut;
+            assertClose(`emp_tea_leaf fallback exact formula (${empPlan.sourceItemHrid.split("/").pop()})`, empPlan.totalSeconds, expectedTotal, 1e-6);
+
+            // 23b. All 6 tea leaves resolve cleanly when foraged sources are priced
+            for (const leaf of api.TEA_LEAF_ITEM_HRIDS) {
+                const plan = api.getTeaLeafTransmuteFallbackPlan(leaf);
+                if (!plan || !Number.isFinite(plan.totalSeconds) || !(plan.totalSeconds > 0)) {
+                    throw new Error(`Expected valid tea leaf fallback plan for ${leaf}, got ${JSON.stringify(plan)}`);
+                }
+            }
+
+            // 23c. Combat Drop EPH always overrides tea leaf fallback
+            mockCombatDropPlan.set("/items/emp_tea_leaf", { kind: "combat_zone_drop", secondsPerItem: 5 });
+            state.teaLeafFallbackPlanCache.clear();
+            const overridden = api.getTeaLeafTransmuteFallbackPlan("/items/emp_tea_leaf");
+            if (overridden !== null) {
+                throw new Error(`Expected Combat Drop EPH to take priority over fallback, got ${JSON.stringify(overridden)}`);
+            }
+            mockCombatDropPlan.delete("/items/emp_tea_leaf");
+
+            // 23d. Cheap Combat-EPH-priced adjacent tea leaf (red_tea_leaf) can be used as transmute source for emp_tea_leaf
+            mockCombatDropPlan.set("/items/red_tea_leaf", { kind: "combat_zone_drop", secondsPerItem: 0.5 });
+            mockUnitSec["/items/red_tea_leaf"] = 0.5;
+            state.teaLeafFallbackPlanCache.clear();
+            const viaRedLeaf = api.getTeaLeafTransmuteFallbackPlan("/items/emp_tea_leaf");
+            if (!viaRedLeaf || viaRedLeaf.sourceItemHrid !== "/items/red_tea_leaf") {
+                throw new Error(`Expected cheap EPH-priced red_tea_leaf to win for emp_tea_leaf, got ${viaRedLeaf?.sourceItemHrid}`);
+            }
+            console.log(`  [PASS CHECK] Tea leaf transmutation fallback (6/6 leaves, exact bulk=2 math, Combat EPH priority, adjacent leaf route)`);
+        } finally {
+            for (const [h] of forageItems) {
+                if (savedUnitSec.get(h) === undefined) delete mockUnitSec[h];
+                else mockUnitSec[h] = savedUnitSec.get(h);
+                if (savedActions.get(h) === undefined) mockActionByOutput.delete(h);
+                else mockActionByOutput.set(h, savedActions.get(h));
+            }
+            for (const leaf of api.TEA_LEAF_ITEM_HRIDS) {
+                const prevDrop = savedCombatDrops.get(leaf);
+                if (prevDrop === undefined) mockCombatDropPlan.delete(leaf);
+                else mockCombatDropPlan.set(leaf, prevDrop);
+                const prevSec = savedUnitSec.get(leaf);
+                if (prevSec === undefined) delete mockUnitSec[leaf];
+                else mockUnitSec[leaf] = prevSec;
+            }
+            state.combatDropPlanMapCache = prevCombatCache;
+            state.teaLeafFallbackPlanCache.clear();
+            state.computingTeaLeafFallbackSet.clear();
+        }
+    }
 }
 
 console.log("\nALL REFACTORED ICTIME-MOD VERIFICATION TESTS PASSED!");

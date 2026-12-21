@@ -116,6 +116,9 @@
                             return { label: isZh ? "转化兜底" : "Transmute Fallback", color: "#f5b74a" };
                         }
                     }
+                    if (typeof TEA_LEAF_ITEM_HRIDS !== "undefined" && TEA_LEAF_ITEM_HRIDS.has(itemHrid)) {
+                        return { label: isZh ? "转化兜底" : "Transmute Fallback", color: "#f5b74a" };
+                    }
                     return {
                         label: bd.alchemyMode === "decompose" ? (isZh ? "分解" : "Decompose") : (isZh ? "转化" : "Transmute"),
                         color: "#bc8cff",

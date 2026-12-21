@@ -56,7 +56,7 @@ code = replaceExact(
 // @name:en      ICTime Plus
 // @name:zh-CN   ICTime Plus 铁牛时间与稀有链计算
 // @namespace    https://github.com/nazocthun/ic-time-plus
-// @version      1.0.43-mod.2
+// @version      1.0.43-mod.3
 // @description  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:en  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:zh-CN  在 Milky Way Idle 中显示物品时间成本、稀有转化链规划与铁牛辅助信息（MIT 重构增强版）。
@@ -67,7 +67,7 @@ code = replaceExact(
 code = replaceExact(
     code,
     `    window.__ICTIME_VERSION__ = "1.0.40";`,
-    `    window.__ICTIME_VERSION__ = "1.0.43-mod.2";`,
+    `    window.__ICTIME_VERSION__ = "1.0.43-mod.3";`,
     "runtime-version"
 );
 
@@ -317,6 +317,8 @@ code = replaceExact(
     `        fixedTransmutePlanCache: new Map(),`,
     `        fixedTransmutePlanCache: new Map(),
         rareChainPlanCache: new Map(),
+        teaLeafFallbackPlanCache: new Map(),
+        computingTeaLeafFallbackSet: new Set(),
         combatDropPlanMapCache: null,
         computingPhiloFallbackPlan: false,
         lastCalcFingerprint: "",`,
@@ -328,6 +330,7 @@ code = replaceExact(
     `        state.fixedTransmutePlanCache.clear();`,
     `        state.fixedTransmutePlanCache.clear();
         state.rareChainPlanCache.clear();
+        state.teaLeafFallbackPlanCache.clear();
         state.combatDropPlanMapCache = null;`,
     "clear-caches"
 );
@@ -347,6 +350,8 @@ code = replaceExact(
     `            fixedTransmutePlanCache: state.fixedTransmutePlanCache,`,
     `            fixedTransmutePlanCache: state.fixedTransmutePlanCache,
             rareChainPlanCache: state.rareChainPlanCache,
+            teaLeafFallbackPlanCache: state.teaLeafFallbackPlanCache,
+            computingTeaLeafFallbackSet: state.computingTeaLeafFallbackSet,
             combatDropPlanMapCache: state.combatDropPlanMapCache,
             computingPhiloFallbackPlan: state.computingPhiloFallbackPlan,`,
     "snapshot-cache"
@@ -357,6 +362,8 @@ code = replaceExact(
     `        state.fixedTransmutePlanCache = new Map();`,
     `        state.fixedTransmutePlanCache = new Map();
         state.rareChainPlanCache = new Map();
+        state.teaLeafFallbackPlanCache = new Map();
+        state.computingTeaLeafFallbackSet = new Set();
         state.combatDropPlanMapCache = null;
         state.computingPhiloFallbackPlan = false;`,
     "isolate-cache-reset"
@@ -367,6 +374,8 @@ code = replaceExact(
     `            state.fixedTransmutePlanCache = snapshot.fixedTransmutePlanCache;`,
     `            state.fixedTransmutePlanCache = snapshot.fixedTransmutePlanCache;
             state.rareChainPlanCache = snapshot.rareChainPlanCache;
+            state.teaLeafFallbackPlanCache = snapshot.teaLeafFallbackPlanCache;
+            state.computingTeaLeafFallbackSet = snapshot.computingTeaLeafFallbackSet;
             state.combatDropPlanMapCache = snapshot.combatDropPlanMapCache;
             state.computingPhiloFallbackPlan = snapshot.computingPhiloFallbackPlan;`,
     "isolate-cache-restore"
@@ -779,6 +788,14 @@ code = replaceExact(
                     state.itemTimeCache.set(itemHrid, transmutePlan.unitSeconds);
                     return transmutePlan.unitSeconds;
                 }
+                const teaLeafFallbackPlan = getTeaLeafTransmuteFallbackPlan(itemHrid, stack);
+                if (teaLeafFallbackPlan && Number.isFinite(teaLeafFallbackPlan.totalSeconds) && teaLeafFallbackPlan.totalSeconds > 0) {
+                    state.itemFailureReasonCache.delete(itemHrid);
+                    if (stack.size === 0 && !teaLeafFallbackPlan.hadCyclicSkip) {
+                        state.itemTimeCache.set(itemHrid, teaLeafFallbackPlan.totalSeconds);
+                    }
+                    return teaLeafFallbackPlan.totalSeconds;
+                }
                 if (itemHrid === "/items/coin" || LABYRINTH_SHOE_ZERO_ENHANCEMENT_MATERIAL_ITEM_HRIDS.has(itemHrid)) {
                     state.itemFailureReasonCache.delete(itemHrid);
                     state.itemTimeCache.set(itemHrid, 0);
@@ -882,8 +899,27 @@ code = replaceExact(
         const attachedRarePlan = getFixedAttachedRareTooltipPlan(itemHrid);
         const rareChainPlan = attachedRarePlan ? null : getRareChainTimePlan(itemHrid);
         const transmutePlan = (attachedRarePlan || rareChainPlan) ? null : getFixedTransmutePlan(itemHrid);
-        const plan = attachedRarePlan || rareChainPlan || transmutePlan || getFixedDecomposePlan(itemHrid) || getEssenceDecomposePlan(itemHrid);`,
+        const teaLeafFallbackPlan = (attachedRarePlan || rareChainPlan || transmutePlan) ? null : getTeaLeafTransmuteFallbackPlan(itemHrid);
+        const plan = attachedRarePlan || rareChainPlan || transmutePlan || teaLeafFallbackPlan || getFixedDecomposePlan(itemHrid) || getEssenceDecomposePlan(itemHrid);`,
     "hook-tooltip-breakdown"
+);
+
+code = replaceExact(
+    code,
+    `            baseOutputCount: Number(transmutePlan?.averageTargetCount ?? (plan.outputCount || plan.targetOutputCount || effectiveOutputCount)),`,
+    `            baseOutputCount: Number((transmutePlan || teaLeafFallbackPlan)?.averageTargetCount ?? (plan.outputCount || plan.targetOutputCount || effectiveOutputCount)),`,
+    "hook-tooltip-breakdown-base-output"
+);
+
+code = replaceExact(
+    code,
+    `        const fixedTransmutePlan = getFixedTransmutePlan(itemHrid);
+        if (fixedTransmutePlan) {
+            const parts = [`,
+    `        const fixedTransmutePlan = getFixedTransmutePlan(itemHrid) || getTeaLeafTransmuteFallbackPlan(itemHrid);
+        if (fixedTransmutePlan) {
+            const parts = [`,
+    "hook-tea-leaf-detail-text"
 );
 
 // 7c. Dual-route Philosopher's Stone (Route 1: Labyrinth Gatherer Cape (R); Route 2: Transmutation fallback)
@@ -1094,7 +1130,7 @@ code = replaceExact(
         if (fixedTransmutePlan) {
             return \`\${isZh ? \`转化: \${fixedTransmutePlan.itemName}\` : \`Transmute: \${fixedTransmutePlan.itemName}\`} | \${getLoadoutDisplayText(fixedTransmutePlan.action)}\`;
         }`,
-    `        const fixedTransmutePlan = getFixedTransmutePlan(itemHrid);
+    `        const fixedTransmutePlan = getFixedTransmutePlan(itemHrid) || getTeaLeafTransmuteFallbackPlan(itemHrid);
         if (fixedTransmutePlan) {
             if (fixedTransmutePlan.routeKind === "transmute_fallback") {
                 const catName = fixedTransmutePlan.catalystItemHrid
