@@ -291,6 +291,34 @@
         "/items/branch_of_insight",
     ];
 
+    const ATTACHED_RARE_TOGGLE_STORAGE_KEY = "ICTime_IncludeAttachedRareYield_v1";
+
+    function isAttachedRareYieldEnabled() {
+        if (typeof state.includeAttachedRareYield !== "boolean") {
+            try {
+                const raw = localStorage.getItem(ATTACHED_RARE_TOGGLE_STORAGE_KEY);
+                state.includeAttachedRareYield = raw !== "0";
+            } catch (_err) {
+                state.includeAttachedRareYield = true;
+            }
+        }
+        return state.includeAttachedRareYield;
+    }
+
+    function setAttachedRareYieldEnabled(enabled) {
+        const next = Boolean(enabled);
+        state.includeAttachedRareYield = next;
+        try {
+            localStorage.setItem(ATTACHED_RARE_TOGGLE_STORAGE_KEY, next ? "1" : "0");
+        } catch (_err) {}
+        if (typeof _rareChainReverseCache !== "undefined") {
+            _rareChainReverseCache = null;
+        }
+        clearCaches();
+        if (typeof refreshOpenTooltips === "function") refreshOpenTooltips();
+        if (typeof hideIctimeDetailPanel === "function") hideIctimeDetailPanel();
+    }
+
     const RARE_CHAIN_BY_TARGET = new Map();
     for (const def of RARE_TRANSMUTE_CHAIN_DEFS) {
         if (def.tooltipPriced) {

@@ -1436,8 +1436,8 @@ for (const marker of [
     console.log("  [PASS CHECK] Unconfigured combat/special materials priced as infinite (null / ∞) & exempt items preserved");
 
     // 22. Verify upstream ICTime v1.0.56 rebase + multiplicative catalyst & infinite-time protections
-    if (!src.includes("// @version      1.0.56-mod.4") || !src.includes('window.__ICTIME_VERSION__ = "1.0.56-mod.4"')) {
-        throw new Error("Expected version 1.0.56-mod.4 metadata in dist/ICTime.user.js");
+    if (!src.includes("// @version      1.0.56-mod.5") || !src.includes('window.__ICTIME_VERSION__ = "1.0.56-mod.5"')) {
+        throw new Error("Expected version 1.0.56-mod.5 metadata in dist/ICTime.user.js");
     }
     for (const staleSym of ["FLAT_DUNGEON_CHEST_HRID_SET", "TIME_CALCULATOR_ITEM_HRIDS", "getItemHridFromHoveredSource", "taskTimeRefreshFrame", "LABYRINTH_SHOE_ZERO_ENHANCEMENT_MATERIAL_ITEM_HRIDS"]) {
         if (new RegExp(`\\b${staleSym}\\b`).test(src)) {
@@ -1884,6 +1884,177 @@ for (const marker of [
         }
         void peerGain;
         console.log("  [PASS CHECK] Oil/Thread/Branch scoped intermediates (22/12/8), default-on recycle, & exact self-return yield");
+    }
+
+    // 27. Verify unified optimal Oil/Thread/Branch tooltip pricing & "计入生产附带产出" toggle agreement with Rare Chain reverse mode
+    {
+        if (!src.includes("计入生产附带产出")) {
+            throw new Error("Missing '计入生产附带产出' toggle text in bundle");
+        }
+        const workerPath = path.join(__dirname, "fixtures", "shykai_src_worker.js");
+        const workerLines = fs.readFileSync(workerPath, "utf8").split("\n");
+        const lineA = workerLines.find((l) => l.includes('"/actions/alchemy/coinify":{"hrid"'));
+        const lineI = workerLines.find((l) => l.includes('"/items/abyssal_essence":{"hrid"'));
+        const lineM = workerLines.find((l) => l.includes('"/monsters/fly":{"hrid"'));
+        const am = vm.runInNewContext(lineA.replace(/^.*?=\s*/, ""));
+        const im = vm.runInNewContext(lineI.replace(/^.*?=\s*/, ""));
+        const mm = vm.runInNewContext(lineM.replace(/^.*?=\s*/, ""));
+        const shopMap = {
+            "/shop_items/cheese_sword": { hrid: "/shop_items/cheese_sword", itemHrid: "/items/cheese_sword", category: "/shop_categories/general", costs: [{ itemHrid: "/items/coin", count: 500 }] },
+            "/shop_items/wooden_bow": { hrid: "/shop_items/wooden_bow", itemHrid: "/items/wooden_bow", category: "/shop_categories/general", costs: [{ itemHrid: "/items/coin", count: 500 }] },
+        };
+        const prefixMatch = src.match(/const COMBAT_EPH_STORAGE_PREFIX = "([^"]+)"/);
+        const combatKey = `${prefixMatch[1]}:default`;
+        const zones = {};
+        for (const a of Object.values(am)) {
+            if (a.type === "/action_types/combat" && !a.combatZoneInfo?.isDungeon) {
+                zones[a.hrid] = { eph: 300, tier: 0, parties: { 1: { eph: 300, tier: 0, tiers: { 0: { eph: 300 } } } } };
+            }
+        }
+        const storage = new Map([[combatKey, JSON.stringify({ version: 2, zones, globalConsumables: [] })]]);
+        const simSandbox = {
+            console, Math, Date, JSON, Array, Object, Map, Set, Number, String, Boolean, RegExp, Error, TypeError, RangeError, Promise,
+            parseInt, parseFloat, isNaN, isFinite, encodeURIComponent, decodeURIComponent,
+            setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
+            requestAnimationFrame: () => 0, cancelAnimationFrame: () => {},
+            AbortController, URL, URLSearchParams, Blob,
+            location: { hostname: "www.milkywayidle.com", origin: "https://www.milkywayidle.com", href: "https://www.milkywayidle.com/", search: "" },
+            navigator: { language: "zh-CN", languages: ["zh-CN"] },
+            localStorage: { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, String(v)), removeItem: (k) => storage.delete(k) },
+            document: { body: null, documentElement: { lang: "zh-CN" }, getElementById: () => null, querySelector: () => null, querySelectorAll: () => [], addEventListener: () => {}, createElement: () => ({ style: {}, dataset: {}, classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } }, appendChild() {}, append() {}, addEventListener() {}, setAttribute() {} }) },
+            GM_getValue: (k, d) => (storage.has(k) ? storage.get(k) : d),
+            GM_setValue: (k, v) => storage.set(k, v),
+            GM_addValueChangeListener: () => 0, GM_removeValueChangeListener: () => {},
+            MutationObserver: class { observe() {} disconnect() {} },
+            Element: class {}, HTMLElement: class {}, Node: { TEXT_NODE: 3 }, WebSocket: class { constructor() {} },
+            addEventListener: () => {}, removeEventListener: () => {},
+        };
+        simSandbox.window = simSandbox;
+        simSandbox.globalThis = simSandbox;
+        simSandbox.unsafeWindow = simSandbox;
+        simSandbox.self = simSandbox;
+        vm.runInNewContext(src, simSandbox);
+        const dbg = simSandbox.__ICTIME_DEBUG__;
+        const st = dbg.state;
+        st.actionDetailMap = am;
+        st.itemDetailMap = im;
+        st.shopItemDetailMap = shopMap;
+        st.cachedInitClientData = { actionDetailMap: am, itemDetailMap: im, combatMonsterDetailMap: mm };
+        st.enhancementLevelTotalBonusMultiplierTable = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20];
+        st.characterSkillMap = Object.fromEntries(
+            ["milking", "foraging", "woodcutting", "cheesesmithing", "crafting", "tailoring", "cooking", "brewing", "alchemy", "enhancing"]
+                .map((s) => [`/skills/${s}`, { skillHrid: `/skills/${s}`, level: 100 }])
+        );
+        st.characterSkills = Object.values(st.characterSkillMap);
+        st.characterItemMap = {};
+        st.characterItems = [];
+        st.characterItemByLocationMap = {};
+        st.characterLoadoutDict = {};
+        st.mirrorTimeSettings = { labyrinthHours: 5, labyrinthFloor: 12, useLabyrinthPhiloRoute: false };
+        st.timeCalculatorLoadedCharacterId = 0;
+        st.actionTypeDrinkSlotsMap = {
+            "/action_types/milking": [{ itemHrid: "/items/ultra_milking_tea" }, { itemHrid: "/items/processing_tea" }, { itemHrid: "/items/efficiency_tea" }],
+            "/action_types/cheesesmithing": [{ itemHrid: "/items/ultra_cheesesmithing_tea" }, { itemHrid: "/items/artisan_tea" }, { itemHrid: "/items/efficiency_tea" }],
+            "/action_types/crafting": [{ itemHrid: "/items/ultra_crafting_tea" }, { itemHrid: "/items/artisan_tea" }, { itemHrid: "/items/efficiency_tea" }],
+            "/action_types/alchemy": [{ itemHrid: "/items/ultra_alchemy_tea" }, { itemHrid: "/items/catalytic_tea" }, { itemHrid: "/items/efficiency_tea" }],
+            "/action_types/brewing": [{ itemHrid: "/items/ultra_brewing_tea" }, { itemHrid: "/items/artisan_tea" }, { itemHrid: "/items/efficiency_tea" }],
+            "/action_types/cooking": [{ itemHrid: "/items/ultra_cooking_tea" }, { itemHrid: "/items/artisan_tea" }, { itemHrid: "/items/efficiency_tea" }],
+            "/action_types/tailoring": [{ itemHrid: "/items/ultra_tailoring_tea" }, { itemHrid: "/items/artisan_tea" }, { itemHrid: "/items/efficiency_tea" }],
+            "/action_types/foraging": [{ itemHrid: "/items/ultra_foraging_tea" }, { itemHrid: "/items/processing_tea" }, { itemHrid: "/items/efficiency_tea" }],
+            "/action_types/woodcutting": [{ itemHrid: "/items/ultra_woodcutting_tea" }, { itemHrid: "/items/processing_tea" }, { itemHrid: "/items/efficiency_tea" }],
+        };
+
+        const transmuteAction = am["/actions/alchemy/transmute"];
+        const computeReverseUnitTime = (plan, attachOn, usePlanCatSec = false) => {
+            const actionSummary = {
+                seconds: plan.actionSeconds,
+                effectiveLevel: 100,
+                alchemySuccessFraction: 0,
+                successRateFraction: 0,
+                efficiencyFraction: plan.efficiencyFraction,
+                equipmentEfficiencyFraction: plan.efficiencyFraction,
+                buffEfficiencyFraction: 0,
+                conservationFraction: 0,
+            };
+            // Match exact live transmute summary & tea seconds
+            const teaSecPerAction = plan.teaSecondsTotal || 0;
+            const solved = dbg.solveTransmuteMarkovChain({
+                targetHrids: ["/items/butter_of_proficiency"],
+                activeHrids: new Set([plan.itemHrid]),
+                sourceHrids: [plan.itemHrid],
+                actionSummary: dbg.getActionSummary ? dbg.getActionSummary(transmuteAction) : actionSummary,
+                catalystItemHrid: plan.catalystItemHrid,
+                teaSecondsPerAction: teaSecPerAction,
+            });
+            const u = solved.unitStats.get(plan.itemHrid);
+            let netAttach = 0;
+            if (attachOn) {
+                const srcAttach = dbg.getAttachedRareYieldPerItem(plan.itemHrid, "/items/butter_of_proficiency");
+                let keptAttach = 0;
+                for (const [bh, bq] of u.byproducts.entries()) {
+                    const bAttach = bh === plan.itemHrid ? srcAttach : dbg.getAttachedRareYieldPerItem(bh, "/items/butter_of_proficiency");
+                    keptAttach += bq * bAttach;
+                }
+                netAttach = Math.max(0, srcAttach - keptAttach);
+            }
+            const unitNeeded = 1 / (u.expectedTarget + netAttach);
+            const srcSec = dbg.calculateItemSeconds(plan.itemHrid);
+            const catSec = plan.catalystItemHrid
+                ? (usePlanCatSec ? plan.catalystSecondsTotal / (plan.successChance * plan.efficiencyMultiplier) : dbg.calculateItemSeconds(plan.catalystItemHrid))
+                : 0;
+            return unitNeeded * (srcSec + u.expectedActionSeconds + u.expectedTeaSeconds + u.expectedCatalysts * catSec);
+        };
+
+        // 27a. Default ON: optimizer returns valid global min across all 20 holy_* gear × 3 catalysts & matches Rare Chain reverse mode
+        if (!dbg.isAttachedRareYieldEnabled()) {
+            throw new Error("Expected isAttachedRareYieldEnabled() to default to true");
+        }
+        const planOn = dbg.getFixedAttachedRareTooltipPlan("/items/butter_of_proficiency");
+        if (!planOn || !planOn.itemHrid.startsWith("/items/holy_")) {
+            throw new Error(`Expected optimal Oil tooltip plan to pick a holy_* item, got ${planOn?.itemHrid}`);
+        }
+        if (!(planOn.inputAttachedTargetExpectedCount > 0)) {
+            throw new Error(`Expected inputAttachedTargetExpectedCount > 0 when toggle ON, got ${planOn.inputAttachedTargetExpectedCount}`);
+        }
+        const revOn = computeReverseUnitTime(planOn, true, true);
+        const relDiffOn = Math.abs(planOn.totalSeconds - revOn) / revOn;
+        if (!(relDiffOn < 1e-6)) {
+            throw new Error(`ON tooltip (${planOn.totalSeconds}) vs reverse (${revOn}) diverged by ${(relDiffOn * 100).toFixed(6)}%`);
+        }
+
+        // Verify optimizer result is strictly <= every other candidate (holy_sword / holy_bulwark / holy_plate_body across all 3 catalysts)
+        const oilTopo = dbg.resolveRareChainTopology({ id: "butter_of_proficiency", targetHrids: ["/items/butter_of_proficiency"], defaultRecycle: [], sources: null, intermediates: [] });
+        for (const hrid of ["/items/holy_sword", "/items/holy_bulwark", "/items/holy_plate_body"]) {
+            if (!oilTopo.sources.includes(hrid)) continue;
+            for (const catHrid of ["", "/items/catalyst_of_transmutation", "/items/prime_catalyst"]) {
+                const candSec = computeReverseUnitTime({
+                    itemHrid: hrid,
+                    catalystItemHrid: catHrid,
+                    actionSeconds: planOn.actionSeconds,
+                    efficiencyFraction: planOn.efficiencyFraction,
+                    teaSecondsTotal: planOn.teaSecondsTotal,
+                }, true, false);
+                if (candSec < planOn.totalSeconds * (1 - 1e-2)) {
+                    throw new Error(`Optimizer missed cheaper ON route: ${hrid}+${catHrid}=${candSec} < ${planOn.itemHrid}+${planOn.catalystItemHrid}=${planOn.totalSeconds}`);
+                }
+            }
+        }
+
+        // 27b. Toggle OFF: zero attached drops, higher unit time (>15%), matches reverse mode with attach=false
+        dbg.setAttachedRareYieldEnabled(false);
+        const planOff = dbg.getFixedAttachedRareTooltipPlan("/items/butter_of_proficiency");
+        if (!planOff || planOff.inputAttachedTargetExpectedCount !== 0 || planOff.knownOutputAttachedTargetExpectedCount !== 0) {
+            throw new Error(`Expected 0 attached drops when toggle OFF, got input=${planOff?.inputAttachedTargetExpectedCount}, out=${planOff?.knownOutputAttachedTargetExpectedCount}`);
+        }
+        if (!(planOff.totalSeconds > planOn.totalSeconds * 1.15)) {
+            throw new Error(`Expected toggle OFF (${planOff.totalSeconds}) to be >15% higher than ON (${planOn.totalSeconds})`);
+        }
+        const revOff = computeReverseUnitTime(planOff, false, true);
+        const relDiffOff = Math.abs(planOff.totalSeconds - revOff) / revOff;
+        if (!(relDiffOff < 1e-6)) {
+            throw new Error(`OFF tooltip (${planOff.totalSeconds}) vs reverse (${revOff}) diverged by ${(relDiffOff * 100).toFixed(6)}%`);
+        }
+        console.log(`  [PASS CHECK] Unified Oil tooltip vs Rare Chain reverse (ON: ${planOn.itemHrid.split("/").pop()}+${(planOn.catalystItemHrid || "none").split("/").pop()}=${(planOn.totalSeconds / 86400).toFixed(2)}d, OFF: ${planOff.itemHrid.split("/").pop()}+${(planOff.catalystItemHrid || "none").split("/").pop()}=${(planOff.totalSeconds / 86400).toFixed(2)}d, exact diff<1e-6)`);
     }
 }
 

@@ -534,6 +534,18 @@
                 "#bc8cff",
             ],
         ];
+        if (Number(row.attachTargetPerUnit || 0) > 0) {
+            const totalAttach = row.needed * row.attachTargetPerUnit;
+            const sharePct = (100 * row.attachTargetPerUnit) / Math.max(row.effectiveTargetPerUnit, 1e-12);
+            fRows.push([
+                isZh ? "✨ 生产附带产出" : "✨ Production Rare Drops",
+                isZh
+                    ? `每件原料：转化 ${fmtRcNum(row.transmuteTargetPerUnit, 5)} + 附带 ${fmtRcNum(row.attachTargetPerUnit, 5)} = ${fmtRcNum(row.effectiveTargetPerUnit, 5)}（本次附带 ${fmtRcNum(totalAttach, 3)} 个）`
+                    : `Per source: transmute ${fmtRcNum(row.transmuteTargetPerUnit, 5)} + attached ${fmtRcNum(row.attachTargetPerUnit, 5)} = ${fmtRcNum(row.effectiveTargetPerUnit, 5)} (${fmtRcNum(totalAttach, 3)} total)`,
+                isZh ? `附带占比 ${sharePct.toFixed(1)}%` : `${sharePct.toFixed(1)}% attached`,
+                "#3fb950",
+            ]);
+        }
         fTable.innerHTML = fRows
             .map(([lbl, expr, val, col]) => `<tr style="border-bottom:1px solid rgba(255,255,255,0.06);"><td style="padding:4px;font-weight:600;">${lbl}</td><td style="padding:4px;color:#9aa4bf;">${expr}</td><td style="padding:4px;text-align:right;font-weight:700;color:${col};white-space:nowrap;">${val}</td></tr>`)
             .join("") +
@@ -1207,12 +1219,17 @@
             revHeader.appendChild(sortWrap);
             revBox.appendChild(revHeader);
 
+            const targetHrid0 = topo.targets[0];
+            const supportsAttachedRare = typeof ATTACHED_RARE_TARGET_ITEM_HRID_SET !== "undefined" && ATTACHED_RARE_TARGET_ITEM_HRID_SET.has(targetHrid0);
+            const attachEnabled = supportsAttachedRare && typeof isAttachedRareYieldEnabled === "function" && isAttachedRareYieldEnabled();
+
             const revCacheKey = [
                 state.calculationRevision,
                 chainKey,
                 Array.from(activeSet).sort().join(","),
                 liveAlchLvl,
                 hasLiveTea ? 1 : 0,
+                attachEnabled ? 1 : 0,
                 teaSecPerAction.toFixed(6),
                 Number(liveSummary?.seconds || 0).toFixed(6),
                 Number(liveSummary?.equipmentEfficiencyFraction || 0).toFixed(6),
@@ -1258,6 +1275,9 @@
                         unpricedMap.set(hrid, unpricedInputs);
                     }
 
+                    const srcAttachPerUnit = (attachEnabled && typeof getAttachedRareYieldPerItem === "function")
+                        ? Math.max(0, Number(getAttachedRareYieldPerItem(hrid, targetHrid0) || 0))
+                        : 0;
                     const optsToEmit = u0.expectedCatalysts <= 1e-9
                         ? [FLATTENED_CATALYST_OPTIONS[0]]
                         : FLATTENED_CATALYST_OPTIONS;
@@ -1265,9 +1285,23 @@
                         const solvedCat = solvedByCat.get(catOpt.hrid);
                         const u = solvedCat?.unitStats?.get(hrid);
                         if (!u || !(u.expectedTarget > 1e-9)) continue;
+                        let netAttachPerUnit = 0;
+                        if (srcAttachPerUnit > 0) {
+                            let keptByproductAttach = 0;
+                            if (u.byproducts && u.byproducts.size > 0 && typeof getAttachedRareYieldPerItem === "function") {
+                                for (const [bh, bq] of u.byproducts.entries()) {
+                                    if (!(bq > 0)) continue;
+                                    const bAttach = bh === hrid ? srcAttachPerUnit : Math.max(0, Number(getAttachedRareYieldPerItem(bh, targetHrid0) || 0));
+                                    if (bAttach > 0) keptByproductAttach += bq * bAttach;
+                                }
+                            }
+                            netAttachPerUnit = Math.max(0, srcAttachPerUnit - keptByproductAttach);
+                        }
+                        const effectiveTargetPerUnit = u.expectedTarget + netAttachPerUnit;
+                        if (!(effectiveTargetPerUnit > 1e-9)) continue;
                         const catInfo = catInfoByHrid.get(catOpt.hrid);
                         const catOk = !catOpt.hrid || catInfo.known;
-                        const unitNeeded = 1 / u.expectedTarget;
+                        const unitNeeded = 1 / effectiveTargetPerUnit;
                         const unitActionTime = unitNeeded * u.expectedActionSeconds;
                         const unitTeaTime = unitNeeded * u.expectedTeaSeconds;
                         const unitCats = catOpt.hrid ? unitNeeded * u.expectedCatalysts * conservation : 0;
@@ -1307,6 +1341,9 @@
                             unitTeaTime,
                             unitCats,
                             unitCatCraftTime,
+                            transmuteTargetPerUnit: u.expectedTarget,
+                            attachTargetPerUnit: netAttachPerUnit,
+                            effectiveTargetPerUnit,
                             timeTier,
                             unitTotalTime,
                             unpricedInputs,
@@ -1323,8 +1360,8 @@
             const formulaHint = document.createElement("div");
             formulaHint.style.cssText = "font-size:11px;color:#9aa4bf;margin-bottom:6px;";
             formulaHint.textContent = isZh
-                ? "总铁牛工时 = 原料工时 + 转化耗时 + 催化茶耗时 + 催化剂制作耗时（已自动展平无/转化/至高三种催化剂方案并统一排序）"
-                : "Total IC Time = Source + Transmute + Tea + Catalyst Craft (all catalyst variants flattened & ranked together)";
+                ? `总铁牛工时 = 原料工时 + 转化耗时 + 催化茶耗时 + 催化剂制作耗时${attachEnabled ? "（已计入生产原料附带的油/线/枝掉落）" : ""}（已自动展平无/转化/至高三种催化剂方案并统一排序）`
+                : `Total IC Time = Source + Transmute + Tea + Catalyst Craft${attachEnabled ? " (includes production-attached rare drops)" : ""} (all catalyst variants flattened & ranked together)`;
             revBox.appendChild(formulaHint);
 
             // Search + filter bar for flattened routes
@@ -1356,6 +1393,24 @@
             });
             onlyPricedLbl.append(onlyPricedChk, document.createTextNode(isZh ? "仅显示已计工时路线" : "Priced routes only"));
             filterRow.append(revSearchWrap || revSearch, onlyPricedLbl);
+            if (supportsAttachedRare) {
+                const attachLbl = document.createElement("label");
+                attachLbl.style.cssText = "display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#aff5b4;cursor:pointer;";
+                attachLbl.title = isZh
+                    ? "开启后，油/线/枝的最省工时路线与物品悬浮窗定价都会计入挤奶/制酪/采集/伐木/缝纫/制作等上游生产过程中附带掉落的稀有产出（已抵扣保留副产）。"
+                    : "When enabled, both Best Route and item tooltips include net production-attached rare drops for Oil/Thread/Branch.";
+                const attachChk = document.createElement("input");
+                attachChk.type = "checkbox";
+                attachChk.checked = attachEnabled;
+                attachChk.addEventListener("change", () => {
+                    if (typeof setAttachedRareYieldEnabled === "function") {
+                        setAttachedRareYieldEnabled(attachChk.checked);
+                    }
+                    renderRareChainSubPanel(host);
+                });
+                attachLbl.append(attachChk, document.createTextNode(isZh ? "计入生产附带产出" : "Include production rare drops"));
+                filterRow.appendChild(attachLbl);
+            }
             revBox.appendChild(filterRow);
 
             const revResultsWrap = document.createElement("div");
@@ -1389,6 +1444,9 @@
                         teaTime: br.unitTeaTime * want,
                         cats: br.unitCats * want,
                         catCraftTime: br.unitCatCraftTime * want,
+                        transmuteTargetPerUnit: br.transmuteTargetPerUnit,
+                        attachTargetPerUnit: br.attachTargetPerUnit,
+                        effectiveTargetPerUnit: br.effectiveTargetPerUnit,
                         timeTier: br.timeTier,
                         totalTime,
                         sortTotalTime: totalTime,

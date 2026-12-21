@@ -56,7 +56,7 @@ code = replaceExact(
 // @name:en      ICTime Plus
 // @name:zh-CN   ICTime Plus 铁牛时间与稀有链计算
 // @namespace    https://github.com/nazocthun/ic-time-plus
-// @version      1.0.56-mod.4
+// @version      1.0.56-mod.5
 // @description  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:en  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:zh-CN  在 Milky Way Idle 中显示物品时间成本、稀有转化链规划与铁牛辅助信息（MIT 重构增强版）。
@@ -67,7 +67,7 @@ code = replaceExact(
 code = replaceExact(
     code,
     `    window.__ICTIME_VERSION__ = "1.0.56";`,
-    `    window.__ICTIME_VERSION__ = "1.0.56-mod.4";`,
+    `    window.__ICTIME_VERSION__ = "1.0.56-mod.5";`,
     "runtime-version"
 );
 
@@ -1324,21 +1324,104 @@ code = replaceExact(
 
 code = replaceExact(
     code,
-    `        const plan = buildAttachedRareTooltipPlan(itemHrid, rule, sourceItemCandidates, stack);
+    `        loadTimeCalculatorData();
+        const sourceItemCandidates = itemHrid === "/items/thread_of_expertise" && state.radiantFabricThreadSource
+            ? ["/items/radiant_robe_top"]
+            : [rule.sourceItemHrid, ...(rule.fallbackSourceItemHrids || [])];
+        const plan = buildAttachedRareTooltipPlan(itemHrid, rule, sourceItemCandidates, stack);
         if (plan) {
             state.itemFailureReasonCache.delete(itemHrid);
             state.itemTooltipDataCache.delete(itemHrid);
         }
-        state.fixedAttachedRareTooltipPlanCache.set(itemHrid, plan);`,
-    `        const plan = buildAttachedRareTooltipPlan(itemHrid, rule, sourceItemCandidates, stack);
-        if (plan) {
+        state.fixedAttachedRareTooltipPlanCache.set(itemHrid, plan);
+        return plan;`,
+    `        loadTimeCalculatorData();
+        const peerSet = new Set(SKILLING_RARE_GROUP_HRIDS);
+        let candidateSources = (ensureTransmuteGraphIndex().transmuteRev.get(itemHrid) || [])
+            .map((e) => e?.sourceHrid)
+            .filter((h) => h && h !== itemHrid && !peerSet.has(h));
+        if (candidateSources.length === 0) {
+            candidateSources = [rule.sourceItemHrid, ...(rule.fallbackSourceItemHrids || [])].filter(Boolean);
+        }
+        if (itemHrid === "/items/thread_of_expertise" && state.radiantFabricThreadSource) {
+            const radiantOnly = candidateSources.filter((h) => h.startsWith("/items/radiant_"));
+            if (radiantOnly.length > 0) candidateSources = radiantOnly;
+        }
+        const catalystCandidates = ["", "/items/catalyst_of_transmutation", "/items/prime_catalyst"];
+        let bestPlan = null;
+        let lastFailureReason = "";
+        for (const srcHrid of candidateSources) {
+            for (const catHrid of catalystCandidates) {
+                const candidateRule = {
+                    ...rule,
+                    sourceItemHrid: srcHrid,
+                    fallbackSourceItemHrids: [],
+                    catalystItemHrid: catHrid,
+                    catalystSuccessBonus: getAlchemyTransmuteCatalystSuccessBonus(catHrid),
+                };
+                const candidatePlan = buildAttachedRareTooltipPlan(itemHrid, candidateRule, [srcHrid], stack);
+                if (!candidatePlan) {
+                    const failReason = state.itemFailureReasonCache.get(itemHrid) || "";
+                    if (failReason && (!lastFailureReason || (isRecursiveDependencyFailureReason(lastFailureReason) && !isRecursiveDependencyFailureReason(failReason)))) {
+                        lastFailureReason = failReason;
+                    }
+                    if (!catHrid) break;
+                    continue;
+                }
+                if (Number.isFinite(candidatePlan.totalSeconds) && candidatePlan.totalSeconds > 0) {
+                    if (!bestPlan || candidatePlan.totalSeconds < bestPlan.totalSeconds) {
+                        bestPlan = candidatePlan;
+                    }
+                }
+            }
+        }
+        if (bestPlan) {
             state.itemFailureReasonCache.delete(itemHrid);
             state.itemTooltipDataCache.delete(itemHrid);
-            state.fixedAttachedRareTooltipPlanCache.set(itemHrid, plan);
-        } else if (!isRecursiveDependencyFailureReason(state.itemFailureReasonCache.get(itemHrid))) {
+            state.fixedAttachedRareTooltipPlanCache.set(itemHrid, bestPlan);
+            return bestPlan;
+        }
+        if (lastFailureReason) {
+            state.itemFailureReasonCache.set(itemHrid, lastFailureReason);
+        }
+        if (!isRecursiveDependencyFailureReason(state.itemFailureReasonCache.get(itemHrid))) {
             state.fixedAttachedRareTooltipPlanCache.set(itemHrid, null);
-        }`,
-    "hook-attached-rare-no-recursive-poison"
+        }
+        return null;`,
+    "hook-attached-rare-optimal-plan"
+);
+
+code = replaceExact(
+    code,
+    `        const inputAttachedTargetExpectedCount =
+            efficiencyMultiplier * Math.max(0, Number(getAttachedRareYieldPerItem(sourceItemHrid, itemHrid) || 0));`,
+    `        const includeAttachedRare = typeof isAttachedRareYieldEnabled === "function" ? isAttachedRareYieldEnabled() : true;
+        const inputAttachedTargetExpectedCount = includeAttachedRare
+            ? efficiencyMultiplier * Math.max(0, Number(getAttachedRareYieldPerItem(sourceItemHrid, itemHrid) || 0))
+            : 0;`,
+    "hook-attached-rare-toggle-input"
+);
+
+code = replaceExact(
+    code,
+    `            const attachedRare = Math.max(0, Number(getAttachedRareYieldPerItem(drop.itemHrid, itemHrid) || 0));`,
+    `            const attachedRare = includeAttachedRare
+                ? Math.max(0, Number(getAttachedRareYieldPerItem(drop.itemHrid, itemHrid) || 0))
+                : 0;`,
+    "hook-attached-rare-toggle-output"
+);
+
+code = replaceExact(
+    code,
+    `        getFixedAttachedRareTooltipPlan,
+        getAttachedRareYieldPerItem,`,
+    `        getFixedAttachedRareTooltipPlan,
+        getAttachedRareYieldPerItem,
+        isAttachedRareYieldEnabled,
+        setAttachedRareYieldEnabled,
+        solveTransmuteMarkovChain,
+        resolveRareChainTopology,`,
+    "hook-debug-exports-attached-rare"
 );
 
 code = replaceExact(
