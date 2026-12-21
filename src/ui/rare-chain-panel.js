@@ -325,7 +325,7 @@
             }
         } else if (!hasValidUnit) {
             const reason = state.itemFailureReasonCache?.get(itemHrid) || (isZh
-                ? "该材料当前未配置战斗/特殊来源（按 ∞ 无限时间计），可在「⚔️ 战斗掉落 EPH」标签配置对应地图。"
+                ? "该材料当前未配置战斗/特殊来源（按 ∞ 无限时间计），可在「战斗配置」标签配置对应地图。"
                 : "Unconfigured combat/special source (∞). Configure its zone in Combat Drop EPH.");
             bodyItems.push(reason);
         }

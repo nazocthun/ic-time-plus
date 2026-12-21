@@ -3,7 +3,7 @@
 // @name:en      ICTime Plus
 // @name:zh-CN   ICTime Plus 铁牛时间与稀有链计算
 // @namespace    https://github.com/nazocthun/ic-time-plus
-// @version      1.0.56-mod.1
+// @version      1.0.56-mod.2
 // @description  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:en  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:zh-CN  在 Milky Way Idle 中显示物品时间成本、稀有转化链规划与铁牛辅助信息（MIT 重构增强版）。
@@ -1198,7 +1198,7 @@
         return;
     }
 
-    window.__ICTIME_VERSION__ = "1.0.56-mod.1";
+    window.__ICTIME_VERSION__ = "1.0.56-mod.2";
     const previousController = window.__ICTIME_CONTROLLER__;
     if (previousController && typeof previousController.shutdown === "function") {
         previousController.shutdown();
@@ -10063,7 +10063,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             }
         } else if (!hasValidUnit) {
             const reason = state.itemFailureReasonCache?.get(itemHrid) || (isZh
-                ? "该材料当前未配置战斗/特殊来源（按 ∞ 无限时间计），可在「⚔️ 战斗掉落 EPH」标签配置对应地图。"
+                ? "该材料当前未配置战斗/特殊来源（按 ∞ 无限时间计），可在「战斗配置」标签配置对应地图。"
                 : "Unconfigured combat/special source (∞). Configure its zone in Combat Drop EPH.");
             bodyItems.push(reason);
         }
@@ -11422,10 +11422,10 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         seg.style.flexWrap = "wrap";
 
         const tabs = [
-            ["timecalc", isZh ? `⏱️ 地牢与时间配置${configuredDungeonCount > 0 ? ` (${configuredDungeonCount}/${totalDungeonSlots})` : ""}` : `⏱️ Dungeon & Time${configuredDungeonCount > 0 ? ` (${configuredDungeonCount}/${totalDungeonSlots})` : ""}`],
-            ["combateph", isZh ? "⚔️ 战斗掉落 EPH" : "⚔️ Combat Drop EPH"],
-            ["rarechain", isZh ? "⚗️ 稀有转化链" : "⚗️ Rare Chains"],
-            ["settings", isZh ? "⚙️ 设置" : "⚙️ Settings"],
+            ["timecalc", isZh ? `地牢配置${configuredDungeonCount > 0 ? ` (${configuredDungeonCount}/${totalDungeonSlots})` : ""}` : `Dungeon${configuredDungeonCount > 0 ? ` (${configuredDungeonCount}/${totalDungeonSlots})` : ""}`],
+            ["combateph", isZh ? "战斗配置" : "Combat"],
+            ["rarechain", isZh ? "炼金配置" : "Alchemy"],
+            ["settings", isZh ? "设置" : "Settings"],
         ];
         for (const [tabKey, tabLabel] of tabs) {
             const btn = document.createElement("button");
@@ -11985,7 +11985,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         cmdTop.style.cssText = "display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;";
 
         const cmdTitle = document.createElement("div");
-        cmdTitle.innerHTML = `<div style="font-weight:700;font-size:13px;color:#e6edf3;">⏱️ ${isZh ? "地牢宝箱与精炼箱子工时" : "Dungeon Chest & Refinement Chest Time"}</div><div style="font-size:11px;color:#8b949e;margin-top:1px;">${isZh ? "平铺填写地牢单次耗时与人数，地牢钥匙碎片自动由「战斗掉落 EPH」计价" : "Configure run duration & party size directly; key fragments are auto-priced via Combat Drop EPH"}</div>`;
+        cmdTitle.innerHTML = `<div style="font-weight:700;font-size:13px;color:#e6edf3;">⏱️ ${isZh ? "地牢宝箱与精炼箱子工时" : "Dungeon Chest & Refinement Chest Time"}</div><div style="font-size:11px;color:#8b949e;margin-top:1px;">${isZh ? "平铺填写地牢单次耗时与人数，地牢钥匙碎片自动由「战斗配置」计价" : "Configure run duration & party size directly; key fragments are auto-priced via Combat"}</div>`;
 
         const cmdBtns = document.createElement("div");
         cmdBtns.style.cssText = "display:flex;flex-wrap:wrap;gap:6px;align-items:center;";
@@ -13320,7 +13320,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                 }
                 state.itemFailureReasonCache.set(
                     itemHrid,
-                    isZh ? "请在「战斗掉落 EPH」配置对应星球以计算钥匙碎片" : "Configure Combat Drop EPH for key fragment"
+                    isZh ? "请在「战斗配置」配置对应星球以计算钥匙碎片" : "Configure Combat for key fragment"
                 );
                 return null;
             }

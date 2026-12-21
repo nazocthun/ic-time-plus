@@ -177,10 +177,10 @@
         seg.style.flexWrap = "wrap";
 
         const tabs = [
-            ["timecalc", isZh ? `⏱️ 地牢与时间配置${configuredDungeonCount > 0 ? ` (${configuredDungeonCount}/${totalDungeonSlots})` : ""}` : `⏱️ Dungeon & Time${configuredDungeonCount > 0 ? ` (${configuredDungeonCount}/${totalDungeonSlots})` : ""}`],
-            ["combateph", isZh ? "⚔️ 战斗掉落 EPH" : "⚔️ Combat Drop EPH"],
-            ["rarechain", isZh ? "⚗️ 稀有转化链" : "⚗️ Rare Chains"],
-            ["settings", isZh ? "⚙️ 设置" : "⚙️ Settings"],
+            ["timecalc", isZh ? `地牢配置${configuredDungeonCount > 0 ? ` (${configuredDungeonCount}/${totalDungeonSlots})` : ""}` : `Dungeon${configuredDungeonCount > 0 ? ` (${configuredDungeonCount}/${totalDungeonSlots})` : ""}`],
+            ["combateph", isZh ? "战斗配置" : "Combat"],
+            ["rarechain", isZh ? "炼金配置" : "Alchemy"],
+            ["settings", isZh ? "设置" : "Settings"],
         ];
         for (const [tabKey, tabLabel] of tabs) {
             const btn = document.createElement("button");
@@ -740,7 +740,7 @@
         cmdTop.style.cssText = "display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;";
 
         const cmdTitle = document.createElement("div");
-        cmdTitle.innerHTML = `<div style="font-weight:700;font-size:13px;color:#e6edf3;">⏱️ ${isZh ? "地牢宝箱与精炼箱子工时" : "Dungeon Chest & Refinement Chest Time"}</div><div style="font-size:11px;color:#8b949e;margin-top:1px;">${isZh ? "平铺填写地牢单次耗时与人数，地牢钥匙碎片自动由「战斗掉落 EPH」计价" : "Configure run duration & party size directly; key fragments are auto-priced via Combat Drop EPH"}</div>`;
+        cmdTitle.innerHTML = `<div style="font-weight:700;font-size:13px;color:#e6edf3;">⏱️ ${isZh ? "地牢宝箱与精炼箱子工时" : "Dungeon Chest & Refinement Chest Time"}</div><div style="font-size:11px;color:#8b949e;margin-top:1px;">${isZh ? "平铺填写地牢单次耗时与人数，地牢钥匙碎片自动由「战斗配置」计价" : "Configure run duration & party size directly; key fragments are auto-priced via Combat"}</div>`;
 
         const cmdBtns = document.createElement("div");
         cmdBtns.style.cssText = "display:flex;flex-wrap:wrap;gap:6px;align-items:center;";
