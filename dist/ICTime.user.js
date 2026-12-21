@@ -3,7 +3,7 @@
 // @name:en      ICTime Plus
 // @name:zh-CN   ICTime Plus 铁牛时间与稀有链计算
 // @namespace    https://github.com/nazocthun/ic-time-plus
-// @version      1.0.56-mod.3
+// @version      1.0.56-mod.4
 // @description  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:en  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:zh-CN  在 Milky Way Idle 中显示物品时间成本、稀有转化链规划与铁牛辅助信息（MIT 重构增强版）。
@@ -1198,7 +1198,7 @@
         return;
     }
 
-    window.__ICTIME_VERSION__ = "1.0.56-mod.3";
+    window.__ICTIME_VERSION__ = "1.0.56-mod.4";
     const previousController = window.__ICTIME_CONTROLLER__;
     if (previousController && typeof previousController.shutdown === "function") {
         previousController.shutdown();
@@ -6583,7 +6583,6 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             intermediates: [
                 "/items/thread_of_expertise",
                 "/items/branch_of_insight",
-                "/items/crushed_philosophers_stone",
             ],
             tooltipPriced: false,
         },
@@ -6603,7 +6602,6 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             intermediates: [
                 "/items/butter_of_proficiency",
                 "/items/branch_of_insight",
-                "/items/crushed_philosophers_stone",
             ],
             tooltipPriced: false,
         },
@@ -6623,7 +6621,6 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             intermediates: [
                 "/items/butter_of_proficiency",
                 "/items/thread_of_expertise",
-                "/items/crushed_philosophers_stone",
             ],
             tooltipPriced: false,
         },
@@ -7246,6 +7243,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
 
         let sources = [];
         let intermediates = [];
+        const isSkillingRareTarget = SKILLING_RARE_GROUP_HRIDS.includes(targets[0]);
 
         const useStatic = Array.isArray(def.sources) && (!targetOverride || targetOverride === def.targetHrids[0]);
         if (useStatic) {
@@ -7271,25 +7269,18 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                     if (!targetSet.has(e.sourceHrid)) srcSet.add(e.sourceHrid);
                 }
             }
-            if (SKILLING_RARE_GROUP_HRIDS.includes(targets[0])) {
-                for (const s of SKILLING_RARE_GROUP_HRIDS) {
-                    if (!targetSet.has(s)) { srcSet.add(s); interSet.add(s); }
-                    for (const e of (transmuteRev.get(s) || [])) {
-                        if (!targetSet.has(e.sourceHrid)) srcSet.add(e.sourceHrid);
-                    }
-                }
-                interSet.add("/items/crushed_philosophers_stone");
-            }
             for (const dInter of (def.intermediates || [])) {
                 if (!targetSet.has(dInter) && itemMap[dInter]?.alchemyDetail?.transmuteDropTable?.length) {
                     interSet.add(dInter);
                 }
             }
-            for (const s of Array.from(srcSet)) {
-                const table = itemMap[s]?.alchemyDetail?.transmuteDropTable || [];
-                for (const d of table) {
-                    if (!targetSet.has(d.itemHrid) && itemMap[d.itemHrid]?.alchemyDetail?.transmuteDropTable?.length) {
-                        if (srcSet.has(d.itemHrid) || interSet.size < 28) interSet.add(d.itemHrid);
+            if (!isSkillingRareTarget) {
+                for (const s of Array.from(srcSet)) {
+                    const table = itemMap[s]?.alchemyDetail?.transmuteDropTable || [];
+                    for (const d of table) {
+                        if (!targetSet.has(d.itemHrid) && itemMap[d.itemHrid]?.alchemyDetail?.transmuteDropTable?.length) {
+                            if (srcSet.has(d.itemHrid) || interSet.size < 28) interSet.add(d.itemHrid);
+                        }
                     }
                 }
             }
@@ -7305,7 +7296,14 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                 };
                 return score(b) - score(a);
             });
-            intermediates = Array.from(interSet).filter((h) => !targetSet.has(h));
+            if (isSkillingRareTarget) {
+                const peerSet = new Set(SKILLING_RARE_GROUP_HRIDS);
+                const peers = SKILLING_RARE_GROUP_HRIDS.filter((h) => !targetSet.has(h) && interSet.has(h));
+                const gear = sources.filter((h) => !peerSet.has(h) && interSet.has(h));
+                intermediates = peers.concat(gear);
+            } else {
+                intermediates = Array.from(interSet).filter((h) => !targetSet.has(h));
+            }
         }
 
         let defaultSet;
@@ -7318,7 +7316,11 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             }
         } else {
             defaultSet = new Set((def.defaultRecycle || []).filter((h) => !targetSet.has(h)));
-            if (def.id === "custom" || def.id === "guzzling_energy") {
+            if (isSkillingRareTarget) {
+                for (const h of intermediates) {
+                    defaultSet.add(h);
+                }
+            } else if (def.id === "custom" || def.id === "guzzling_energy") {
                 const rareSinks = new Set([
                     "/items/philosophers_stone", "/items/crushed_philosophers_stone",
                     "/items/mirror_of_protection", "/items/sunstone",

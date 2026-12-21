@@ -1436,8 +1436,8 @@ for (const marker of [
     console.log("  [PASS CHECK] Unconfigured combat/special materials priced as infinite (null / ∞) & exempt items preserved");
 
     // 22. Verify upstream ICTime v1.0.56 rebase + multiplicative catalyst & infinite-time protections
-    if (!src.includes("// @version      1.0.56-mod.3") || !src.includes('window.__ICTIME_VERSION__ = "1.0.56-mod.3"')) {
-        throw new Error("Expected version 1.0.56-mod.3 metadata in dist/ICTime.user.js");
+    if (!src.includes("// @version      1.0.56-mod.4") || !src.includes('window.__ICTIME_VERSION__ = "1.0.56-mod.4"')) {
+        throw new Error("Expected version 1.0.56-mod.4 metadata in dist/ICTime.user.js");
     }
     for (const staleSym of ["FLAT_DUNGEON_CHEST_HRID_SET", "TIME_CALCULATOR_ITEM_HRIDS", "getItemHridFromHoveredSource", "taskTimeRefreshFrame", "LABYRINTH_SHOE_ZERO_ENHANCEMENT_MATERIAL_ITEM_HRIDS"]) {
         if (new RegExp(`\\b${staleSym}\\b`).test(src)) {
@@ -1815,6 +1815,75 @@ for (const marker of [
             }
         }
         console.log("  [PASS CHECK] No recursive-cycle cache poisoning (all 10 rare/catalyst targets resolved with 6-leaf fallback)");
+    }
+
+    // 26. Verify Oil/Thread/Branch chains only include their own intermediates and light them up by default
+    {
+        const oilDef = api.RARE_TRANSMUTE_CHAIN_DEFS.find((d) => d.id === "butter_of_proficiency");
+        const threadDef = api.RARE_TRANSMUTE_CHAIN_DEFS.find((d) => d.id === "thread_of_expertise");
+        const branchDef = api.RARE_TRANSMUTE_CHAIN_DEFS.find((d) => d.id === "branch_of_insight");
+
+        const oilTopo = api.resolveRareChainTopology(oilDef);
+        const threadTopo = api.resolveRareChainTopology(threadDef);
+        const branchTopo = api.resolveRareChainTopology(branchDef);
+
+        if (oilTopo.intermediates.length !== 22 || oilTopo.defaultRecycleSet.size !== 22) {
+            throw new Error(`Expected butter_of_proficiency to have 22 scoped intermediates & 22 default-on, got ${oilTopo.intermediates.length} / ${oilTopo.defaultRecycleSet.size}`);
+        }
+        for (const bad of ["/items/radiant_robe_bottoms", "/items/umbral_tunic", "/items/arcane_bow", "/items/crushed_philosophers_stone"]) {
+            if (oilTopo.intermediates.includes(bad) || oilTopo.sources.includes(bad)) {
+                throw new Error(`Unexpected foreign intermediate/source ${bad} in butter_of_proficiency`);
+            }
+        }
+        if (oilTopo.intermediates[0] !== "/items/thread_of_expertise" || oilTopo.intermediates[1] !== "/items/branch_of_insight") {
+            throw new Error(`Expected peer rares first in butter_of_proficiency intermediates, got ${oilTopo.intermediates.slice(0, 3)}`);
+        }
+        if (!oilTopo.defaultRecycleSet.has("/items/holy_sword")) {
+            throw new Error("Expected /items/holy_sword to be enabled by default in butter_of_proficiency");
+        }
+        const oilSolved = api.solveTransmuteMarkovChain({
+            targetHrids: oilTopo.targets,
+            activeHrids: oilTopo.defaultRecycleSet,
+            sourceHrids: oilTopo.sources,
+            actionSummary: { seconds: 10, effectiveLevel: 95, alchemySuccessFraction: 0.05, successRateFraction: 0 },
+            catalystItemHrid: "/items/catalyst_of_transmutation",
+        });
+        const pSword = 0.5 * (1 + 0.15 + 0.05);
+        const expOilFromSword = (pSword * 0.027) / (1 - pSword * 0.973);
+        const peerGain = (pSword * 0.027); // note peers return butter too; verify solved > direct self-return
+        const gotOilFromSword = oilSolved.unitStats.get("/items/holy_sword")?.expectedTarget || 0;
+        if (!(gotOilFromSword > expOilFromSword * 0.999)) {
+            throw new Error(`Expected holy_sword Oil yield (${gotOilFromSword}) >= self-return (${expOilFromSword})`);
+        }
+        // Without peers active, holy_sword must match exact self-return formula
+        const oilSelfOnly = api.solveTransmuteMarkovChain({
+            targetHrids: oilTopo.targets,
+            activeHrids: new Set(["/items/holy_sword"]),
+            sourceHrids: ["/items/holy_sword"],
+            actionSummary: { seconds: 10, effectiveLevel: 95, alchemySuccessFraction: 0.05, successRateFraction: 0 },
+            catalystItemHrid: "/items/catalyst_of_transmutation",
+        });
+        assertClose("Oil from holy_sword (self-return exact)", oilSelfOnly.unitStats.get("/items/holy_sword")?.expectedTarget, expOilFromSword, 1e-6);
+
+        if (threadTopo.intermediates.length !== 12 || threadTopo.defaultRecycleSet.size !== 12) {
+            throw new Error(`Expected thread_of_expertise to have 12 scoped intermediates & 12 default-on, got ${threadTopo.intermediates.length} / ${threadTopo.defaultRecycleSet.size}`);
+        }
+        for (const bad of ["/items/holy_sword", "/items/arcane_bow", "/items/crushed_philosophers_stone"]) {
+            if (threadTopo.intermediates.includes(bad) || threadTopo.sources.includes(bad)) {
+                throw new Error(`Unexpected foreign intermediate/source ${bad} in thread_of_expertise`);
+            }
+        }
+
+        if (branchTopo.intermediates.length !== 8 || branchTopo.defaultRecycleSet.size !== 8) {
+            throw new Error(`Expected branch_of_insight to have 8 scoped intermediates & 8 default-on, got ${branchTopo.intermediates.length} / ${branchTopo.defaultRecycleSet.size}`);
+        }
+        for (const bad of ["/items/holy_sword", "/items/radiant_robe_bottoms", "/items/crushed_philosophers_stone"]) {
+            if (branchTopo.intermediates.includes(bad) || branchTopo.sources.includes(bad)) {
+                throw new Error(`Unexpected foreign intermediate/source ${bad} in branch_of_insight`);
+            }
+        }
+        void peerGain;
+        console.log("  [PASS CHECK] Oil/Thread/Branch scoped intermediates (22/12/8), default-on recycle, & exact self-return yield");
     }
 }
 

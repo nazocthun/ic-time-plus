@@ -125,7 +125,6 @@
             intermediates: [
                 "/items/thread_of_expertise",
                 "/items/branch_of_insight",
-                "/items/crushed_philosophers_stone",
             ],
             tooltipPriced: false,
         },
@@ -145,7 +144,6 @@
             intermediates: [
                 "/items/butter_of_proficiency",
                 "/items/branch_of_insight",
-                "/items/crushed_philosophers_stone",
             ],
             tooltipPriced: false,
         },
@@ -165,7 +163,6 @@
             intermediates: [
                 "/items/butter_of_proficiency",
                 "/items/thread_of_expertise",
-                "/items/crushed_philosophers_stone",
             ],
             tooltipPriced: false,
         },
@@ -788,6 +785,7 @@
 
         let sources = [];
         let intermediates = [];
+        const isSkillingRareTarget = SKILLING_RARE_GROUP_HRIDS.includes(targets[0]);
 
         const useStatic = Array.isArray(def.sources) && (!targetOverride || targetOverride === def.targetHrids[0]);
         if (useStatic) {
@@ -813,25 +811,18 @@
                     if (!targetSet.has(e.sourceHrid)) srcSet.add(e.sourceHrid);
                 }
             }
-            if (SKILLING_RARE_GROUP_HRIDS.includes(targets[0])) {
-                for (const s of SKILLING_RARE_GROUP_HRIDS) {
-                    if (!targetSet.has(s)) { srcSet.add(s); interSet.add(s); }
-                    for (const e of (transmuteRev.get(s) || [])) {
-                        if (!targetSet.has(e.sourceHrid)) srcSet.add(e.sourceHrid);
-                    }
-                }
-                interSet.add("/items/crushed_philosophers_stone");
-            }
             for (const dInter of (def.intermediates || [])) {
                 if (!targetSet.has(dInter) && itemMap[dInter]?.alchemyDetail?.transmuteDropTable?.length) {
                     interSet.add(dInter);
                 }
             }
-            for (const s of Array.from(srcSet)) {
-                const table = itemMap[s]?.alchemyDetail?.transmuteDropTable || [];
-                for (const d of table) {
-                    if (!targetSet.has(d.itemHrid) && itemMap[d.itemHrid]?.alchemyDetail?.transmuteDropTable?.length) {
-                        if (srcSet.has(d.itemHrid) || interSet.size < 28) interSet.add(d.itemHrid);
+            if (!isSkillingRareTarget) {
+                for (const s of Array.from(srcSet)) {
+                    const table = itemMap[s]?.alchemyDetail?.transmuteDropTable || [];
+                    for (const d of table) {
+                        if (!targetSet.has(d.itemHrid) && itemMap[d.itemHrid]?.alchemyDetail?.transmuteDropTable?.length) {
+                            if (srcSet.has(d.itemHrid) || interSet.size < 28) interSet.add(d.itemHrid);
+                        }
                     }
                 }
             }
@@ -847,7 +838,14 @@
                 };
                 return score(b) - score(a);
             });
-            intermediates = Array.from(interSet).filter((h) => !targetSet.has(h));
+            if (isSkillingRareTarget) {
+                const peerSet = new Set(SKILLING_RARE_GROUP_HRIDS);
+                const peers = SKILLING_RARE_GROUP_HRIDS.filter((h) => !targetSet.has(h) && interSet.has(h));
+                const gear = sources.filter((h) => !peerSet.has(h) && interSet.has(h));
+                intermediates = peers.concat(gear);
+            } else {
+                intermediates = Array.from(interSet).filter((h) => !targetSet.has(h));
+            }
         }
 
         let defaultSet;
@@ -860,7 +858,11 @@
             }
         } else {
             defaultSet = new Set((def.defaultRecycle || []).filter((h) => !targetSet.has(h)));
-            if (def.id === "custom" || def.id === "guzzling_energy") {
+            if (isSkillingRareTarget) {
+                for (const h of intermediates) {
+                    defaultSet.add(h);
+                }
+            } else if (def.id === "custom" || def.id === "guzzling_energy") {
                 const rareSinks = new Set([
                     "/items/philosophers_stone", "/items/crushed_philosophers_stone",
                     "/items/mirror_of_protection", "/items/sunstone",
