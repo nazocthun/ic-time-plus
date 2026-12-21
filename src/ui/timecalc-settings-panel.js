@@ -180,6 +180,7 @@
             ["timecalc", isZh ? `地牢配置${configuredDungeonCount > 0 ? ` (${configuredDungeonCount}/${totalDungeonSlots})` : ""}` : `Dungeon${configuredDungeonCount > 0 ? ` (${configuredDungeonCount}/${totalDungeonSlots})` : ""}`],
             ["combateph", isZh ? "战斗配置" : "Combat"],
             ["rarechain", isZh ? "炼金配置" : "Alchemy"],
+            ["enhancing", isZh ? "强化计算" : "Enhancing"],
             ["settings", isZh ? "设置" : "Settings"],
         ];
         for (const [tabKey, tabLabel] of tabs) {

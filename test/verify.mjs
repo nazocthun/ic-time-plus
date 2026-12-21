@@ -1436,8 +1436,8 @@ for (const marker of [
     console.log("  [PASS CHECK] Unconfigured combat/special materials priced as infinite (null / ∞) & exempt items preserved");
 
     // 22. Verify upstream ICTime v1.0.56 rebase + multiplicative catalyst & infinite-time protections
-    if (!src.includes("// @version      1.0.56-mod.6") || !src.includes('window.__ICTIME_VERSION__ = "1.0.56-mod.6"')) {
-        throw new Error("Expected version 1.0.56-mod.6 metadata in dist/ICTime.user.js");
+    if (!src.includes("// @version      1.0.56-mod.7") || !src.includes('window.__ICTIME_VERSION__ = "1.0.56-mod.7"')) {
+        throw new Error("Expected version 1.0.56-mod.7 metadata in dist/ICTime.user.js");
     }
     for (const staleSym of ["FLAT_DUNGEON_CHEST_HRID_SET", "TIME_CALCULATOR_ITEM_HRIDS", "getItemHridFromHoveredSource", "taskTimeRefreshFrame", "LABYRINTH_SHOE_ZERO_ENHANCEMENT_MATERIAL_ITEM_HRIDS"]) {
         if (new RegExp(`\\b${staleSym}\\b`).test(src)) {
@@ -2195,6 +2195,199 @@ for (const marker of [
         assertClose("Twilight Zone Sunstone farm unitTotalTime (s)", twiRow.unitTotalTime, expTotal, 1e-6);
         console.log(`  [PASS CHECK] Sunstone combat farm routes (Twilight ${(twiRow.unitTotalTime / 3600).toFixed(2)}h/ea, Golem ${(golRow.unitTotalTime / 3600).toFixed(2)}h/ea, chest+direct gems combined)`);
     }
+}
+
+// Test 29: solveEnhancingMarkov exactness vs upstream solveEnhancingAttempts + XP formula
+{
+    console.log("\n=== Test 29: solveEnhancingMarkov Exactness & Enhancing XP Formula ===");
+    const enhRatesBlock = extract("const ENHANCING_SUCCESS_RATES", "const DUNGEON_CHEST_ITEM_HRIDS");
+    const solveLinBlock = extract("function solveLinearSystem(", "function getEnhancingProtectionOptions(");
+    const solveEnhBlock = extract("function solveEnhancingAttempts(", "function getEnhancingRecommendationForItem(");
+    const enhEngineBlock = extract("// [ICTime-Mod] IronCow Enhancing Calculator Engine", "// =========================================================================\n    // [ICTime-Mod] IronCow Enhancing Calculator Panel UI");
+
+    const ctx = {
+        console, Math, Array, Object, Map, Set, Number, String, Boolean, RegExp, Error,
+        isNaN, isFinite,
+        isZh: true,
+        clamp01: (v) => Math.max(0, Math.min(1, Number(v || 0))),
+        state: {
+            itemDetailMap: {},
+            actionDetailMap: { "/actions/enhancing/enhance": { baseTimeCost: 12e9 } },
+            characterItems: [],
+        },
+    };
+    vm.createContext(ctx);
+    vm.runInContext(`${enhRatesBlock}\n${solveLinBlock}\n${solveEnhBlock}\n${enhEngineBlock}\nthis.__ENH_TEST__ = { solveEnhancingAttempts, solveEnhancingMarkov, ENHANCING_SUCCESS_RATES };`, ctx);
+    const { solveEnhancingAttempts, solveEnhancingMarkov, ENHANCING_SUCCESS_RATES } = ctx.__ENH_TEST__;
+
+    const orig = solveEnhancingAttempts(10, 5, 1.05, 0.01);
+    const mod = solveEnhancingMarkov(10, 5, 1.05, 0.01, 100, 0.25, 0);
+    assertClose("solveEnhancingMarkov attempts vs upstream", mod.attempts, orig.attempts, 1e-9);
+    assertClose("solveEnhancingMarkov protects vs upstream", mod.protects, orig.protects, 1e-9);
+
+    const noProt = solveEnhancingMarkov(10, 0, 1.05, 0.01, 100, 0.25, 0);
+    if (noProt.protects !== 0) throw new Error(`Expected 0 protects when protectAt=0, got ${noProt.protects}`);
+    if (!(noProt.attempts > mod.attempts)) {
+        throw new Error(`Expected unprotected attempts (${noProt.attempts}) > protected attempts (${mod.attempts})`);
+    }
+
+    const from5 = solveEnhancingMarkov(10, 5, 1.05, 0.01, 100, 0.25, 5);
+    if (!(from5.attempts < mod.attempts && from5.attempts > 0)) {
+        throw new Error(`Expected +5→+10 attempts (${from5.attempts}) < +0→+10 attempts (${mod.attempts})`);
+    }
+
+    // Analytical 1-step check: +0 → +1
+    const p1 = Math.min(1, ENHANCING_SUCCESS_RATES[0] * 1.1);
+    const itemLevel = 100;
+    const wisdom = 0.25;
+    const step1 = solveEnhancingMarkov(1, 0, 1.1, 0, itemLevel, wisdom, 0);
+    const expectedAttempts = 1 / p1;
+    const expectedSuccessXp = 1.4 * 1 * (10 + itemLevel) * (1 + wisdom);
+    const expectedXp = expectedAttempts * (p1 * expectedSuccessXp + (1 - p1) * 0.1 * expectedSuccessXp);
+    assertClose("1-step attempts", step1.attempts, expectedAttempts, 1e-9);
+    assertClose("1-step exact XP formula", step1.totalXp, expectedXp, 1e-9);
+    console.log(`  [PASS CHECK] +0→+10 (prot +5): ${mod.attempts.toFixed(2)} att, ${mod.protects.toFixed(2)} prot, ${Math.round(mod.totalXp).toLocaleString()} XP | +5→+10: ${from5.attempts.toFixed(2)} att`);
+}
+
+// Test 30: computeEnhancingComparisonTable & computeEnhancingTargetLadder in full bundle
+{
+    console.log("\n=== Test 30: Enhancing Comparison Table, Overrides, Infinity & Ladder ===");
+    const storage = new Map();
+    const simSandbox = {
+        console, Math, Date, JSON, Array, Object, Map, Set, Number, String, Boolean, RegExp, Error, TypeError, RangeError, Promise,
+        parseInt, parseFloat, isNaN, isFinite, encodeURIComponent, decodeURIComponent,
+        setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
+        requestAnimationFrame: () => 0, cancelAnimationFrame: () => {},
+        AbortController, URL, URLSearchParams, Blob,
+        location: { hostname: "www.milkywayidle.com", origin: "https://www.milkywayidle.com", href: "https://www.milkywayidle.com/", search: "" },
+        navigator: { language: "zh-CN", languages: ["zh-CN"] },
+        localStorage: { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, String(v)), removeItem: (k) => storage.delete(k) },
+        document: { body: null, documentElement: { lang: "zh-CN" }, getElementById: () => null, querySelector: () => null, querySelectorAll: () => [], addEventListener: () => {}, createElement: () => ({ style: {}, dataset: {}, classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } }, appendChild() {}, append() {}, addEventListener() {}, setAttribute() {} }) },
+        GM_getValue: (k, d) => (storage.has(k) ? storage.get(k) : d),
+        GM_setValue: (k, v) => storage.set(k, v),
+        GM_addValueChangeListener: () => 0, GM_removeValueChangeListener: () => {},
+        MutationObserver: class { observe() {} disconnect() {} },
+        Element: class {}, HTMLElement: class {}, Node: { TEXT_NODE: 3 }, WebSocket: class { constructor() {} },
+        addEventListener: () => {}, removeEventListener: () => {},
+    };
+    simSandbox.window = simSandbox;
+    simSandbox.globalThis = simSandbox;
+    simSandbox.unsafeWindow = simSandbox;
+    simSandbox.self = simSandbox;
+    vm.runInNewContext(src, simSandbox);
+    const dbg = simSandbox.__ICTIME_DEBUG__;
+    const st = dbg.state;
+
+    const testItemMap = {
+        "/items/test_sword": {
+            hrid: "/items/test_sword",
+            name: "Test Sword",
+            itemLevel: 80,
+            sortIndex: 1,
+            equipmentDetail: { type: "/equipment_types/main_hand", noncombatStats: {}, noncombatEnhancementBonuses: {} },
+            enhancementCosts: [
+                { itemHrid: "/items/test_essence", count: 10 },
+                { itemHrid: "/items/test_cheese", count: 5 },
+                { itemHrid: "/items/test_gem", count: 1 },
+                { itemHrid: "/items/coin", count: 2000 },
+            ],
+            protectionItemHrids: ["/items/test_prot"],
+        },
+        "/items/test_essence": { hrid: "/items/test_essence", name: "Test Essence", itemLevel: 80 },
+        "/items/test_cheese": { hrid: "/items/test_cheese", name: "Test Cheese", itemLevel: 80 },
+        "/items/test_gem": { hrid: "/items/test_gem", name: "Test Gem", itemLevel: 80 },
+        "/items/test_prot": { hrid: "/items/test_prot", name: "Test Prot", itemLevel: 80 },
+        "/items/mirror_of_protection": { hrid: "/items/mirror_of_protection", name: "Mirror of Protection", itemLevel: 90 },
+        "/items/coin": { hrid: "/items/coin", name: "Coin", itemLevel: 1 },
+    };
+    const testActionMap = {
+        "/actions/enhancing/enhance": { hrid: "/actions/enhancing/enhance", type: "/action_types/enhancing", baseTimeCost: 12e9 },
+    };
+    st.itemDetailMap = testItemMap;
+    st.actionDetailMap = testActionMap;
+    st.cachedInitClientData = { actionDetailMap: testActionMap, itemDetailMap: testItemMap };
+    st.characterSkillMap = { "/skills/enhancing": { skillHrid: "/skills/enhancing", level: 95 } };
+    st.characterSkills = Object.values(st.characterSkillMap);
+    st.characterItems = [];
+    st.characterItemByLocationMap = {};
+    st.characterLoadoutDict = {};
+
+    const equipList = dbg.getEnhanceableEquipmentList();
+    if (equipList.length !== 1 || equipList[0].itemHrid !== "/items/test_sword") {
+        throw new Error(`Expected only /items/test_sword in enhanceable list, got ${equipList.map((e) => e.itemHrid)}`);
+    }
+
+    // Without overrides or sources, totalSeconds must be Infinity (never 0)
+    const unpricedComp = dbg.computeEnhancingComparisonTable({
+        itemHrid: "/items/test_sword",
+        startLevel: 0,
+        targetLevel: 8,
+        includeBaseItem: true,
+        includeTeaCost: false,
+    });
+    if (unpricedComp.rows.length !== 7) {
+        throw new Error(`Expected 7 rows ([2,3,4,5,6,7,0]) for target +8, got ${unpricedComp.rows.length}`);
+    }
+    const expectedProtSeq = [2, 3, 4, 5, 6, 7, 0];
+    if (JSON.stringify(unpricedComp.rows.map((r) => r.protectAt)) !== JSON.stringify(expectedProtSeq)) {
+        throw new Error(`Unexpected protectAt sequence: ${JSON.stringify(unpricedComp.rows.map((r) => r.protectAt))}`);
+    }
+    if (unpricedComp.bestRow.totalSeconds !== Infinity) {
+        throw new Error(`Expected Infinity for unpriced materials, got ${unpricedComp.bestRow.totalSeconds}`);
+    }
+
+    // With manual overrides, all rows should become finite and bestRow must be global minimum
+    const baseSec = 36000;
+    const matSecs = {
+        "/items/test_essence": 2,
+        "/items/test_cheese": 10,
+        "/items/test_gem": 30,
+    };
+    const pricedCfg = {
+        itemHrid: "/items/test_sword",
+        startLevel: 0,
+        targetLevel: 8,
+        includeBaseItem: true,
+        includeTeaCost: false,
+        baseTimeSeconds: baseSec,
+        protectionItemHrid: "/items/test_prot",
+        protectionTimeSeconds: 7200,
+        materialTimeSeconds: matSecs,
+        paramOverrides: { conservationPct: 0, enhancingLevel: 95, observatoryLevel: 4, activeTeas: [] },
+    };
+    const pricedComp = dbg.computeEnhancingComparisonTable(pricedCfg);
+    if (!Number.isFinite(pricedComp.bestRow.totalSeconds)) {
+        throw new Error(`Expected finite best totalSeconds with overrides, got ${pricedComp.bestRow.totalSeconds}`);
+    }
+    const minRowTotal = Math.min(...pricedComp.rows.map((r) => r.totalSeconds));
+    assertClose("bestRow is minimum totalSeconds", pricedComp.bestRow.totalSeconds, minRowTotal, 1e-6);
+
+    // Conservation must reduce protectsConsumed proportionally
+    const saveComp = dbg.computeEnhancingComparisonTable({
+        ...pricedCfg,
+        paramOverrides: { conservationPct: 10, enhancingLevel: 95, observatoryLevel: 4, activeTeas: [] },
+    });
+    const r0 = pricedComp.rows.find((r) => r.protectAt === 5);
+    const rSave = saveComp.rows.find((r) => r.protectAt === 5);
+    assertClose("conservation 10% reduces protectsConsumed", rSave.protectsConsumed, r0.protectsConsumed * 0.9, 1e-9);
+
+    // includeBaseItem: false subtracts exact baseItemSeconds from every row
+    const noBaseComp = dbg.computeEnhancingComparisonTable({ ...pricedCfg, includeBaseItem: false });
+    for (let i = 0; i < pricedComp.rows.length; i += 1) {
+        assertClose(`includeBaseItem=false row prot=${pricedComp.rows[i].protectAt}`, pricedComp.rows[i].totalSeconds - noBaseComp.rows[i].totalSeconds, baseSec, 1e-6);
+    }
+
+    // Target ladder monotonicity from +1 to +15
+    const ladder = dbg.computeEnhancingTargetLadder(pricedCfg);
+    if (ladder.length !== 20) {
+        throw new Error(`Expected 20 ladder rows (+1..+20), got ${ladder.length}`);
+    }
+    for (let i = 1; i < 15; i += 1) {
+        if (!(ladder[i].effectiveTotalSeconds > ladder[i - 1].effectiveTotalSeconds)) {
+            throw new Error(`Ladder not strictly increasing at +${ladder[i].level}: ${ladder[i].effectiveTotalSeconds} <= ${ladder[i - 1].effectiveTotalSeconds}`);
+        }
+    }
+    console.log(`  [PASS CHECK] Comparison table (+8 best: prot +${pricedComp.bestRow.protectAt}, ${(pricedComp.bestRow.totalSeconds / 3600).toFixed(2)}h), overrides, Infinity, conservation, includeBaseItem, and +1..+20 ladder`);
 }
 
 console.log("\nALL REFACTORED ICTIME-MOD VERIFICATION TESTS PASSED!");
