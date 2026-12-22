@@ -1241,7 +1241,8 @@
 
             // 5-Combo Flattened Catalyst/Tea Comparison Table (click row to inspect above/below)
             const cmpBox = document.createElement("div");
-            cmpBox.style.cssText = "background:#171b2b;border:1px solid rgba(255,255,255,0.10);border-radius:8px;padding:9px 10px;overflow-x:auto;";
+            cmpBox.className = "ict-table-wrap ict-scroll";
+            cmpBox.style.cssText = "background:#171b2b;border:1px solid rgba(255,255,255,0.10);border-radius:8px;padding:9px 10px;";
             cmpBox.innerHTML = `<div style="font-weight:700;margin-bottom:4px;">⚗️ ${isZh ? "全部催化剂 / 催化茶方案对比（已自动展平，点击任意行切换详情预览）" : "All Catalyst / Tea Scenarios (click row to preview)"}</div>`;
 
             const cmpTable = document.createElement("table");
@@ -1672,11 +1673,11 @@
                 targetWrap.appendChild(statLine);
 
                 const rTableWrap = document.createElement("div");
-                rTableWrap.style.cssText = "width:100%;overflow-x:auto;";
+                rTableWrap.className = "ict-table-wrap ict-scroll";
                 const rTable = document.createElement("table");
                 rTable.className = "ict-table";
                 rTable.style.cssText = "width:100%;border-collapse:collapse;font-size:11px;";
-                rTable.innerHTML = `<thead><tr style="color:#9aa4bf;border-bottom:1px solid rgba(255,255,255,0.1);"><th style="text-align:left;padding:4px;">${isZh ? "上游来源（点击看详情）" : "Source (click for details)"}</th><th style="text-align:left;padding:4px;">${isZh ? "催化剂方案" : "Catalyst"}</th><th style="text-align:right;padding:4px;">${isZh ? "所需数量" : "Needed"}</th><th style="text-align:right;padding:4px;">${isZh ? "催化剂消耗" : "Cat Cost"}</th><th style="text-align:right;padding:4px;">${isZh ? "转化耗时" : "Transmute"}</th><th style="text-align:right;padding:4px;">${isZh ? "总铁牛工时" : "Total IC Time"}</th></tr></thead>`;
+                rTable.innerHTML = `<thead><tr style="color:#9aa4bf;border-bottom:1px solid rgba(255,255,255,0.1);"><th style="text-align:left;padding:4px;">${isZh ? "上游来源（点击看详情）" : "Source (click for details)"}</th><th style="text-align:left;padding:4px;">${isZh ? "催化剂" : "Catalyst"}</th><th style="text-align:right;padding:4px;">${isZh ? "所需数量" : "Needed"}</th><th class="ict-col-wide" style="text-align:right;padding:4px;">${isZh ? "催化剂消耗" : "Cat Cost"}</th><th class="ict-col-wide" style="text-align:right;padding:4px;">${isZh ? "转化耗时" : "Transmute"}</th><th style="text-align:right;padding:4px;">${isZh ? "总工时" : "Total IC Time"}</th></tr></thead>`;
                 const rBody = document.createElement("tbody");
                 const revLimit = 40;
                 const revMaxCap = 200;
@@ -1735,8 +1736,9 @@
                         totalCellHtml = `<span title="${escapeRcHtml(r.failReason)}" style="color:#f85149;font-weight:700;">∞</span> <span title="${escapeRcHtml(r.failReason)}" style="color:#8b949e;font-size:10px;">${escapeRcHtml(shortReason)}</span>`;
                     }
 
+                    if (i === 0 && r.timeTier === 0) tr.classList.add("is-best-row");
                     const neededCellHtml = r.isCombatZoneFarm ? `${fmtRcNum(r.needed, 2)}h` : fmtRcNum(r.needed, 1);
-                    tr.innerHTML = `<td style="padding:4px;">${i === 0 && r.timeTier === 0 ? "🏆 " : ""}<span style="text-decoration:underline dotted rgba(88,166,255,0.55);text-underline-offset:2px;">${escapeRcHtml(r.zhName)}</span> ${badgeHtml}</td><td style="padding:4px;">${catBadgeHtml}</td><td style="text-align:right;padding:4px;color:#f0b429;font-weight:700;">${neededCellHtml}</td><td style="text-align:right;padding:4px;white-space:nowrap;">${catCellHtml}</td><td style="text-align:right;padding:4px;">${formatAutoDuration(r.actionTime)}</td><td style="text-align:right;padding:4px;">${totalCellHtml}</td>`;
+                    tr.innerHTML = `<td style="padding:4px;">${i === 0 && r.timeTier === 0 ? "🏆 " : ""}<span style="text-decoration:underline dotted rgba(88,166,255,0.55);text-underline-offset:2px;">${escapeRcHtml(r.zhName)}</span> ${badgeHtml}</td><td style="padding:4px;">${catBadgeHtml}</td><td style="text-align:right;padding:4px;color:#f0b429;font-weight:700;">${neededCellHtml}</td><td class="ict-col-wide" style="text-align:right;padding:4px;white-space:nowrap;">${catCellHtml}</td><td class="ict-col-wide" style="text-align:right;padding:4px;">${formatAutoDuration(r.actionTime)}</td><td style="text-align:right;padding:4px;">${totalCellHtml}</td>`;
                     rBody.appendChild(tr);
                 }
                 rTable.appendChild(rBody);

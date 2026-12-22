@@ -789,25 +789,25 @@
         }
 
         const tblWrap = document.createElement("div");
-        tblWrap.style.cssText = "width:100%;overflow-x:auto;";
+        tblWrap.className = "ict-table-wrap ict-scroll";
         const tbl = document.createElement("table");
         tbl.className = "ict-table";
         tbl.innerHTML = isZh
             ? `<thead><tr>
                 <th style="text-align:left;">来源</th>
                 <th style="text-align:center;">方式 / 催化剂</th>
-                <th style="text-align:right;">产出效率</th>
+                <th class="ict-col-wide" style="text-align:right;">产出效率</th>
                 <th style="text-align:right;">需投入（${essencePanelUiState.targetQty.toLocaleString()}个）</th>
-                <th style="text-align:right;">动作+茶</th>
+                <th class="ict-col-wide" style="text-align:right;">动作+茶</th>
                 <th style="text-align:right;">单颗工时</th>
                 <th style="text-align:right;">总工时</th>
             </tr></thead>`
             : `<thead><tr>
                 <th style="text-align:left;">Source</th>
                 <th style="text-align:center;">Method / Catalyst</th>
-                <th style="text-align:right;">Yield</th>
+                <th class="ict-col-wide" style="text-align:right;">Yield</th>
                 <th style="text-align:right;">Needed (${essencePanelUiState.targetQty.toLocaleString()})</th>
-                <th style="text-align:right;">Action+Tea</th>
+                <th class="ict-col-wide" style="text-align:right;">Action+Tea</th>
                 <th style="text-align:right;">Unit Time</th>
                 <th style="text-align:right;">Total Time</th>
             </tr></thead>`;
@@ -818,8 +818,13 @@
             const r = displayRows[idx];
             const isBest = idx === 0 && r.isPriced;
             const tr = document.createElement("tr");
-            if (isBest) tr.style.background = "rgba(63,185,80,0.08)";
-            else if (r.isActiveGlobalSource) tr.style.background = "rgba(88,166,255,0.08)";
+            if (isBest) {
+                tr.classList.add("is-best-row");
+                tr.style.background = "rgba(63,185,80,0.08)";
+            } else if (r.isActiveGlobalSource) {
+                tr.classList.add("is-active-row");
+                tr.style.background = "rgba(88,166,255,0.08)";
+            }
 
             // Col 1: Source
             const tdSrc = document.createElement("td");
@@ -893,8 +898,9 @@
             tdMethod.appendChild(badge);
 
             // Col 3..7
-            const mkTd = (txt, color = "#cbd5e1", bold = false) => {
+            const mkTd = (txt, color = "#cbd5e1", bold = false, extraClass = "") => {
                 const td = document.createElement("td");
+                if (extraClass) td.className = extraClass;
                 td.style.cssText = `padding:6px 5px;text-align:right;white-space:nowrap;color:${color};font-weight:${bold ? "700" : "500"};`;
                 td.textContent = txt;
                 return td;
@@ -903,9 +909,9 @@
             tr.append(
                 tdSrc,
                 tdMethod,
-                mkTd(r.rateLabel, "#9aa4bf"),
+                mkTd(r.rateLabel, "#9aa4bf", false, "ict-col-wide"),
                 mkTd(r.neededLabel, "#cbd5e1"),
-                mkTd(Number.isFinite(actTeaSum) ? formatAutoDuration(actTeaSum) : "∞", "#79b8ff"),
+                mkTd(Number.isFinite(actTeaSum) ? formatAutoDuration(actTeaSum) : "∞", "#79b8ff", false, "ict-col-wide"),
                 mkTd(Number.isFinite(r.unitTotalSeconds) ? formatAutoDuration(r.unitTotalSeconds) : "∞", r.isPriced ? (isBest ? "#3fb950" : "#e6edf3") : "#f0b429", isBest),
                 mkTd(Number.isFinite(r.totalSeconds) ? formatAutoDuration(r.totalSeconds) : "∞", r.isPriced ? (isBest ? "#3fb950" : "#e6edf3") : "#f0b429", true)
             );

@@ -811,6 +811,7 @@
         // 2. Upper 3-Column Input Grid
         // =====================================================================
         const topGrid = document.createElement("div");
+        topGrid.className = "ict-enh-top-grid";
         topGrid.style.cssText = "display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;align-items:stretch;";
 
         // --- Column 1: 装备本体成本 ---
@@ -1394,6 +1395,7 @@
         // =====================================================================
         if (bestRow) {
             const kpiGrid = document.createElement("div");
+            kpiGrid.className = "ict-kpi-grid";
             kpiGrid.style.cssText = "display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:8px;";
 
             const makeKpi = (title, mainVal, mainColor, subText, opts = {}) => {
@@ -1411,6 +1413,7 @@
                     t.appendChild(b);
                 }
                 const v = document.createElement("div");
+                v.className = "ict-kpi-val";
                 v.style.cssText = `font-size:18px;font-weight:800;color:${mainColor};line-height:1.2;`;
                 v.textContent = mainVal;
                 const s = document.createElement("div");
@@ -1520,7 +1523,7 @@
         resCard.appendChild(resHdr);
 
         const tableWrap = document.createElement("div");
-        tableWrap.style.cssText = "width:100%;overflow-x:auto;";
+        tableWrap.className = "ict-table-wrap ict-scroll";
 
         if (enhancingCalcUiState.resultView === "prot") {
             const tbl = document.createElement("table");
@@ -1528,8 +1531,9 @@
             const thead = document.createElement("thead");
             const hRow = document.createElement("tr");
 
-            const addTh = (content, align = "right", title = "") => {
+            const addTh = (content, align = "right", title = "", extraClass = "") => {
                 const th = document.createElement("th");
+                if (extraClass) th.className = extraClass;
                 th.style.textAlign = align;
                 th.style.whiteSpace = "nowrap";
                 if (title) th.title = title;
@@ -1541,14 +1545,14 @@
             addTh(isZh ? "保护起点" : "Prot", "left");
             addTh(isZh ? "期望次数" : "Attempts");
             addTh(isZh ? "挂机时间" : "Action");
-            addTh(isZh ? "经验 / h" : "XP/h");
+            addTh(isZh ? "经验 / h" : "XP/h", "right", "", "ict-col-wide");
             for (const m of econ.materials) {
                 const ic = makeEnhIconEl(m.itemHrid, 16);
                 addTh(ic || m.name, "right", `${m.name} (${isZh ? "每次" : "/att"} ${m.countPerAttempt})`);
             }
             addTh(isZh ? "保护消耗" : "Protects");
             addTh(isZh ? "材料+保护工时" : "Mat+Prot");
-            addTh(isZh ? "损耗 / h" : "Burn/h");
+            addTh(isZh ? "损耗 / h" : "Burn/h", "right", "", "ict-col-wide");
             addTh(isZh ? "铁牛总工时" : "Total Time");
             thead.appendChild(hRow);
             tbl.appendChild(thead);
@@ -1558,6 +1562,7 @@
                 const tr = document.createElement("tr");
                 tr.style.cursor = "pointer";
                 if (row.isBest) {
+                    tr.classList.add("is-best-row");
                     tr.style.background = "rgba(63,185,80,0.10)";
                 }
                 const unpricedTip = row.unpricedReasons.length > 0
@@ -1568,8 +1573,9 @@
 
                 tr.addEventListener("click", () => openEnhancingRowDetailModal(comp, row));
 
-                const addTd = (text, align = "right", css = "", title = "") => {
+                const addTd = (text, align = "right", css = "", title = "", extraClass = "") => {
                     const td = document.createElement("td");
+                    if (extraClass) td.className = extraClass;
                     td.style.cssText = `padding:6px 5px;text-align:${align};white-space:nowrap;${css}`;
                     td.textContent = text;
                     if (title) td.title = title;
@@ -1583,7 +1589,7 @@
                 );
                 addTd(fmtEnhCount(row.attempts), "right", "color:#cbd5e1;");
                 addTd(fmtEnhDuration(row.actionSeconds), "right", "color:#79b8ff;");
-                addTd(fmtEnhXpRate(row.xpPerHour), "right", "color:#f0b429;");
+                addTd(fmtEnhXpRate(row.xpPerHour), "right", "color:#f0b429;", "", "ict-col-wide");
 
                 for (const m of row.materialEntries) {
                     const mTitle = m.isCoin
@@ -1616,7 +1622,8 @@
                     Number.isFinite(row.resourceSecondsPerHour) ? `${(row.resourceSecondsPerHour / 3600).toFixed(2)}h/h` : "∞",
                     "right",
                     `color:${Number.isFinite(row.resourceSecondsPerHour) ? "#9aa4bf" : "#f0b429"};`,
-                    unpricedTip
+                    unpricedTip,
+                    "ict-col-wide"
                 );
 
                 addTd(
@@ -1639,20 +1646,20 @@
                 ? `<thead><tr>
                     <th style="text-align:left;">目标</th>
                     <th style="text-align:center;">最优保护</th>
-                    <th style="text-align:left;">保护道具</th>
-                    <th style="text-align:right;">期望次数</th>
-                    <th style="text-align:right;">挂机时间</th>
+                    <th class="ict-col-wide" style="text-align:left;">保护道具</th>
+                    <th class="ict-col-wide" style="text-align:right;">期望次数</th>
+                    <th class="ict-col-wide" style="text-align:right;">挂机时间</th>
                     <th style="text-align:right;">保护消耗</th>
-                    <th style="text-align:right;">材料+保护工时</th>
-                    <th style="text-align:right;">铁牛总工时</th>
-                    <th style="text-align:right;">单级增量</th>
+                    <th style="text-align:right;">材料+保护</th>
+                    <th style="text-align:right;">总工时</th>
+                    <th style="text-align:right;">增量</th>
                 </tr></thead>`
                 : `<thead><tr>
                     <th style="text-align:left;">Target</th>
                     <th style="text-align:center;">Best Prot</th>
-                    <th style="text-align:left;">Prot Item</th>
-                    <th style="text-align:right;">Attempts</th>
-                    <th style="text-align:right;">Action</th>
+                    <th class="ict-col-wide" style="text-align:left;">Prot Item</th>
+                    <th class="ict-col-wide" style="text-align:right;">Attempts</th>
+                    <th class="ict-col-wide" style="text-align:right;">Action</th>
                     <th style="text-align:right;">Protects</th>
                     <th style="text-align:right;">Mat+Prot</th>
                     <th style="text-align:right;">Total Time</th>
@@ -1664,7 +1671,10 @@
                 const isCurTarget = item.level === enhancingCalcUiState.targetLevel;
                 const tr = document.createElement("tr");
                 tr.style.cursor = "pointer";
-                if (isCurTarget) tr.style.background = "rgba(88,166,255,0.12)";
+                if (isCurTarget) {
+                    tr.classList.add("is-active-row");
+                    tr.style.background = "rgba(88,166,255,0.12)";
+                }
                 tr.addEventListener("click", () => {
                     enhancingCalcUiState.targetLevel = item.level;
                     enhancingCalcUiState.resultView = "prot";
@@ -1686,9 +1696,9 @@
                 tr.innerHTML = `
                     <td style="padding:5px;font-weight:700;color:${isCurTarget ? "#79b8ff" : "#e6edf3"};">+${item.level}</td>
                     <td style="padding:5px;text-align:center;color:${item.philosophersMirrorPlan ? "#d2a8ff" : "#3fb950"};font-weight:600;">${item.philosophersMirrorPlan ? (isZh ? "镜像" : "Mirror") : (r.protectAt > 0 ? `+${r.protectAt}` : (isZh ? "不保护" : "None"))}</td>
-                    <td style="padding:5px;color:${item.philosophersMirrorPlan ? "#d2a8ff" : "#cbd5e1"};">${safeProtLabel}</td>
-                    <td style="padding:5px;text-align:right;color:#cbd5e1;">${fmtEnhCount(r.attempts)}</td>
-                    <td style="padding:5px;text-align:right;color:#79b8ff;">${fmtEnhDuration(r.actionSeconds)}</td>
+                    <td class="ict-col-wide" style="padding:5px;color:${item.philosophersMirrorPlan ? "#d2a8ff" : "#cbd5e1"};">${safeProtLabel}</td>
+                    <td class="ict-col-wide" style="padding:5px;text-align:right;color:#cbd5e1;">${fmtEnhCount(r.attempts)}</td>
+                    <td class="ict-col-wide" style="padding:5px;text-align:right;color:#79b8ff;">${fmtEnhDuration(r.actionSeconds)}</td>
                     <td style="padding:5px;text-align:right;color:${r.protectsConsumed > 0 ? "#d2a8ff" : "#6e7681"};">${r.protectsConsumed > 0 ? fmtEnhCount(r.protectsConsumed) : "—"}</td>
                     <td style="padding:5px;text-align:right;color:${Number.isFinite(matProtSum) ? "#cbd5e1" : "#f0b429"};" title="${safeUnpricedTip}">${fmtEnhDuration(matProtSum)}</td>
                     <td style="padding:5px;text-align:right;font-weight:700;color:${Number.isFinite(item.effectiveTotalSeconds) ? (item.philosophersMirrorPlan ? "#d2a8ff" : "#3fb950") : "#f0b429"};" title="${safeUnpricedTip}">${fmtEnhDuration(item.effectiveTotalSeconds)}</td>

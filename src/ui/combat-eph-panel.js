@@ -188,6 +188,119 @@
                 background: #121625;
                 padding: 6px 9px;
             }
+            .ict-root-container {
+                container-type: inline-size;
+                container-name: ictime-root;
+                box-sizing: border-box;
+                max-width: 100%;
+            }
+            .ict-root-container *, .ict-root-container *::before, .ict-root-container *::after {
+                box-sizing: border-box;
+            }
+            .ict-table-wrap {
+                width: 100%;
+                max-width: 100%;
+                overflow-x: auto;
+                -webkit-overflow-scrolling: touch;
+                border-radius: 6px;
+            }
+            .ict-table-wrap .ict-table th:first-child,
+            .ict-table-wrap .ict-table td:first-child {
+                position: sticky;
+                left: 0;
+                z-index: 2;
+            }
+            .ict-table-wrap .ict-table thead th:first-child {
+                z-index: 3;
+                background: #141827;
+                box-shadow: 2px 0 6px rgba(0, 0, 0, 0.35);
+            }
+            .ict-table-wrap .ict-table tbody td:first-child {
+                background: #171b2b;
+                box-shadow: 2px 0 6px rgba(0, 0, 0, 0.28);
+            }
+            .ict-table-wrap .ict-table tbody tr:hover td:first-child {
+                background: #1e2438;
+            }
+            .ict-table-wrap .ict-table tbody tr.is-best-row td:first-child {
+                background: #182b24;
+            }
+            .ict-table-wrap .ict-table tbody tr.is-active-row td:first-child {
+                background: #18253a;
+            }
+            @container ictime-root (max-width: 540px) {
+                .ict-topbar {
+                    gap: 6px !important;
+                    margin-bottom: 8px !important;
+                    padding-bottom: 6px !important;
+                }
+                .ict-topbar .ict-seg {
+                    display: grid !important;
+                    grid-template-columns: repeat(3, minmax(0, 1fr));
+                    width: 100%;
+                    gap: 3px;
+                    padding: 3px;
+                }
+                .ict-topbar .ict-seg-btn {
+                    font-size: 11px !important;
+                    padding: 6px 4px !important;
+                    text-align: center;
+                    white-space: nowrap;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                }
+                .ict-card {
+                    padding: 8px 9px !important;
+                }
+                .ict-zone-card {
+                    padding: 7px 8px !important;
+                }
+                .ict-seg-btn {
+                    padding: 4px 7px;
+                    font-size: 11px;
+                }
+                .ict-table {
+                    font-size: 10.5px !important;
+                }
+                .ict-table thead th {
+                    padding: 5px 4px !important;
+                    font-size: 10px !important;
+                }
+                .ict-table tbody td {
+                    padding: 5px 4px !important;
+                }
+                .ict-table-wrap .ict-table th:first-child,
+                .ict-table-wrap .ict-table td:first-child {
+                    max-width: 136px;
+                    white-space: normal !important;
+                    word-break: break-word;
+                    line-height: 1.3;
+                }
+                .ict-col-wide {
+                    display: none !important;
+                }
+                .ict-kpi-grid {
+                    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+                    gap: 6px !important;
+                }
+                .ict-kpi-val {
+                    font-size: 15px !important;
+                }
+                .ict-enh-top-grid,
+                .ict-settings-grid {
+                    grid-template-columns: minmax(0, 1fr) !important;
+                }
+            }
+            @media (max-width: 540px) {
+                .ict-topbar .ict-seg {
+                    display: grid !important;
+                    grid-template-columns: repeat(3, minmax(0, 1fr));
+                    width: 100%;
+                }
+                .ict-col-wide {
+                    display: none !important;
+                }
+            }
         `;
         (document.head || document.documentElement)?.appendChild(style);
     }
@@ -1687,10 +1800,10 @@
                 targetWrap.appendChild(empty);
             } else {
                 const sumWrap = document.createElement("div");
-                sumWrap.style.cssText = "width:100%;overflow-x:auto;";
+                sumWrap.className = "ict-table-wrap ict-scroll";
                 const sTable = document.createElement("table");
                 sTable.className = "ict-table";
-                sTable.innerHTML = `<thead><tr><th style="text-align:left;">${isZh ? "战斗掉落物品" : "Item"}</th><th style="text-align:left;">${isZh ? "最优来源（最低工时）" : "Best Source"}</th><th style="text-align:right;">${isZh ? "掉落/时" : "Drops/hr"}</th><th style="text-align:right;">${isZh ? "战斗耗时" : "Combat"}</th><th style="text-align:right;">${isZh ? "消耗品耗时" : "Cons."}</th><th style="text-align:right;">${isZh ? "单件总工时" : "Total Time"}</th></tr></thead>`;
+                sTable.innerHTML = `<thead><tr><th style="text-align:left;">${isZh ? "战斗掉落物品" : "Item"}</th><th style="text-align:left;">${isZh ? "最优来源（最低工时）" : "Best Source"}</th><th style="text-align:right;">${isZh ? "掉落/时" : "Drops/hr"}</th><th class="ict-col-wide" style="text-align:right;">${isZh ? "战斗耗时" : "Combat"}</th><th class="ict-col-wide" style="text-align:right;">${isZh ? "消耗品耗时" : "Cons."}</th><th style="text-align:right;">${isZh ? "单件总工时" : "Total Time"}</th></tr></thead>`;
                 const sBody = document.createElement("tbody");
                 for (const p of filteredDrops) {
                     const tr = document.createElement("tr");
@@ -1701,7 +1814,7 @@
                     const loadoutHtml = p.loadoutName
                         ? ` <span style="color:#6e7681;font-size:10px;">· ${escapeRcHtml(p.loadoutName)}</span>`
                         : "";
-                    tr.innerHTML = `<td style="padding:5px;font-weight:600;color:#e6edf3;">${escapeRcHtml(getSafePanelItemName(p.itemHrid))}</td><td style="padding:5px;color:#9aa4bf;">${escapeRcHtml(p.zoneName)} <span style="color:#c9d1d9;">T${p.tier}</span> <span style="padding:0 5px;border-radius:3px;font-size:10px;font-weight:700;${pStyle}">${p.partySize}P</span> <span style="color:#8b949e;">${p.eph} EPH</span>${loadoutHtml}</td><td style="text-align:right;padding:5px;color:#f0b429;">${fmtRcNum(p.dropsPerHour, 2)}/h</td><td style="text-align:right;padding:5px;">${formatAutoDuration(p.combatSecondsPerItem)}</td><td style="text-align:right;padding:5px;color:#bc8cff;">${p.consumableSecondsPerItem > 0 ? formatAutoDuration(p.consumableSecondsPerItem) : "0"}</td><td style="text-align:right;padding:5px;color:#3fb950;font-weight:700;">${formatAutoDuration(p.secondsPerItem)}</td>`;
+                    tr.innerHTML = `<td style="padding:5px;font-weight:600;color:#e6edf3;">${escapeRcHtml(getSafePanelItemName(p.itemHrid))}</td><td style="padding:5px;color:#9aa4bf;">${escapeRcHtml(p.zoneName)} <span style="color:#c9d1d9;">T${p.tier}</span> <span style="padding:0 5px;border-radius:3px;font-size:10px;font-weight:700;${pStyle}">${p.partySize}P</span> <span style="color:#8b949e;">${p.eph} EPH</span>${loadoutHtml}</td><td style="text-align:right;padding:5px;color:#f0b429;">${fmtRcNum(p.dropsPerHour, 2)}/h</td><td class="ict-col-wide" style="text-align:right;padding:5px;">${formatAutoDuration(p.combatSecondsPerItem)}</td><td class="ict-col-wide" style="text-align:right;padding:5px;color:#bc8cff;">${p.consumableSecondsPerItem > 0 ? formatAutoDuration(p.consumableSecondsPerItem) : "0"}</td><td style="text-align:right;padding:5px;color:#3fb950;font-weight:700;">${formatAutoDuration(p.secondsPerItem)}</td>`;
                     sBody.appendChild(tr);
                 }
                 sTable.appendChild(sBody);

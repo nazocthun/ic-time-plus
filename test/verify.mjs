@@ -1436,8 +1436,8 @@ for (const marker of [
     console.log("  [PASS CHECK] Unconfigured combat/special materials priced as infinite (null / ∞) & exempt items preserved");
 
     // 22. Verify upstream ICTime v1.0.56 rebase + multiplicative catalyst & infinite-time protections
-    if (!src.includes("// @version      1.0.56-mod.12") || !src.includes('window.__ICTIME_VERSION__ = "1.0.56-mod.12"')) {
-        throw new Error("Expected version 1.0.56-mod.12 metadata in dist/ICTime.user.js");
+    if (!src.includes("// @version      1.0.56-mod.13") || !src.includes('window.__ICTIME_VERSION__ = "1.0.56-mod.13"')) {
+        throw new Error("Expected version 1.0.56-mod.13 metadata in dist/ICTime.user.js");
     }
     for (const staleSym of ["FLAT_DUNGEON_CHEST_HRID_SET", "TIME_CALCULATOR_ITEM_HRIDS", "getItemHridFromHoveredSource", "taskTimeRefreshFrame", "LABYRINTH_SHOE_ZERO_ENHANCEMENT_MATERIAL_ITEM_HRIDS"]) {
         if (new RegExp(`\\b${staleSym}\\b`).test(src)) {
@@ -2791,6 +2791,9 @@ for (const marker of [
     const noCatOff = rowsOff.find((r) => r.sourceHrid === "/items/holy_milk" && !r.catalystHrid);
     assertClose("essence panel row unitTotalSeconds OFF", noCatOff.unitTotalSeconds, 50, 1e-6);
     console.log(`  [PASS CHECK] Attached essence offset (ON=${secOn.toFixed(2)}s vs OFF=${secOff.toFixed(2)}s, panel & global tooltip exact match)`);
+    if (!src.includes("@container ictime-root (max-width: 540px)") || !src.includes("ict-table-wrap") || !src.includes("ict-col-wide")) {
+        throw new Error("Expected 450px responsive container query & sticky table classes in bundle");
+    }
 }
 
 console.log("\nALL REFACTORED ICTIME-MOD VERIFICATION TESTS PASSED!");

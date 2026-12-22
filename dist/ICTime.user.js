@@ -3,7 +3,7 @@
 // @name:en      ICTime Plus
 // @name:zh-CN   ICTime Plus 铁牛时间与稀有链计算
 // @namespace    https://github.com/nazocthun/ic-time-plus
-// @version      1.0.56-mod.12
+// @version      1.0.56-mod.13
 // @description  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:en  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:zh-CN  在 Milky Way Idle 中显示物品时间成本、稀有转化链规划与铁牛辅助信息（MIT 重构增强版）。
@@ -1198,7 +1198,7 @@
         return;
     }
 
-    window.__ICTIME_VERSION__ = "1.0.56-mod.12";
+    window.__ICTIME_VERSION__ = "1.0.56-mod.13";
     const previousController = window.__ICTIME_CONTROLLER__;
     if (previousController && typeof previousController.shutdown === "function") {
         previousController.shutdown();
@@ -8350,6 +8350,119 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                 background: #121625;
                 padding: 6px 9px;
             }
+            .ict-root-container {
+                container-type: inline-size;
+                container-name: ictime-root;
+                box-sizing: border-box;
+                max-width: 100%;
+            }
+            .ict-root-container *, .ict-root-container *::before, .ict-root-container *::after {
+                box-sizing: border-box;
+            }
+            .ict-table-wrap {
+                width: 100%;
+                max-width: 100%;
+                overflow-x: auto;
+                -webkit-overflow-scrolling: touch;
+                border-radius: 6px;
+            }
+            .ict-table-wrap .ict-table th:first-child,
+            .ict-table-wrap .ict-table td:first-child {
+                position: sticky;
+                left: 0;
+                z-index: 2;
+            }
+            .ict-table-wrap .ict-table thead th:first-child {
+                z-index: 3;
+                background: #141827;
+                box-shadow: 2px 0 6px rgba(0, 0, 0, 0.35);
+            }
+            .ict-table-wrap .ict-table tbody td:first-child {
+                background: #171b2b;
+                box-shadow: 2px 0 6px rgba(0, 0, 0, 0.28);
+            }
+            .ict-table-wrap .ict-table tbody tr:hover td:first-child {
+                background: #1e2438;
+            }
+            .ict-table-wrap .ict-table tbody tr.is-best-row td:first-child {
+                background: #182b24;
+            }
+            .ict-table-wrap .ict-table tbody tr.is-active-row td:first-child {
+                background: #18253a;
+            }
+            @container ictime-root (max-width: 540px) {
+                .ict-topbar {
+                    gap: 6px !important;
+                    margin-bottom: 8px !important;
+                    padding-bottom: 6px !important;
+                }
+                .ict-topbar .ict-seg {
+                    display: grid !important;
+                    grid-template-columns: repeat(3, minmax(0, 1fr));
+                    width: 100%;
+                    gap: 3px;
+                    padding: 3px;
+                }
+                .ict-topbar .ict-seg-btn {
+                    font-size: 11px !important;
+                    padding: 6px 4px !important;
+                    text-align: center;
+                    white-space: nowrap;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                }
+                .ict-card {
+                    padding: 8px 9px !important;
+                }
+                .ict-zone-card {
+                    padding: 7px 8px !important;
+                }
+                .ict-seg-btn {
+                    padding: 4px 7px;
+                    font-size: 11px;
+                }
+                .ict-table {
+                    font-size: 10.5px !important;
+                }
+                .ict-table thead th {
+                    padding: 5px 4px !important;
+                    font-size: 10px !important;
+                }
+                .ict-table tbody td {
+                    padding: 5px 4px !important;
+                }
+                .ict-table-wrap .ict-table th:first-child,
+                .ict-table-wrap .ict-table td:first-child {
+                    max-width: 136px;
+                    white-space: normal !important;
+                    word-break: break-word;
+                    line-height: 1.3;
+                }
+                .ict-col-wide {
+                    display: none !important;
+                }
+                .ict-kpi-grid {
+                    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+                    gap: 6px !important;
+                }
+                .ict-kpi-val {
+                    font-size: 15px !important;
+                }
+                .ict-enh-top-grid,
+                .ict-settings-grid {
+                    grid-template-columns: minmax(0, 1fr) !important;
+                }
+            }
+            @media (max-width: 540px) {
+                .ict-topbar .ict-seg {
+                    display: grid !important;
+                    grid-template-columns: repeat(3, minmax(0, 1fr));
+                    width: 100%;
+                }
+                .ict-col-wide {
+                    display: none !important;
+                }
+            }
         `;
         (document.head || document.documentElement)?.appendChild(style);
     }
@@ -9849,10 +9962,10 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                 targetWrap.appendChild(empty);
             } else {
                 const sumWrap = document.createElement("div");
-                sumWrap.style.cssText = "width:100%;overflow-x:auto;";
+                sumWrap.className = "ict-table-wrap ict-scroll";
                 const sTable = document.createElement("table");
                 sTable.className = "ict-table";
-                sTable.innerHTML = `<thead><tr><th style="text-align:left;">${isZh ? "战斗掉落物品" : "Item"}</th><th style="text-align:left;">${isZh ? "最优来源（最低工时）" : "Best Source"}</th><th style="text-align:right;">${isZh ? "掉落/时" : "Drops/hr"}</th><th style="text-align:right;">${isZh ? "战斗耗时" : "Combat"}</th><th style="text-align:right;">${isZh ? "消耗品耗时" : "Cons."}</th><th style="text-align:right;">${isZh ? "单件总工时" : "Total Time"}</th></tr></thead>`;
+                sTable.innerHTML = `<thead><tr><th style="text-align:left;">${isZh ? "战斗掉落物品" : "Item"}</th><th style="text-align:left;">${isZh ? "最优来源（最低工时）" : "Best Source"}</th><th style="text-align:right;">${isZh ? "掉落/时" : "Drops/hr"}</th><th class="ict-col-wide" style="text-align:right;">${isZh ? "战斗耗时" : "Combat"}</th><th class="ict-col-wide" style="text-align:right;">${isZh ? "消耗品耗时" : "Cons."}</th><th style="text-align:right;">${isZh ? "单件总工时" : "Total Time"}</th></tr></thead>`;
                 const sBody = document.createElement("tbody");
                 for (const p of filteredDrops) {
                     const tr = document.createElement("tr");
@@ -9863,7 +9976,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                     const loadoutHtml = p.loadoutName
                         ? ` <span style="color:#6e7681;font-size:10px;">· ${escapeRcHtml(p.loadoutName)}</span>`
                         : "";
-                    tr.innerHTML = `<td style="padding:5px;font-weight:600;color:#e6edf3;">${escapeRcHtml(getSafePanelItemName(p.itemHrid))}</td><td style="padding:5px;color:#9aa4bf;">${escapeRcHtml(p.zoneName)} <span style="color:#c9d1d9;">T${p.tier}</span> <span style="padding:0 5px;border-radius:3px;font-size:10px;font-weight:700;${pStyle}">${p.partySize}P</span> <span style="color:#8b949e;">${p.eph} EPH</span>${loadoutHtml}</td><td style="text-align:right;padding:5px;color:#f0b429;">${fmtRcNum(p.dropsPerHour, 2)}/h</td><td style="text-align:right;padding:5px;">${formatAutoDuration(p.combatSecondsPerItem)}</td><td style="text-align:right;padding:5px;color:#bc8cff;">${p.consumableSecondsPerItem > 0 ? formatAutoDuration(p.consumableSecondsPerItem) : "0"}</td><td style="text-align:right;padding:5px;color:#3fb950;font-weight:700;">${formatAutoDuration(p.secondsPerItem)}</td>`;
+                    tr.innerHTML = `<td style="padding:5px;font-weight:600;color:#e6edf3;">${escapeRcHtml(getSafePanelItemName(p.itemHrid))}</td><td style="padding:5px;color:#9aa4bf;">${escapeRcHtml(p.zoneName)} <span style="color:#c9d1d9;">T${p.tier}</span> <span style="padding:0 5px;border-radius:3px;font-size:10px;font-weight:700;${pStyle}">${p.partySize}P</span> <span style="color:#8b949e;">${p.eph} EPH</span>${loadoutHtml}</td><td style="text-align:right;padding:5px;color:#f0b429;">${fmtRcNum(p.dropsPerHour, 2)}/h</td><td class="ict-col-wide" style="text-align:right;padding:5px;">${formatAutoDuration(p.combatSecondsPerItem)}</td><td class="ict-col-wide" style="text-align:right;padding:5px;color:#bc8cff;">${p.consumableSecondsPerItem > 0 ? formatAutoDuration(p.consumableSecondsPerItem) : "0"}</td><td style="text-align:right;padding:5px;color:#3fb950;font-weight:700;">${formatAutoDuration(p.secondsPerItem)}</td>`;
                     sBody.appendChild(tr);
                 }
                 sTable.appendChild(sBody);
@@ -11126,7 +11239,8 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
 
             // 5-Combo Flattened Catalyst/Tea Comparison Table (click row to inspect above/below)
             const cmpBox = document.createElement("div");
-            cmpBox.style.cssText = "background:#171b2b;border:1px solid rgba(255,255,255,0.10);border-radius:8px;padding:9px 10px;overflow-x:auto;";
+            cmpBox.className = "ict-table-wrap ict-scroll";
+            cmpBox.style.cssText = "background:#171b2b;border:1px solid rgba(255,255,255,0.10);border-radius:8px;padding:9px 10px;";
             cmpBox.innerHTML = `<div style="font-weight:700;margin-bottom:4px;">⚗️ ${isZh ? "全部催化剂 / 催化茶方案对比（已自动展平，点击任意行切换详情预览）" : "All Catalyst / Tea Scenarios (click row to preview)"}</div>`;
 
             const cmpTable = document.createElement("table");
@@ -11557,11 +11671,11 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                 targetWrap.appendChild(statLine);
 
                 const rTableWrap = document.createElement("div");
-                rTableWrap.style.cssText = "width:100%;overflow-x:auto;";
+                rTableWrap.className = "ict-table-wrap ict-scroll";
                 const rTable = document.createElement("table");
                 rTable.className = "ict-table";
                 rTable.style.cssText = "width:100%;border-collapse:collapse;font-size:11px;";
-                rTable.innerHTML = `<thead><tr style="color:#9aa4bf;border-bottom:1px solid rgba(255,255,255,0.1);"><th style="text-align:left;padding:4px;">${isZh ? "上游来源（点击看详情）" : "Source (click for details)"}</th><th style="text-align:left;padding:4px;">${isZh ? "催化剂方案" : "Catalyst"}</th><th style="text-align:right;padding:4px;">${isZh ? "所需数量" : "Needed"}</th><th style="text-align:right;padding:4px;">${isZh ? "催化剂消耗" : "Cat Cost"}</th><th style="text-align:right;padding:4px;">${isZh ? "转化耗时" : "Transmute"}</th><th style="text-align:right;padding:4px;">${isZh ? "总铁牛工时" : "Total IC Time"}</th></tr></thead>`;
+                rTable.innerHTML = `<thead><tr style="color:#9aa4bf;border-bottom:1px solid rgba(255,255,255,0.1);"><th style="text-align:left;padding:4px;">${isZh ? "上游来源（点击看详情）" : "Source (click for details)"}</th><th style="text-align:left;padding:4px;">${isZh ? "催化剂" : "Catalyst"}</th><th style="text-align:right;padding:4px;">${isZh ? "所需数量" : "Needed"}</th><th class="ict-col-wide" style="text-align:right;padding:4px;">${isZh ? "催化剂消耗" : "Cat Cost"}</th><th class="ict-col-wide" style="text-align:right;padding:4px;">${isZh ? "转化耗时" : "Transmute"}</th><th style="text-align:right;padding:4px;">${isZh ? "总工时" : "Total IC Time"}</th></tr></thead>`;
                 const rBody = document.createElement("tbody");
                 const revLimit = 40;
                 const revMaxCap = 200;
@@ -11620,8 +11734,9 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                         totalCellHtml = `<span title="${escapeRcHtml(r.failReason)}" style="color:#f85149;font-weight:700;">∞</span> <span title="${escapeRcHtml(r.failReason)}" style="color:#8b949e;font-size:10px;">${escapeRcHtml(shortReason)}</span>`;
                     }
 
+                    if (i === 0 && r.timeTier === 0) tr.classList.add("is-best-row");
                     const neededCellHtml = r.isCombatZoneFarm ? `${fmtRcNum(r.needed, 2)}h` : fmtRcNum(r.needed, 1);
-                    tr.innerHTML = `<td style="padding:4px;">${i === 0 && r.timeTier === 0 ? "🏆 " : ""}<span style="text-decoration:underline dotted rgba(88,166,255,0.55);text-underline-offset:2px;">${escapeRcHtml(r.zhName)}</span> ${badgeHtml}</td><td style="padding:4px;">${catBadgeHtml}</td><td style="text-align:right;padding:4px;color:#f0b429;font-weight:700;">${neededCellHtml}</td><td style="text-align:right;padding:4px;white-space:nowrap;">${catCellHtml}</td><td style="text-align:right;padding:4px;">${formatAutoDuration(r.actionTime)}</td><td style="text-align:right;padding:4px;">${totalCellHtml}</td>`;
+                    tr.innerHTML = `<td style="padding:4px;">${i === 0 && r.timeTier === 0 ? "🏆 " : ""}<span style="text-decoration:underline dotted rgba(88,166,255,0.55);text-underline-offset:2px;">${escapeRcHtml(r.zhName)}</span> ${badgeHtml}</td><td style="padding:4px;">${catBadgeHtml}</td><td style="text-align:right;padding:4px;color:#f0b429;font-weight:700;">${neededCellHtml}</td><td class="ict-col-wide" style="text-align:right;padding:4px;white-space:nowrap;">${catCellHtml}</td><td class="ict-col-wide" style="text-align:right;padding:4px;">${formatAutoDuration(r.actionTime)}</td><td style="text-align:right;padding:4px;">${totalCellHtml}</td>`;
                     rBody.appendChild(tr);
                 }
                 rTable.appendChild(rBody);
@@ -12841,6 +12956,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         host.appendChild(ioCard);
 
         const grid = document.createElement("div");
+        grid.className = "ict-settings-grid";
         grid.style.cssText = "display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:8px;";
 
         const makeToggleRow = (labelText, checked, dataAttrKey, onChange) => {
@@ -14581,6 +14697,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         // 2. Upper 3-Column Input Grid
         // =====================================================================
         const topGrid = document.createElement("div");
+        topGrid.className = "ict-enh-top-grid";
         topGrid.style.cssText = "display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;align-items:stretch;";
 
         // --- Column 1: 装备本体成本 ---
@@ -15164,6 +15281,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         // =====================================================================
         if (bestRow) {
             const kpiGrid = document.createElement("div");
+            kpiGrid.className = "ict-kpi-grid";
             kpiGrid.style.cssText = "display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:8px;";
 
             const makeKpi = (title, mainVal, mainColor, subText, opts = {}) => {
@@ -15181,6 +15299,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                     t.appendChild(b);
                 }
                 const v = document.createElement("div");
+                v.className = "ict-kpi-val";
                 v.style.cssText = `font-size:18px;font-weight:800;color:${mainColor};line-height:1.2;`;
                 v.textContent = mainVal;
                 const s = document.createElement("div");
@@ -15290,7 +15409,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         resCard.appendChild(resHdr);
 
         const tableWrap = document.createElement("div");
-        tableWrap.style.cssText = "width:100%;overflow-x:auto;";
+        tableWrap.className = "ict-table-wrap ict-scroll";
 
         if (enhancingCalcUiState.resultView === "prot") {
             const tbl = document.createElement("table");
@@ -15298,8 +15417,9 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             const thead = document.createElement("thead");
             const hRow = document.createElement("tr");
 
-            const addTh = (content, align = "right", title = "") => {
+            const addTh = (content, align = "right", title = "", extraClass = "") => {
                 const th = document.createElement("th");
+                if (extraClass) th.className = extraClass;
                 th.style.textAlign = align;
                 th.style.whiteSpace = "nowrap";
                 if (title) th.title = title;
@@ -15311,14 +15431,14 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             addTh(isZh ? "保护起点" : "Prot", "left");
             addTh(isZh ? "期望次数" : "Attempts");
             addTh(isZh ? "挂机时间" : "Action");
-            addTh(isZh ? "经验 / h" : "XP/h");
+            addTh(isZh ? "经验 / h" : "XP/h", "right", "", "ict-col-wide");
             for (const m of econ.materials) {
                 const ic = makeEnhIconEl(m.itemHrid, 16);
                 addTh(ic || m.name, "right", `${m.name} (${isZh ? "每次" : "/att"} ${m.countPerAttempt})`);
             }
             addTh(isZh ? "保护消耗" : "Protects");
             addTh(isZh ? "材料+保护工时" : "Mat+Prot");
-            addTh(isZh ? "损耗 / h" : "Burn/h");
+            addTh(isZh ? "损耗 / h" : "Burn/h", "right", "", "ict-col-wide");
             addTh(isZh ? "铁牛总工时" : "Total Time");
             thead.appendChild(hRow);
             tbl.appendChild(thead);
@@ -15328,6 +15448,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                 const tr = document.createElement("tr");
                 tr.style.cursor = "pointer";
                 if (row.isBest) {
+                    tr.classList.add("is-best-row");
                     tr.style.background = "rgba(63,185,80,0.10)";
                 }
                 const unpricedTip = row.unpricedReasons.length > 0
@@ -15338,8 +15459,9 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
 
                 tr.addEventListener("click", () => openEnhancingRowDetailModal(comp, row));
 
-                const addTd = (text, align = "right", css = "", title = "") => {
+                const addTd = (text, align = "right", css = "", title = "", extraClass = "") => {
                     const td = document.createElement("td");
+                    if (extraClass) td.className = extraClass;
                     td.style.cssText = `padding:6px 5px;text-align:${align};white-space:nowrap;${css}`;
                     td.textContent = text;
                     if (title) td.title = title;
@@ -15353,7 +15475,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                 );
                 addTd(fmtEnhCount(row.attempts), "right", "color:#cbd5e1;");
                 addTd(fmtEnhDuration(row.actionSeconds), "right", "color:#79b8ff;");
-                addTd(fmtEnhXpRate(row.xpPerHour), "right", "color:#f0b429;");
+                addTd(fmtEnhXpRate(row.xpPerHour), "right", "color:#f0b429;", "", "ict-col-wide");
 
                 for (const m of row.materialEntries) {
                     const mTitle = m.isCoin
@@ -15386,7 +15508,8 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                     Number.isFinite(row.resourceSecondsPerHour) ? `${(row.resourceSecondsPerHour / 3600).toFixed(2)}h/h` : "∞",
                     "right",
                     `color:${Number.isFinite(row.resourceSecondsPerHour) ? "#9aa4bf" : "#f0b429"};`,
-                    unpricedTip
+                    unpricedTip,
+                    "ict-col-wide"
                 );
 
                 addTd(
@@ -15409,20 +15532,20 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                 ? `<thead><tr>
                     <th style="text-align:left;">目标</th>
                     <th style="text-align:center;">最优保护</th>
-                    <th style="text-align:left;">保护道具</th>
-                    <th style="text-align:right;">期望次数</th>
-                    <th style="text-align:right;">挂机时间</th>
+                    <th class="ict-col-wide" style="text-align:left;">保护道具</th>
+                    <th class="ict-col-wide" style="text-align:right;">期望次数</th>
+                    <th class="ict-col-wide" style="text-align:right;">挂机时间</th>
                     <th style="text-align:right;">保护消耗</th>
-                    <th style="text-align:right;">材料+保护工时</th>
-                    <th style="text-align:right;">铁牛总工时</th>
-                    <th style="text-align:right;">单级增量</th>
+                    <th style="text-align:right;">材料+保护</th>
+                    <th style="text-align:right;">总工时</th>
+                    <th style="text-align:right;">增量</th>
                 </tr></thead>`
                 : `<thead><tr>
                     <th style="text-align:left;">Target</th>
                     <th style="text-align:center;">Best Prot</th>
-                    <th style="text-align:left;">Prot Item</th>
-                    <th style="text-align:right;">Attempts</th>
-                    <th style="text-align:right;">Action</th>
+                    <th class="ict-col-wide" style="text-align:left;">Prot Item</th>
+                    <th class="ict-col-wide" style="text-align:right;">Attempts</th>
+                    <th class="ict-col-wide" style="text-align:right;">Action</th>
                     <th style="text-align:right;">Protects</th>
                     <th style="text-align:right;">Mat+Prot</th>
                     <th style="text-align:right;">Total Time</th>
@@ -15434,7 +15557,10 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                 const isCurTarget = item.level === enhancingCalcUiState.targetLevel;
                 const tr = document.createElement("tr");
                 tr.style.cursor = "pointer";
-                if (isCurTarget) tr.style.background = "rgba(88,166,255,0.12)";
+                if (isCurTarget) {
+                    tr.classList.add("is-active-row");
+                    tr.style.background = "rgba(88,166,255,0.12)";
+                }
                 tr.addEventListener("click", () => {
                     enhancingCalcUiState.targetLevel = item.level;
                     enhancingCalcUiState.resultView = "prot";
@@ -15456,9 +15582,9 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                 tr.innerHTML = `
                     <td style="padding:5px;font-weight:700;color:${isCurTarget ? "#79b8ff" : "#e6edf3"};">+${item.level}</td>
                     <td style="padding:5px;text-align:center;color:${item.philosophersMirrorPlan ? "#d2a8ff" : "#3fb950"};font-weight:600;">${item.philosophersMirrorPlan ? (isZh ? "镜像" : "Mirror") : (r.protectAt > 0 ? `+${r.protectAt}` : (isZh ? "不保护" : "None"))}</td>
-                    <td style="padding:5px;color:${item.philosophersMirrorPlan ? "#d2a8ff" : "#cbd5e1"};">${safeProtLabel}</td>
-                    <td style="padding:5px;text-align:right;color:#cbd5e1;">${fmtEnhCount(r.attempts)}</td>
-                    <td style="padding:5px;text-align:right;color:#79b8ff;">${fmtEnhDuration(r.actionSeconds)}</td>
+                    <td class="ict-col-wide" style="padding:5px;color:${item.philosophersMirrorPlan ? "#d2a8ff" : "#cbd5e1"};">${safeProtLabel}</td>
+                    <td class="ict-col-wide" style="padding:5px;text-align:right;color:#cbd5e1;">${fmtEnhCount(r.attempts)}</td>
+                    <td class="ict-col-wide" style="padding:5px;text-align:right;color:#79b8ff;">${fmtEnhDuration(r.actionSeconds)}</td>
                     <td style="padding:5px;text-align:right;color:${r.protectsConsumed > 0 ? "#d2a8ff" : "#6e7681"};">${r.protectsConsumed > 0 ? fmtEnhCount(r.protectsConsumed) : "—"}</td>
                     <td style="padding:5px;text-align:right;color:${Number.isFinite(matProtSum) ? "#cbd5e1" : "#f0b429"};" title="${safeUnpricedTip}">${fmtEnhDuration(matProtSum)}</td>
                     <td style="padding:5px;text-align:right;font-weight:700;color:${Number.isFinite(item.effectiveTotalSeconds) ? (item.philosophersMirrorPlan ? "#d2a8ff" : "#3fb950") : "#f0b429"};" title="${safeUnpricedTip}">${fmtEnhDuration(item.effectiveTotalSeconds)}</td>
@@ -16266,25 +16392,25 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         }
 
         const tblWrap = document.createElement("div");
-        tblWrap.style.cssText = "width:100%;overflow-x:auto;";
+        tblWrap.className = "ict-table-wrap ict-scroll";
         const tbl = document.createElement("table");
         tbl.className = "ict-table";
         tbl.innerHTML = isZh
             ? `<thead><tr>
                 <th style="text-align:left;">来源</th>
                 <th style="text-align:center;">方式 / 催化剂</th>
-                <th style="text-align:right;">产出效率</th>
+                <th class="ict-col-wide" style="text-align:right;">产出效率</th>
                 <th style="text-align:right;">需投入（${essencePanelUiState.targetQty.toLocaleString()}个）</th>
-                <th style="text-align:right;">动作+茶</th>
+                <th class="ict-col-wide" style="text-align:right;">动作+茶</th>
                 <th style="text-align:right;">单颗工时</th>
                 <th style="text-align:right;">总工时</th>
             </tr></thead>`
             : `<thead><tr>
                 <th style="text-align:left;">Source</th>
                 <th style="text-align:center;">Method / Catalyst</th>
-                <th style="text-align:right;">Yield</th>
+                <th class="ict-col-wide" style="text-align:right;">Yield</th>
                 <th style="text-align:right;">Needed (${essencePanelUiState.targetQty.toLocaleString()})</th>
-                <th style="text-align:right;">Action+Tea</th>
+                <th class="ict-col-wide" style="text-align:right;">Action+Tea</th>
                 <th style="text-align:right;">Unit Time</th>
                 <th style="text-align:right;">Total Time</th>
             </tr></thead>`;
@@ -16295,8 +16421,13 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             const r = displayRows[idx];
             const isBest = idx === 0 && r.isPriced;
             const tr = document.createElement("tr");
-            if (isBest) tr.style.background = "rgba(63,185,80,0.08)";
-            else if (r.isActiveGlobalSource) tr.style.background = "rgba(88,166,255,0.08)";
+            if (isBest) {
+                tr.classList.add("is-best-row");
+                tr.style.background = "rgba(63,185,80,0.08)";
+            } else if (r.isActiveGlobalSource) {
+                tr.classList.add("is-active-row");
+                tr.style.background = "rgba(88,166,255,0.08)";
+            }
 
             // Col 1: Source
             const tdSrc = document.createElement("td");
@@ -16370,8 +16501,9 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             tdMethod.appendChild(badge);
 
             // Col 3..7
-            const mkTd = (txt, color = "#cbd5e1", bold = false) => {
+            const mkTd = (txt, color = "#cbd5e1", bold = false, extraClass = "") => {
                 const td = document.createElement("td");
+                if (extraClass) td.className = extraClass;
                 td.style.cssText = `padding:6px 5px;text-align:right;white-space:nowrap;color:${color};font-weight:${bold ? "700" : "500"};`;
                 td.textContent = txt;
                 return td;
@@ -16380,9 +16512,9 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             tr.append(
                 tdSrc,
                 tdMethod,
-                mkTd(r.rateLabel, "#9aa4bf"),
+                mkTd(r.rateLabel, "#9aa4bf", false, "ict-col-wide"),
                 mkTd(r.neededLabel, "#cbd5e1"),
-                mkTd(Number.isFinite(actTeaSum) ? formatAutoDuration(actTeaSum) : "∞", "#79b8ff"),
+                mkTd(Number.isFinite(actTeaSum) ? formatAutoDuration(actTeaSum) : "∞", "#79b8ff", false, "ict-col-wide"),
                 mkTd(Number.isFinite(r.unitTotalSeconds) ? formatAutoDuration(r.unitTotalSeconds) : "∞", r.isPriced ? (isBest ? "#3fb950" : "#e6edf3") : "#f0b429", isBest),
                 mkTd(Number.isFinite(r.totalSeconds) ? formatAutoDuration(r.totalSeconds) : "∞", r.isPriced ? (isBest ? "#3fb950" : "#e6edf3") : "#f0b429", true)
             );
@@ -24805,7 +24937,8 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         state.timeCalculatorRefreshPending = false;
         container.innerHTML = "";
 
-        // [ICTime-Mod] Unified Top Bar: Dungeon & Time -> Combat Drop EPH -> Rare Chains -> Settings
+        // [ICTime-Mod] Unified Top Bar: Dungeon -> Combat -> Alchemy -> Essences -> Enhancing -> Settings
+        container.classList.add("ict-root-container");
         renderTimeCalcTopBar(container);
         const tabHost = document.createElement("div");
         container.appendChild(tabHost);

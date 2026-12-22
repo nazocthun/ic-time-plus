@@ -1184,6 +1184,7 @@
         host.appendChild(ioCard);
 
         const grid = document.createElement("div");
+        grid.className = "ict-settings-grid";
         grid.style.cssText = "display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:8px;";
 
         const makeToggleRow = (labelText, checked, dataAttrKey, onChange) => {
