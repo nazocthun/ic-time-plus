@@ -3,7 +3,7 @@
 // @name:en      ICTime Plus
 // @name:zh-CN   ICTime Plus 铁牛时间与稀有链计算
 // @namespace    https://github.com/nazocthun/ic-time-plus
-// @version      1.0.56-mod.14
+// @version      1.0.56-mod.15
 // @description  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:en  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:zh-CN  在 Milky Way Idle 中显示物品时间成本、稀有转化链规划与铁牛辅助信息（MIT 重构增强版）。
@@ -1198,7 +1198,7 @@
         return;
     }
 
-    window.__ICTIME_VERSION__ = "1.0.56-mod.14";
+    window.__ICTIME_VERSION__ = "1.0.56-mod.15";
     const previousController = window.__ICTIME_CONTROLLER__;
     if (previousController && typeof previousController.shutdown === "function") {
         previousController.shutdown();
@@ -8467,6 +8467,78 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         (document.head || document.documentElement)?.appendChild(style);
     }
 
+    const PLANET_ICON_ITEM_HRID = {
+        "/actions/combat/smelly_planet": "/items/cheese",
+        "/actions/combat/swamp_planet": "/items/swamp_essence",
+        "/actions/combat/aqua_planet": "/items/aqua_essence",
+        "/actions/combat/jungle_planet": "/items/jungle_essence",
+        "/actions/combat/gobo_planet": "/items/gobo_essence",
+        "/actions/combat/planet_of_the_eyes": "/items/eyessence",
+        "/actions/combat/sorcerers_tower": "/items/sorcerer_essence",
+        "/actions/combat/bear_with_it": "/items/bear_essence",
+        "/actions/combat/golem_cave": "/items/golem_essence",
+        "/actions/combat/twilight_zone": "/items/twilight_essence",
+        "/actions/combat/infernal_abyss": "/items/abyssal_essence",
+    };
+
+    function makeGameIconHtml(href, size = 14) {
+        if (!href) return "";
+        const safeHref = typeof escapeRcHtml === "function" ? escapeRcHtml(href) : href;
+        return `<svg width="${size}" height="${size}" style="display:inline-block;vertical-align:-2px;flex-shrink:0;"><use href="${safeHref}" xlink:href="${safeHref}"></use></svg>`;
+    }
+
+    function itemIconHtml(itemHrid, size = 14) {
+        if (!itemHrid || typeof getIconHrefByItemHrid !== "function") return "";
+        return makeGameIconHtml(getIconHrefByItemHrid(itemHrid), size);
+    }
+
+    function skillIconHtml(skillKey, size = 14) {
+        if (!skillKey || typeof getIconHrefByTimeShareSkill !== "function") return "";
+        return makeGameIconHtml(getIconHrefByTimeShareSkill(skillKey), size);
+    }
+
+    function getCombatZoneIconHref(zoneHrid, zoneAction = null) {
+        if (zoneHrid && PLANET_ICON_ITEM_HRID[zoneHrid] && typeof getIconHrefByItemHrid === "function") {
+            return getIconHrefByItemHrid(PLANET_ICON_ITEM_HRID[zoneHrid]);
+        }
+        const act = zoneAction || state.actionDetailMap?.[zoneHrid] || null;
+        const fi = act?.combatZoneInfo?.fightInfo;
+        const spawns = fi?.randomSpawnInfo?.spawns;
+        const singleMonsterHrid = (Array.isArray(spawns) && spawns.length === 1 && !(fi?.bossSpawns?.length))
+            ? spawns[0]?.combatMonsterHrid
+            : "";
+        if (singleMonsterHrid && typeof getSpriteBaseHref === "function") {
+            const monsterSpriteBase = getSpriteBaseHref("combat_monsters");
+            if (monsterSpriteBase && monsterSpriteBase.includes("combat_monsters_sprite")) {
+                const monsterId = singleMonsterHrid.split("/").pop();
+                if (monsterId) return `${monsterSpriteBase}#${monsterId}`;
+            }
+        }
+        if (act && typeof getZoneSignatureDropNames === "function" && typeof getIconHrefByItemHrid === "function") {
+            const sig = getZoneSignatureDropNames(act);
+            if (sig.length > 0) return getIconHrefByItemHrid(sig[0]);
+        }
+        if (singleMonsterHrid && typeof getIconHrefByItemHrid === "function") {
+            const m = state.cachedInitClientData?.combatMonsterDetailMap?.[singleMonsterHrid];
+            const firstDrop = (m?.dropTable || []).find((d) => d?.itemHrid && d.itemHrid !== "/items/coin")?.itemHrid;
+            if (firstDrop) return getIconHrefByItemHrid(firstDrop);
+        }
+        return typeof getIconHrefByTimeShareSkill === "function" ? getIconHrefByTimeShareSkill("combat") : "";
+    }
+
+    function getCombatZoneIconHtml(zoneHrid, zoneAction = null, size = 15) {
+        return makeGameIconHtml(getCombatZoneIconHref(zoneHrid, zoneAction), size);
+    }
+
+    function createCombatZoneIconEl(zoneHrid, zoneAction = null, size = 16) {
+        const href = getCombatZoneIconHref(zoneHrid, zoneAction);
+        if (!href || typeof createIconSvg !== "function") return null;
+        const wrap = document.createElement("span");
+        wrap.style.cssText = `display:inline-flex;align-items:center;justify-content:center;width:${size}px;height:${size}px;flex-shrink:0;`;
+        wrap.appendChild(createIconSvg(href, size));
+        return wrap;
+    }
+
     let _zoneSigDropsMonsterMapRef = null;
     const _zoneSigDropsCache = new Map();
 
@@ -8520,8 +8592,8 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             headerLine.appendChild(t);
         }
         const quotaBadge = document.createElement("span");
-        quotaBadge.style.cssText = "font-size:11px;color:#9aa4bf;";
-        quotaBadge.innerHTML = `☕ <strong style="color:${drinkCount >= MAX_COMBAT_DRINK_SLOTS ? "#ffb36b" : "#c9d1d9"};">${drinkCount}/${MAX_COMBAT_DRINK_SLOTS}</strong> · 🍰 <strong style="color:${foodCount >= MAX_COMBAT_FOOD_SLOTS ? "#ffb36b" : "#c9d1d9"};">${foodCount}/${MAX_COMBAT_FOOD_SLOTS}</strong>`;
+        quotaBadge.style.cssText = "display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#9aa4bf;";
+        quotaBadge.innerHTML = `${itemIconHtml("/items/lucky_coffee", 13)} <strong style="color:${drinkCount >= MAX_COMBAT_DRINK_SLOTS ? "#ffb36b" : "#c9d1d9"};">${drinkCount}/${MAX_COMBAT_DRINK_SLOTS}</strong> · ${itemIconHtml("/items/spaceberry_cake", 13)} <strong style="color:${foodCount >= MAX_COMBAT_FOOD_SLOTS ? "#ffb36b" : "#c9d1d9"};">${foodCount}/${MAX_COMBAT_FOOD_SLOTS}</strong>`;
         headerLine.appendChild(quotaBadge);
         box.appendChild(headerLine);
 
@@ -8573,10 +8645,10 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                 : "padding:3px 9px;border-radius:4px;border:1px solid rgba(88,166,255,0.45);background:rgba(88,166,255,0.16);color:#79b8ff;cursor:pointer;font-size:11px;font-weight:600;";
 
             if (fullDrink) {
-                limitHint.textContent = isZh ? "⚠️ 饮料已达上限（最多 3 种），请先删除一个再添加" : "⚠️ Max 3 drinks reached. Remove one first.";
+                limitHint.textContent = isZh ? "饮料已达上限（最多 3 种），请先删除一个再添加" : "Max 3 drinks reached. Remove one first.";
                 limitHint.style.display = "block";
             } else if (fullFood) {
-                limitHint.textContent = isZh ? "⚠️ 食物已达上限（最多 3 种），请先删除一个再添加" : "⚠️ Max 3 foods reached. Remove one first.";
+                limitHint.textContent = isZh ? "食物已达上限（最多 3 种），请先删除一个再添加" : "Max 3 foods reached. Remove one first.";
                 limitHint.style.display = "block";
             } else {
                 limitHint.style.display = "none";
@@ -8595,7 +8667,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                 }
                 const el = document.createElement("option");
                 el.value = opt.itemHrid;
-                el.textContent = `${opt.kind === "drink" ? "☕" : "🍰"} ${zh}`;
+                el.textContent = `${opt.kind === "drink" ? (isZh ? "[饮] " : "[D] ") : (isZh ? "[食] " : "[F] ")}${zh}`;
                 sel.appendChild(el);
                 count += 1;
                 if (count >= 80) break;
@@ -8640,7 +8712,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         if (showImportDrinks) {
             const impBtn = document.createElement("button");
             impBtn.type = "button";
-            impBtn.textContent = isZh ? "📥 导入当前饮料与食物" : "Import Drinks & Foods";
+            impBtn.textContent = isZh ? "导入当前饮料与食物" : "Import Drinks & Foods";
             impBtn.title = isZh ? "读取当前角色装备的战斗饮料槽（最多3）与食物槽（最多3）" : "Import currently equipped combat drinks (max 3) & foods (max 3)";
             impBtn.style.cssText = "padding:3px 8px;border-radius:4px;border:1px solid rgba(63,185,80,0.45);background:rgba(63,185,80,0.12);color:#aff5b4;cursor:pointer;font-size:11px;";
             impBtn.addEventListener("click", () => {
@@ -8844,7 +8916,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             : `Com Qty +${liveSimBuffs.communityDropQtyPct}%${hasLuckyEquipped ? " · Lucky Coffee" : ""}`;
 
         const simTitleBox = document.createElement("div");
-        simTitleBox.innerHTML = `<div style="font-weight:700;font-size:13px;color:#79b8ff;">🤖 ${isZh ? "自动战斗模拟 (1P · T0–T5)" : "Auto Combat Simulator (1P · T0-T5)"}</div><div style="font-size:11px;color:#8b949e;margin-top:1px;">${isZh ? "自动读取配装真实属性与消耗品（含幸运咖啡/浓缩）· 低层达死亡上限自动剪枝 · 绝不覆盖 2P/3P" : "Uses live stats & consumables · Prunes tiers above death limit · Preserves manual 2P/3P"} · ${simLiveBuffHtml}</div>`;
+        simTitleBox.innerHTML = `<div style="display:flex;align-items:center;gap:5px;font-weight:700;font-size:13px;color:#79b8ff;">${skillIconHtml("combat", 15)}<span>${isZh ? "自动战斗模拟 (1P · T0–T5)" : "Auto Combat Simulator (1P · T0-T5)"}</span></div><div style="font-size:11px;color:#8b949e;margin-top:1px;">${isZh ? "自动读取配装真实属性与消耗品（含幸运咖啡/浓缩）· 低层达死亡上限自动剪枝 · 绝不覆盖 2P/3P" : "Uses live stats & consumables · Prunes tiers above death limit · Preserves manual 2P/3P"} · ${simLiveBuffHtml}</div>`;
         simHeaderRow.appendChild(simTitleBox);
 
         const simBtnGroup = document.createElement("div");
@@ -8853,8 +8925,8 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         const simPlanetsBtn = document.createElement("button");
         simPlanetsBtn.type = "button";
         simPlanetsBtn.disabled = combatSimRunState.running;
-        simPlanetsBtn.textContent = isZh ? `🌍 模拟 ${mainPlanetCount} 主星球` : `Sim ${mainPlanetCount} Planets`;
-        simPlanetsBtn.style.cssText = `padding:5px 10px;border-radius:6px;font-size:11px;font-weight:700;cursor:${combatSimRunState.running ? "not-allowed" : "pointer"};border:1px solid rgba(88,166,255,0.55);background:${combatSimRunState.running ? "#1a1d2a" : "rgba(88,166,255,0.18)"};color:${combatSimRunState.running ? "#6e7681" : "#79b8ff"};`;
+        simPlanetsBtn.innerHTML = `${itemIconHtml("/items/star_fragment", 13)} ${isZh ? `模拟 ${mainPlanetCount} 主星球` : `Sim ${mainPlanetCount} Planets`}`;
+        simPlanetsBtn.style.cssText = `display:inline-flex;align-items:center;gap:4px;padding:5px 10px;border-radius:6px;font-size:11px;font-weight:700;cursor:${combatSimRunState.running ? "not-allowed" : "pointer"};border:1px solid rgba(88,166,255,0.55);background:${combatSimRunState.running ? "#1a1d2a" : "rgba(88,166,255,0.18)"};color:${combatSimRunState.running ? "#6e7681" : "#79b8ff"};`;
         simPlanetsBtn.addEventListener("click", () => {
             triggerBatchSim(zones.filter((z) => z.isMainPlanet));
         });
@@ -8862,8 +8934,8 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         const simAllBtn = document.createElement("button");
         simAllBtn.type = "button";
         simAllBtn.disabled = combatSimRunState.running;
-        simAllBtn.textContent = isZh ? `🚀 模拟全部 (${zones.length})` : `Sim All (${zones.length})`;
-        simAllBtn.style.cssText = `padding:5px 10px;border-radius:6px;font-size:11px;font-weight:700;cursor:${combatSimRunState.running ? "not-allowed" : "pointer"};border:1px solid rgba(63,185,80,0.55);background:${combatSimRunState.running ? "#1a1d2a" : "rgba(63,185,80,0.18)"};color:${combatSimRunState.running ? "#6e7681" : "#aff5b4"};`;
+        simAllBtn.innerHTML = `${skillIconHtml("combat", 13)} ${isZh ? `模拟全部 (${zones.length})` : `Sim All (${zones.length})`}`;
+        simAllBtn.style.cssText = `display:inline-flex;align-items:center;gap:4px;padding:5px 10px;border-radius:6px;font-size:11px;font-weight:700;cursor:${combatSimRunState.running ? "not-allowed" : "pointer"};border:1px solid rgba(63,185,80,0.55);background:${combatSimRunState.running ? "#1a1d2a" : "rgba(63,185,80,0.18)"};color:${combatSimRunState.running ? "#6e7681" : "#aff5b4"};`;
         simAllBtn.addEventListener("click", () => {
             triggerBatchSim(zones);
         });
@@ -9052,8 +9124,8 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             ? `${combatEphState.combatRareFindPct}%${isZh ? "(手)" : ""}`
             : `${autoDefBuffs.rareFindPct}%${autoDefBuffs.rareFindPct > 0 ? (isZh ? "(自)" : "(auto)") : ""}`;
         defSummaryLeft.innerHTML = isZh
-            ? `<strong style="color:#c9d1d9;">⚙️ 手动默认参数</strong>（2P/3P 与手填 1P 继承）：掉落率 <span style="color:#e6edf3;">+${effDefRate}</span> · 数量 <span style="color:#3fb950;">+${effDefQty}</span> · 稀有 <span style="color:#e6edf3;">+${effDefRare}</span> · 消耗品 <span style="color:#bc8cff;">${consTag}</span>`
-            : `<strong style="color:#c9d1d9;">⚙️ Manual Defaults</strong> (for 2P/3P & manual 1P): Rate <span style="color:#e6edf3;">+${effDefRate}</span> · Qty <span style="color:#3fb950;">+${effDefQty}</span> · Rare <span style="color:#e6edf3;">+${effDefRare}</span> · Cons <span style="color:#bc8cff;">${consTag}</span>`;
+            ? `<strong style="color:#c9d1d9;">手动默认参数</strong>（2P/3P 与手填 1P 继承）：掉落率 <span style="color:#e6edf3;">+${effDefRate}</span> · 数量 <span style="color:#3fb950;">+${effDefQty}</span> · 稀有 <span style="color:#e6edf3;">+${effDefRare}</span> · 消耗品 <span style="color:#bc8cff;">${consTag}</span>`
+            : `<strong style="color:#c9d1d9;">Manual Defaults</strong> (for 2P/3P & manual 1P): Rate <span style="color:#e6edf3;">+${effDefRate}</span> · Qty <span style="color:#3fb950;">+${effDefQty}</span> · Rare <span style="color:#e6edf3;">+${effDefRare}</span> · Cons <span style="color:#bc8cff;">${consTag}</span>`;
 
         const defBtnGroup = document.createElement("div");
         defBtnGroup.style.cssText = "display:inline-flex;align-items:center;gap:6px;";
@@ -9073,8 +9145,8 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         const clearAllBtn = document.createElement("button");
         clearAllBtn.type = "button";
         clearAllBtn.textContent = combatEphUiState.clearConfirmPending
-            ? (isZh ? "⚠️ 确认清空全部 EPH？" : "Confirm Clear?")
-            : (isZh ? "🧹 清空 EPH" : "Clear EPH");
+            ? (isZh ? "确认清空全部 EPH？" : "Confirm Clear?")
+            : (isZh ? "清空 EPH" : "Clear EPH");
         clearAllBtn.style.cssText = combatEphUiState.clearConfirmPending
             ? "padding:2px 8px;border-radius:4px;border:1px solid #f85149;background:rgba(248,81,73,0.28);color:#fff;cursor:pointer;font-size:11px;font-weight:700;"
             : "padding:2px 8px;border-radius:4px;border:1px solid rgba(248,81,73,0.35);background:rgba(248,81,73,0.10);color:#ff9492;cursor:pointer;font-size:11px;";
@@ -9140,7 +9212,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                 },
                 host,
                 showImportDrinks: true,
-                titleHtml: `<div style="font-weight:600;font-size:11px;color:#c9d1d9;">🍖 ${isZh ? "默认战斗消耗品" : "Default Combat Consumables"}</div>`,
+                titleHtml: `<div style="display:inline-flex;align-items:center;gap:4px;font-weight:600;font-size:11px;color:#c9d1d9;">${itemIconHtml("/items/spaceberry_cake", 13)}<span>${isZh ? "默认战斗消耗品" : "Default Combat Consumables"}</span></div>`,
             }));
             defaultsBox.appendChild(innerConsWrap);
         }
@@ -9154,14 +9226,15 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
 
         const viewSeg = document.createElement("div");
         viewSeg.className = "ict-seg";
-        for (const [vKey, vLabel] of [
-            ["zones", isZh ? `🗺️ 地图与 EPH 配置 (${activeZoneCount}/${zones.length})` : `🗺️ Zones (${activeZoneCount}/${zones.length})`],
-            ["drops", isZh ? `📦 已接入掉落工时汇总 (${activeDrops.length})` : `📦 Drop Pricing (${activeDrops.length})`],
+        for (const [vKey, vIconHtml, vLabel] of [
+            ["zones", skillIconHtml("combat", 13), isZh ? `地图与 EPH 配置 (${activeZoneCount}/${zones.length})` : `Zones (${activeZoneCount}/${zones.length})`],
+            ["drops", itemIconHtml("/items/large_treasure_chest", 13), isZh ? `已接入掉落工时汇总 (${activeDrops.length})` : `Drop Pricing (${activeDrops.length})`],
         ]) {
             const vb = document.createElement("button");
             vb.type = "button";
             vb.className = `ict-seg-btn${combatEphUiState.activeView === vKey ? " is-active" : ""}`;
-            vb.textContent = vLabel;
+            vb.style.cssText = "display:inline-flex;align-items:center;gap:4px;";
+            vb.innerHTML = `${vIconHtml}<span>${escapeRcHtml(vLabel)}</span>`;
             vb.addEventListener("click", () => {
                 combatEphUiState.activeView = vKey;
                 combatEphUiState.clearConfirmPending = false;
@@ -9197,14 +9270,15 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
 
             const scopeSeg = document.createElement("div");
             scopeSeg.className = "ict-seg";
-            for (const [sKey, sLabel] of [
-                ["all", isZh ? `🌍 星球分组 (${planetGroups.length} 组)` : `Planets (${planetGroups.length})`],
-                ["active", isZh ? `✅ 仅已配置 (${activeZoneCount})` : `Active (${activeZoneCount})`],
+            for (const [sKey, sIconHtml, sLabel] of [
+                ["all", itemIconHtml("/items/star_fragment", 12), isZh ? `星球分组 (${planetGroups.length} 组)` : `Planets (${planetGroups.length})`],
+                ["active", "", isZh ? `仅已配置 (${activeZoneCount})` : `Active (${activeZoneCount})`],
             ]) {
                 const sb = document.createElement("button");
                 sb.type = "button";
                 sb.className = `ict-seg-btn${combatEphUiState.zoneScope === sKey ? " is-active" : ""}`;
-                sb.textContent = sLabel;
+                sb.style.cssText = "display:inline-flex;align-items:center;gap:4px;";
+                sb.innerHTML = `${sIconHtml}<span>${escapeRcHtml(sLabel)}</span>`;
                 sb.addEventListener("click", () => {
                     combatEphUiState.zoneScope = sKey;
                     if (sKey === "active") {
@@ -9246,8 +9320,8 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             const partyToggleBtn = document.createElement("button");
             partyToggleBtn.type = "button";
             partyToggleBtn.textContent = combatEphUiState.showAllPartyRows
-                ? (isZh ? "👥 仅显已填 2P/3P" : "Hide Empty 2P/3P")
-                : (isZh ? "👥 展开全部 2P/3P" : "Show All 2P/3P");
+                ? (isZh ? "仅显已填 2P/3P" : "Hide Empty 2P/3P")
+                : (isZh ? "展开全部 2P/3P" : "Show All 2P/3P");
             partyToggleBtn.style.cssText = `padding:4px 8px;border-radius:5px;cursor:pointer;font-size:11px;border:1px solid ${combatEphUiState.showAllPartyRows ? "rgba(240,180,41,0.5)" : "rgba(255,255,255,0.14)"};background:${combatEphUiState.showAllPartyRows ? "rgba(240,180,41,0.14)" : "#10131f"};color:${combatEphUiState.showAllPartyRows ? "#f0b429" : "#9aa4bf"};`;
             partyToggleBtn.addEventListener("click", () => {
                 combatEphUiState.showAllPartyRows = !combatEphUiState.showAllPartyRows;
@@ -9265,8 +9339,8 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                 const allExpanded = count > 0 && currentExpandablePlanetHrids.every((h) => combatEphUiState.expandedPlanets.has(h));
                 expandAllBtn.disabled = count === 0;
                 expandAllBtn.textContent = allExpanded
-                    ? (isZh ? "📁 折叠全部" : "Collapse All")
-                    : (isZh ? "📂 展开全部" : "Expand All");
+                    ? (isZh ? "折叠全部" : "Collapse All")
+                    : (isZh ? "展开全部" : "Expand All");
                 expandAllBtn.title = isZh ? "展开或折叠所有星球下的单刷怪物列表" : "Expand or collapse all planet monster lists";
                 expandAllBtn.style.cssText = `padding:4px 8px;border-radius:5px;cursor:${count === 0 ? "not-allowed" : "pointer"};font-size:11px;border:1px solid ${allExpanded ? "rgba(88,166,255,0.5)" : "rgba(255,255,255,0.14)"};background:${allExpanded ? "rgba(88,166,255,0.16)" : "#10131f"};color:${count === 0 ? "#6e7681" : (allExpanded ? "#79b8ff" : "#c9d1d9")};`;
             }
@@ -9291,7 +9365,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                 box.style.cssText = "padding:7px 9px;border-radius:6px;background:#10131f;border:1px solid rgba(188,140,255,0.35);";
                 const hdr = document.createElement("div");
                 hdr.style.cssText = "display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:6px;";
-                hdr.innerHTML = `<span style="font-weight:600;font-size:11px;color:#d2a8ff;">🍖 ${escapeRcHtml(titleText)}</span>`;
+                hdr.innerHTML = `<span style="display:inline-flex;align-items:center;gap:4px;font-weight:600;font-size:11px;color:#d2a8ff;">${itemIconHtml("/items/spaceberry_cake", 13)}<span>${escapeRcHtml(titleText)}</span></span>`;
                 const btns = document.createElement("div");
                 btns.style.cssText = "display:inline-flex;gap:6px;";
                 const resetBtn = document.createElement("button");
@@ -9374,8 +9448,8 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                 const dot = document.createElement("span");
                 dot.style.cssText = `width:7px;height:7px;border-radius:50%;flex-shrink:0;background:${isAnyActive ? "#3fb950" : "rgba(255,255,255,0.22)"};`;
                 const zNameEl = document.createElement("span");
-                zNameEl.style.cssText = `font-weight:${z.isMainPlanet ? "700" : "600"};font-size:12px;color:${isAnyActive ? "#e6edf3" : "#c9d1d9"};white-space:nowrap;`;
-                zNameEl.textContent = z.isMainPlanet ? `🌍 ${z.displayName}` : (isChild ? `👾 ${z.displayName}` : z.displayName);
+                zNameEl.style.cssText = `display:inline-flex;align-items:center;gap:5px;font-weight:${z.isMainPlanet ? "700" : "600"};font-size:12px;color:${isAnyActive ? "#e6edf3" : "#c9d1d9"};white-space:nowrap;`;
+                zNameEl.innerHTML = `${getCombatZoneIconHtml(z.hrid, z.action, z.isMainPlanet ? 16 : 15)}<span>${escapeRcHtml(z.displayName)}</span>`;
                 zNameEl.title = z.name && z.name !== z.displayName ? `${z.displayName} (${z.name})` : z.displayName;
                 hdrLeft.append(dot, zNameEl);
 
@@ -9426,7 +9500,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                         const pStatusTag = has2p && has3p ? "2P·3P✓" : (has2p ? "2P✓" : (has3p ? "3P✓" : "2P/3P"));
                         const pBtn = document.createElement("button");
                         pBtn.type = "button";
-                        pBtn.textContent = `👥 ${pStatusTag}${isPartyExpanded && !has2p && !has3p && !combatEphUiState.showAllPartyRows ? " ▴" : ""}`;
+                        pBtn.textContent = `${pStatusTag}${isPartyExpanded && !has2p && !has3p && !combatEphUiState.showAllPartyRows ? " ▴" : ""}`;
                         pBtn.title = isZh ? "展开或收起手动 2P / 3P 组队槽位" : "Toggle manual 2P/3P party slots";
                         pBtn.style.cssText = `padding:2px 7px;border-radius:4px;cursor:pointer;font-size:10px;font-weight:600;border:1px solid ${has2p || has3p ? "rgba(240,180,41,0.5)" : "rgba(255,255,255,0.14)"};background:${has2p || has3p ? "rgba(240,180,41,0.14)" : "#10131f"};color:${has2p || has3p ? "#f0b429" : "#9aa4bf"};`;
                         pBtn.addEventListener("click", () => {
@@ -9442,12 +9516,12 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
 
                     const oneSimBtn = document.createElement("button");
                     oneSimBtn.type = "button";
-                    oneSimBtn.textContent = maxSimTier > 0 ? `⚡ T0–T${maxSimTier}` : "⚡";
+                    oneSimBtn.innerHTML = `${skillIconHtml("combat", 12)}<span>${maxSimTier > 0 ? `T0–T${maxSimTier}` : (isZh ? "模拟" : "Sim")}</span>`;
                     oneSimBtn.disabled = combatSimRunState.running;
                     oneSimBtn.title = isZh
                         ? `同时模拟 ${z.displayName} 1P 的 T0–T${maxSimTier}（对比所选 ${selectedSourceSet.size} 套配装并写入，绝不改动 2P/3P）`
                         : `Simulate 1P T0-T${maxSimTier}`;
-                    oneSimBtn.style.cssText = `padding:2px 8px;border-radius:4px;cursor:${combatSimRunState.running ? "not-allowed" : "pointer"};font-size:10px;font-weight:700;white-space:nowrap;border:1px solid rgba(88,166,255,0.45);background:rgba(88,166,255,0.14);color:${combatSimRunState.running ? "#6e7681" : "#79b8ff"};`;
+                    oneSimBtn.style.cssText = `display:inline-flex;align-items:center;gap:3px;padding:2px 7px;border-radius:4px;cursor:${combatSimRunState.running ? "not-allowed" : "pointer"};font-size:10px;font-weight:700;white-space:nowrap;border:1px solid rgba(88,166,255,0.45);background:rgba(88,166,255,0.14);color:${combatSimRunState.running ? "#6e7681" : "#79b8ff"};`;
                     oneSimBtn.addEventListener("click", () => {
                         if (combatSimRunState.running) return;
                         (async () => {
@@ -9554,11 +9628,11 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                     const isExpanded1 = combatEphUiState.expandedConsumableKey === expandKey1;
                     const consBtn = document.createElement("button");
                     consBtn.type = "button";
-                    consBtn.textContent = hasCustomCons
-                        ? (effConsSec > 0 ? `🍖 +${formatAutoDuration(effConsSec)}` : (isZh ? "🍖 无" : "🍖 0"))
+                    consBtn.innerHTML = hasCustomCons
+                        ? `${itemIconHtml("/items/spaceberry_cake", 12)} <span>${effConsSec > 0 ? `+${formatAutoDuration(effConsSec)}` : (isZh ? "无" : "0")}</span>`
                         : (isZh ? "全局" : "Global");
                     consBtn.title = isZh ? `配置 ${z.displayName} 1P T${activeTier} 独立消耗品` : "Override consumables for this tier";
-                    consBtn.style.cssText = `padding:2px 6px;border-radius:4px;cursor:pointer;font-size:10px;border:1px solid ${hasCustomCons || isExpanded1 ? "rgba(188,140,255,0.55)" : "rgba(255,255,255,0.14)"};background:${hasCustomCons || isExpanded1 ? "rgba(188,140,255,0.16)" : "#10131f"};color:${hasCustomCons || isExpanded1 ? "#d2a8ff" : "#9aa4bf"};`;
+                    consBtn.style.cssText = `display:inline-flex;align-items:center;gap:3px;padding:2px 6px;border-radius:4px;cursor:pointer;font-size:10px;border:1px solid ${hasCustomCons || isExpanded1 ? "rgba(188,140,255,0.55)" : "rgba(255,255,255,0.14)"};background:${hasCustomCons || isExpanded1 ? "rgba(188,140,255,0.16)" : "#10131f"};color:${hasCustomCons || isExpanded1 ? "#d2a8ff" : "#9aa4bf"};`;
                     consBtn.addEventListener("click", () => {
                         combatEphUiState.expandedConsumableKey = isExpanded1 ? "" : expandKey1;
                         renderCombatEphSubPanel(host);
@@ -9582,11 +9656,11 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                         simChip.title = detailTip;
                         if (tCfg.simMeta.allUnsafe) {
                             simChip.style.cssText = "font-size:10px;color:#f85149;white-space:nowrap;";
-                            simChip.textContent = `⚠️ T${activeTier} 超死亡`;
+                            simChip.textContent = `T${activeTier} 超死亡`;
                         } else {
                             const multiTxt = tCfg.simMeta.comparedCount > 1 ? ` (${tCfg.simMeta.comparedCount}选1)` : "";
-                            simChip.style.cssText = "font-size:10px;color:#79b8ff;white-space:nowrap;";
-                            simChip.textContent = `🤖 ${tCfg.simMeta.loadoutName}${multiTxt}`;
+                            simChip.style.cssText = "display:inline-flex;align-items:center;gap:3px;font-size:10px;color:#79b8ff;white-space:nowrap;";
+                            simChip.innerHTML = `${skillIconHtml("combat", 12)}<span>${escapeRcHtml(tCfg.simMeta.loadoutName + multiTxt)}</span>`;
                         }
                         p1Row.appendChild(simChip);
                     }
@@ -9693,10 +9767,10 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                             const pIsExpanded = combatEphUiState.expandedConsumableKey === pExpandKey;
                             const pConsBtn = document.createElement("button");
                             pConsBtn.type = "button";
-                            pConsBtn.textContent = pHasCustomCons
-                                ? (pEffConsSec > 0 ? `🍖 +${formatAutoDuration(pEffConsSec)}` : (isZh ? "🍖 无" : "🍖 0"))
+                            pConsBtn.innerHTML = pHasCustomCons
+                                ? `${itemIconHtml("/items/spaceberry_cake", 12)} <span>${pEffConsSec > 0 ? `+${formatAutoDuration(pEffConsSec)}` : (isZh ? "无" : "0")}</span>`
                                 : (isZh ? "全局" : "Global");
-                            pConsBtn.style.cssText = `padding:2px 6px;border-radius:4px;cursor:pointer;font-size:10px;border:1px solid ${pHasCustomCons || pIsExpanded ? "rgba(188,140,255,0.55)" : "rgba(255,255,255,0.14)"};background:${pHasCustomCons || pIsExpanded ? "rgba(188,140,255,0.16)" : "#10131f"};color:${pHasCustomCons || pIsExpanded ? "#d2a8ff" : "#8b949e"};`;
+                            pConsBtn.style.cssText = `display:inline-flex;align-items:center;gap:3px;padding:2px 6px;border-radius:4px;cursor:pointer;font-size:10px;border:1px solid ${pHasCustomCons || pIsExpanded ? "rgba(188,140,255,0.55)" : "rgba(255,255,255,0.14)"};background:${pHasCustomCons || pIsExpanded ? "rgba(188,140,255,0.16)" : "#10131f"};color:${pHasCustomCons || pIsExpanded ? "#d2a8ff" : "#8b949e"};`;
                             pConsBtn.addEventListener("click", () => {
                                 combatEphUiState.expandedConsumableKey = pIsExpanded ? "" : pExpandKey;
                                 renderCombatEphSubPanel(host);
@@ -9952,7 +10026,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                 const empty = document.createElement("div");
                 empty.style.cssText = "color:#8b949e;font-size:11px;padding:18px;text-align:center;";
                 empty.textContent = isZh
-                    ? "尚未配置任何地图的 EPH。切回「🗺️ 地图与 EPH 配置」运行自动模拟或填写 EPH 即可生成。"
+                    ? "尚未配置任何地图的 EPH。切回「地图与 EPH 配置」运行自动模拟或填写 EPH 即可生成。"
                     : "No zone EPH configured yet. Switch to Zones tab to run simulation or enter EPH.";
                 targetWrap.appendChild(empty);
             } else if (filteredDrops.length === 0) {
@@ -10545,8 +10619,8 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         header.style.cssText = "flex-shrink:0;display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:12px 16px;background:#161b2e;border-bottom:1px solid rgba(255,255,255,0.12);";
         const titleBox = document.createElement("div");
         const headerTitle = isFarm
-            ? `⚔️ ${isZh ? "战斗专刷" : "Combat Farm"}：${escapeRcHtml(srcName)} (${fmtRcNum(farmMeta.eph, 0)} EPH${farmMeta.loadoutName ? ` · ${escapeRcHtml(farmMeta.loadoutName)}` : ""}) → ${want} ${isZh ? "个" : "×"} ${escapeRcHtml(targetName)}`
-            : `🔎 ${escapeRcHtml(srcName)} → ${want} ${isZh ? "个" : "×"} ${escapeRcHtml(targetName)}`;
+            ? `${getCombatZoneIconHtml(row.hrid, null, 16)} ${isZh ? "战斗专刷" : "Combat Farm"}：${escapeRcHtml(srcName)} (${fmtRcNum(farmMeta.eph, 0)} EPH${farmMeta.loadoutName ? ` · ${escapeRcHtml(farmMeta.loadoutName)}` : ""}) → ${want} ${isZh ? "个" : "×"} ${itemIconHtml(targetHrid, 15)} ${escapeRcHtml(targetName)}`
+            : `${itemIconHtml(row.hrid, 16)} ${escapeRcHtml(srcName)} → ${want} ${isZh ? "个" : "×"} ${itemIconHtml(targetHrid, 16)} ${escapeRcHtml(targetName)}`;
         titleBox.innerHTML = `
             <div style="font-size:14px;font-weight:800;color:#fff;">${headerTitle}</div>
             <div style="font-size:11px;color:#9aa4bf;margin-top:3px;">
@@ -10618,7 +10692,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         // Section 1: 4-Part Formula Summary
         const sec1 = document.createElement("div");
         sec1.style.cssText = "flex-shrink:0;background:#161b2e;border:1px solid rgba(255,255,255,0.10);border-radius:8px;padding:10px 12px;";
-        sec1.innerHTML = `<div style="font-weight:700;margin-bottom:6px;color:#fff;">🧮 ${isZh ? "一、总工时汇总公式" : "1. Total Time Formula"}</div>`;
+        sec1.innerHTML = `<div style="display:flex;align-items:center;gap:5px;font-weight:700;margin-bottom:6px;color:#fff;">${skillIconHtml("alchemy", 15)}<span>${isZh ? "一、总工时汇总公式" : "1. Total Time Formula"}</span></div>`;
         const fTable = document.createElement("table");
         fTable.style.cssText = "width:100%;border-collapse:collapse;font-size:11px;";
         const consSummaryText = isFarm && farmMeta.consumables.length > 0
@@ -10697,7 +10771,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             const totalAttach = row.needed * row.attachTargetPerUnit;
             const sharePct = (100 * row.attachTargetPerUnit) / Math.max(row.effectiveTargetPerUnit, 1e-12);
             fRows.push([
-                isZh ? "✨ 生产附带产出" : "✨ Production Rare Drops",
+                isZh ? "生产附带产出" : "Production Rare Drops",
                 isZh
                     ? `每件原料：转化 ${fmtRcNum(row.transmuteTargetPerUnit, 5)} + 附带 ${fmtRcNum(row.attachTargetPerUnit, 5)} = ${fmtRcNum(row.effectiveTargetPerUnit, 5)}（本次附带 ${fmtRcNum(totalAttach, 3)} 个）`
                     : `Per source: transmute ${fmtRcNum(row.transmuteTargetPerUnit, 5)} + attached ${fmtRcNum(row.attachTargetPerUnit, 5)} = ${fmtRcNum(row.effectiveTargetPerUnit, 5)} (${fmtRcNum(totalAttach, 3)} total)`,
@@ -10723,7 +10797,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         const sec2 = document.createElement("div");
         sec2.style.cssText = "flex-shrink:0;background:#161b2e;border:1px solid rgba(255,255,255,0.10);border-radius:8px;padding:10px 12px;";
         if (isFarm) {
-            sec2.innerHTML = `<div style="font-weight:700;margin-bottom:6px;color:#fff;">⚔️ ${isZh ? `二、该图每小时宝箱与直掉宝石贡献拆解（${escapeRcHtml(srcName)}）` : `2. Hourly Chest & Direct Gem Contributions (${escapeRcHtml(srcName)})`}</div><div style="font-size:11px;color:#9aa4bf;margin-bottom:6px;">${isZh ? `合计 ${fmtRcNum(farmMeta.targetPerHour, 4)} ${escapeRcHtml(targetName)}/小时 → 获取 ${want} 个需挂机 ${fmtRcNum(row.needed, 2)} 小时` : `Total ${fmtRcNum(farmMeta.targetPerHour, 4)} ${escapeRcHtml(targetName)}/h → ${fmtRcNum(row.needed, 2)}h needed for ${want}`}</div>`;
+            sec2.innerHTML = `<div style="display:flex;align-items:center;gap:5px;font-weight:700;margin-bottom:6px;color:#fff;">${getCombatZoneIconHtml(row.hrid, null, 15)}<span>${isZh ? `二、该图每小时宝箱与直掉宝石贡献拆解（${escapeRcHtml(srcName)}）` : `2. Hourly Chest & Direct Gem Contributions (${escapeRcHtml(srcName)})`}</span></div><div style="font-size:11px;color:#9aa4bf;margin-bottom:6px;">${isZh ? `合计 ${fmtRcNum(farmMeta.targetPerHour, 4)} ${escapeRcHtml(targetName)}/小时 → 获取 ${want} 个需挂机 ${fmtRcNum(row.needed, 2)} 小时` : `Total ${fmtRcNum(farmMeta.targetPerHour, 4)} ${escapeRcHtml(targetName)}/h → ${fmtRcNum(row.needed, 2)}h needed for ${want}`}</div>`;
             const cTable = document.createElement("table");
             cTable.style.cssText = "width:100%;border-collapse:collapse;font-size:11px;";
             cTable.innerHTML = `<thead><tr style="color:#9aa4bf;border-bottom:1px solid rgba(255,255,255,0.1);"><th style="text-align:left;padding:4px;">${isZh ? "掉落物品" : "Drop Item"}</th><th style="text-align:right;padding:4px;">${isZh ? "每小时掉落" : "Drops/h"}</th><th style="text-align:right;padding:4px;">${isZh ? `单件期望${escapeRcHtml(targetName)}` : "Target/ea"}</th><th style="text-align:right;padding:4px;">${isZh ? `每小时${escapeRcHtml(targetName)}贡献` : "Target/h"}</th><th style="text-align:right;padding:4px;">${isZh ? "贡献占比" : "Share"}</th></tr></thead>`;
@@ -10741,7 +10815,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             cTable.appendChild(cBody);
             sec2.appendChild(cTable);
         } else {
-            sec2.innerHTML = `<div style="font-weight:700;margin-bottom:6px;color:#fff;">🌲 ${isZh ? `二、上游原料全链路工时拆解（${escapeRcHtml(srcName)} × ${fmtRcNum(row.needed, 2)}）` : `2. Full Upstream Cost Tree (${escapeRcHtml(srcName)} × ${fmtRcNum(row.needed, 2)})`}</div><div style="font-size:11px;color:#9aa4bf;margin-bottom:6px;">${isZh ? "点击节点可展开或收起子原料；宝石/太阳石节点下方附带贤者之石单价锚点以便追根溯源。" : "Click any node to expand/collapse sub-ingredients."}</div>`;
+            sec2.innerHTML = `<div style="display:flex;align-items:center;gap:5px;font-weight:700;margin-bottom:6px;color:#fff;">${itemIconHtml(row.hrid, 15)}<span>${isZh ? `二、上游原料全链路工时拆解（${escapeRcHtml(srcName)} × ${fmtRcNum(row.needed, 2)}）` : `2. Full Upstream Cost Tree (${escapeRcHtml(srcName)} × ${fmtRcNum(row.needed, 2)})`}</span></div><div style="font-size:11px;color:#9aa4bf;margin-bottom:6px;">${isZh ? "点击节点可展开或收起子原料；宝石/太阳石节点下方附带贤者之石单价锚点以便追根溯源。" : "Click any node to expand/collapse sub-ingredients."}</div>`;
             sec2.appendChild(renderUpstreamCostTreeNode(row.hrid, row.needed, 0, new Set(), false));
         }
         body.appendChild(sec2);
@@ -10750,7 +10824,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         if (explained && Array.isArray(explained.stages) && explained.stages.length > 0) {
             const sec3 = document.createElement("div");
             sec3.style.cssText = "flex-shrink:0;background:#161b2e;border:1px solid rgba(255,255,255,0.10);border-radius:8px;padding:10px 12px;";
-            sec3.innerHTML = `<div style="font-weight:700;margin-bottom:4px;color:#fff;">⚗️ ${isZh ? `三、转化马尔可夫链逐阶段拆解（单件 ${escapeRcHtml(srcName)} 期望产出 ${fmtRcNum(u.expectedTarget, 5)} ${escapeRcHtml(targetName)}）` : `3. Markov Transmutation Stages (yield ${fmtRcNum(u.expectedTarget, 5)}/in)`}</div><div style="font-size:11px;color:#9aa4bf;margin-bottom:6px;">${isZh ? `投入 ${fmtRcNum(row.needed, 2)} 个 ${escapeRcHtml(srcName)} 后，在当前循环策略下每个中间态的总经过量与直出目标贡献如下：` : `Total visits and target yield across each active state in the recycle loop:`}</div>`;
+            sec3.innerHTML = `<div style="display:flex;align-items:center;gap:5px;font-weight:700;margin-bottom:4px;color:#fff;">${skillIconHtml("alchemy", 15)}<span>${isZh ? `三、转化马尔可夫链逐阶段拆解（单件 ${escapeRcHtml(srcName)} 期望产出 ${fmtRcNum(u.expectedTarget, 5)} ${escapeRcHtml(targetName)}）` : `3. Markov Transmutation Stages (yield ${fmtRcNum(u.expectedTarget, 5)}/in)`}</span></div><div style="font-size:11px;color:#9aa4bf;margin-bottom:6px;">${isZh ? `投入 ${fmtRcNum(row.needed, 2)} 个 ${escapeRcHtml(srcName)} 后，在当前循环策略下每个中间态的总经过量与直出目标贡献如下：` : `Total visits and target yield across each active state in the recycle loop:`}</div>`;
 
             const mTableWrap = document.createElement("div");
             mTableWrap.style.cssText = "width:100%;overflow-x:auto;overflow-y:visible;";
@@ -10803,8 +10877,8 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             const sec4 = document.createElement("div");
             sec4.style.cssText = "flex-shrink:0;background:#161b2e;border:1px solid rgba(255,255,255,0.10);border-radius:8px;padding:10px 12px;";
             const totalBypVal = bypList.reduce((acc, x) => acc + (x.valSec || 0), 0);
-            sec4.innerHTML = `<div style="font-weight:700;margin-bottom:4px;color:#fff;">🎁 ${isZh ? "四、伴生副产物期望（未从总工时中扣除，仅供参考）" : "4. Expected Byproducts (Not deducted from total time)"}</div>` +
-                bypList.slice(0, 12).map((x) => `<span style="display:inline-block;margin:2px 10px 2px 0;font-size:11px;color:#c9d1d9;">${escapeRcHtml(getSafePanelItemName(x.h))}: <strong style="color:#aff5b4;">${fmtRcNum(x.qty, 2)}</strong>${x.valSec !== null ? ` <span style="color:#9aa4bf;">(≈${formatAutoDuration(x.valSec)})</span>` : ""}</span>`).join("") +
+            sec4.innerHTML = `<div style="display:flex;align-items:center;gap:5px;font-weight:700;margin-bottom:4px;color:#fff;">${itemIconHtml("/items/purples_gift", 15)}<span>${isZh ? "四、伴生副产物期望（未从总工时中扣除，仅供参考）" : "4. Expected Byproducts (Not deducted from total time)"}</span></div>` +
+                bypList.slice(0, 12).map((x) => `<span style="display:inline-flex;align-items:center;gap:3px;margin:2px 10px 2px 0;font-size:11px;color:#c9d1d9;">${itemIconHtml(x.h, 13)}${escapeRcHtml(getSafePanelItemName(x.h))}: <strong style="color:#aff5b4;">${fmtRcNum(x.qty, 2)}</strong>${x.valSec !== null ? ` <span style="color:#9aa4bf;">(≈${formatAutoDuration(x.valSec)})</span>` : ""}</span>`).join("") +
                 (totalBypVal > 0 && row.timeTier === 0
                     ? `<div style="font-size:11px;color:#9aa4bf;margin-top:6px;">${isZh ? `可计价副产物参考总值：${formatAutoDuration(totalBypVal)} · 若扣除副产物后净工时约 ${formatAutoDuration(Math.max(0, row.totalTime - totalBypVal))}（单件 ${formatAutoDuration(Math.max(0, row.totalTime - totalBypVal) / want)}）` : `Priced byproducts ref: ${formatAutoDuration(totalBypVal)} · Net ref: ${formatAutoDuration(Math.max(0, row.totalTime - totalBypVal))}`}</div>`
                     : "");
@@ -10922,8 +10996,9 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             const btn = document.createElement("button");
             const active = item.id === def.id;
             btn.type = "button";
-            btn.textContent = `${item.icon} ${isZh ? item.labelZh : item.labelEn}`;
-            btn.style.cssText = `padding:4px 9px;border-radius:999px;cursor:pointer;font-size:12px;border:1px solid ${active ? "#58a6ff" : "rgba(255,255,255,0.16)"};background:${active ? "rgba(88,166,255,0.22)" : "#1c2033"};color:${active ? "#fff" : "#c9d1d9"};font-weight:${active ? "700" : "400"};`;
+            const targetIcon = item.targets?.[0] ? itemIconHtml(item.targets[0], 15) : skillIconHtml("alchemy", 14);
+            btn.innerHTML = `${targetIcon}<span>${escapeRcHtml(isZh ? item.labelZh : item.labelEn)}</span>`;
+            btn.style.cssText = `display:inline-flex;align-items:center;gap:4px;padding:4px 9px;border-radius:999px;cursor:pointer;font-size:12px;border:1px solid ${active ? "#58a6ff" : "rgba(255,255,255,0.16)"};background:${active ? "rgba(88,166,255,0.22)" : "#1c2033"};color:${active ? "#fff" : "#c9d1d9"};font-weight:${active ? "700" : "400"};`;
             btn.addEventListener("click", () => {
                 rareChainUiState.chainId = item.id;
                 rareChainUiState.showAllFwdSources = false;
@@ -10942,21 +11017,22 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         topRow.style.cssText = "display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;";
 
         const infoDiv = document.createElement("div");
-        infoDiv.innerHTML = `<div style="font-weight:700;font-size:13px;">${def.icon} ${escapeRcHtml(getSafePanelItemName(topo.targets[0]))}</div><div style="color:#9aa4bf;font-size:11px;margin-top:2px;">${escapeRcHtml(isZh ? def.descZh : def.descEn)}</div>`;
+        const activeTargetIcon = topo.targets[0] ? itemIconHtml(topo.targets[0], 17) : skillIconHtml("alchemy", 16);
+        infoDiv.innerHTML = `<div style="display:flex;align-items:center;gap:6px;font-weight:700;font-size:13px;">${activeTargetIcon}<span>${escapeRcHtml(getSafePanelItemName(topo.targets[0]))}</span></div><div style="color:#9aa4bf;font-size:11px;margin-top:2px;">${escapeRcHtml(isZh ? def.descZh : def.descEn)}</div>`;
         topRow.appendChild(infoDiv);
 
         // Mode buttons
         const modeWrap = document.createElement("div");
         modeWrap.style.cssText = "display:inline-flex;background:#10131f;border-radius:6px;padding:2px;gap:2px;border:1px solid rgba(255,255,255,0.10);";
-        for (const [mKey, mLabel] of [
-            ["forward", isZh ? "📦 背包清仓产出" : "Bag Yield"],
-            ["reverse", isZh ? "🎯 最省工时路线" : "Best Route"],
+        for (const [mKey, mIconHtml, mLabel] of [
+            ["forward", itemIconHtml("/items/large_artisans_crate", 13), isZh ? "背包清仓产出" : "Bag Yield"],
+            ["reverse", skillIconHtml("alchemy", 13), isZh ? "最省工时路线" : "Best Route"],
         ]) {
             const mb = document.createElement("button");
             mb.type = "button";
             const isAct = rareChainUiState.mode === mKey;
-            mb.textContent = mLabel;
-            mb.style.cssText = `padding:4px 10px;border:none;border-radius:5px;cursor:pointer;font-size:12px;font-weight:600;background:${isAct ? "#58a6ff" : "transparent"};color:${isAct ? "#0d1117" : "#9aa4bf"};`;
+            mb.innerHTML = `${mIconHtml}<span>${escapeRcHtml(mLabel)}</span>`;
+            mb.style.cssText = `display:inline-flex;align-items:center;gap:4px;padding:4px 10px;border:none;border-radius:5px;cursor:pointer;font-size:12px;font-weight:600;background:${isAct ? "#58a6ff" : "transparent"};color:${isAct ? "#0d1117" : "#9aa4bf"};`;
             mb.addEventListener("click", () => {
                 rareChainUiState.mode = mKey;
                 renderRareChainSubPanel(host);
@@ -11071,7 +11147,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
 
         const refreshBtn = document.createElement("button");
         refreshBtn.type = "button";
-        refreshBtn.textContent = isZh ? "🔄 同步实时背包" : "Sync Bag";
+        refreshBtn.textContent = isZh ? "同步实时背包" : "Sync Bag";
         refreshBtn.style.cssText = "padding:3px 8px;border-radius:5px;border:1px solid rgba(88,166,255,0.4);background:rgba(88,166,255,0.12);color:#79b8ff;cursor:pointer;font-size:11px;";
         refreshBtn.addEventListener("click", () => {
             rareChainUiState.manualInventoryOverrides = {};
@@ -11094,8 +11170,8 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         const recTitle = document.createElement("div");
         recTitle.style.cssText = "font-size:11px;color:#9aa4bf;";
         recTitle.innerHTML = isZh
-            ? `<strong style="color:#c9d1d9;">🔄 循环策略</strong>：目标 <strong style="color:#f0b429;">${getSafePanelItemName(topo.targets[0])}</strong> · 继续转化 <strong style="color:#aff5b4;">${activeInterCount}</strong> 项 / 保留副产 <strong style="color:#c9d1d9;">${keptInterCount}</strong> 项${hasCustomRecycle ? ' <span style="color:#79b8ff;">(已自定义)</span>' : ""}`
-            : `<strong style="color:#c9d1d9;">🔄 Recycle Policy</strong>: Target <strong style="color:#f0b429;">${getSafePanelItemName(topo.targets[0])}</strong> · Continue <strong style="color:#aff5b4;">${activeInterCount}</strong> / Keep <strong style="color:#c9d1d9;">${keptInterCount}</strong>${hasCustomRecycle ? ' <span style="color:#79b8ff;">(Custom)</span>' : ""}`;
+            ? `<strong style="color:#c9d1d9;">循环策略</strong>：目标 <strong style="color:#f0b429;">${getSafePanelItemName(topo.targets[0])}</strong> · 继续转化 <strong style="color:#aff5b4;">${activeInterCount}</strong> 项 / 保留副产 <strong style="color:#c9d1d9;">${keptInterCount}</strong> 项${hasCustomRecycle ? ' <span style="color:#79b8ff;">(已自定义)</span>' : ""}`
+            : `<strong style="color:#c9d1d9;">Recycle Policy</strong>: Target <strong style="color:#f0b429;">${getSafePanelItemName(topo.targets[0])}</strong> · Continue <strong style="color:#aff5b4;">${activeInterCount}</strong> / Keep <strong style="color:#c9d1d9;">${keptInterCount}</strong>${hasCustomRecycle ? ' <span style="color:#79b8ff;">(Custom)</span>' : ""}`;
 
         const recToggleBtn = document.createElement("button");
         recToggleBtn.type = "button";
@@ -11122,16 +11198,16 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             chipRow.style.cssText = "display:flex;flex-wrap:wrap;gap:5px;";
             for (const t of topo.targets) {
                 const chip = document.createElement("span");
-                chip.textContent = `★ ${getSafePanelItemName(t)}`;
-                chip.style.cssText = "padding:3px 8px;border-radius:5px;font-size:11px;background:rgba(240,180,41,0.16);border:1px solid rgba(240,180,41,0.5);color:#f0b429;";
+                chip.innerHTML = `${itemIconHtml(t, 13)}<span>${escapeRcHtml(getSafePanelItemName(t))}</span>`;
+                chip.style.cssText = "display:inline-flex;align-items:center;gap:4px;padding:3px 8px;border-radius:5px;font-size:11px;background:rgba(240,180,41,0.16);border:1px solid rgba(240,180,41,0.5);color:#f0b429;";
                 chipRow.appendChild(chip);
             }
             for (const hrid of topo.intermediates) {
                 const on = activeSet.has(hrid);
                 const chip = document.createElement("button");
                 chip.type = "button";
-                chip.textContent = `${on ? "🔄" : "⏸️"} ${getSafePanelItemName(hrid)}`;
-                chip.style.cssText = `padding:3px 8px;border-radius:5px;font-size:11px;cursor:pointer;border:1px solid ${on ? "rgba(63,185,80,0.5)" : "rgba(255,255,255,0.14)"};background:${on ? "rgba(63,185,80,0.14)" : "#10131f"};color:${on ? "#aff5b4" : "#8b949e"};`;
+                chip.innerHTML = `${itemIconHtml(hrid, 13)}<span>${escapeRcHtml(getSafePanelItemName(hrid))}</span>`;
+                chip.style.cssText = `display:inline-flex;align-items:center;gap:4px;padding:3px 8px;border-radius:5px;font-size:11px;cursor:pointer;border:1px solid ${on ? "rgba(63,185,80,0.5)" : "rgba(255,255,255,0.14)"};background:${on ? "rgba(63,185,80,0.14)" : "#10131f"};color:${on ? "#aff5b4" : "#8b949e"};`;
                 chip.addEventListener("click", () => {
                     if (!rareChainUiState.recycleOverrides[chainKey]) rareChainUiState.recycleOverrides[chainKey] = {};
                     rareChainUiState.recycleOverrides[chainKey][hrid] = !on;
@@ -11241,7 +11317,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             const cmpBox = document.createElement("div");
             cmpBox.className = "ict-table-wrap ict-scroll";
             cmpBox.style.cssText = "background:#171b2b;border:1px solid rgba(255,255,255,0.10);border-radius:8px;padding:9px 10px;";
-            cmpBox.innerHTML = `<div style="font-weight:700;margin-bottom:4px;">⚗️ ${isZh ? "全部催化剂 / 催化茶方案对比（已自动展平，点击任意行切换详情预览）" : "All Catalyst / Tea Scenarios (click row to preview)"}</div>`;
+            cmpBox.innerHTML = `<div style="display:flex;align-items:center;gap:5px;font-weight:700;margin-bottom:4px;">${skillIconHtml("alchemy", 14)}<span>${isZh ? "全部催化剂 / 催化茶方案对比（已自动展平，点击任意行切换详情预览）" : "All Catalyst / Tea Scenarios (click row to preview)"}</span></div>`;
 
             const cmpTable = document.createElement("table");
             cmpTable.style.cssText = "width:100%;border-collapse:collapse;font-size:11px;";
@@ -11277,7 +11353,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             // Inventory input / override list (compact natural-flow grid, no nested scrollbar)
             const invBox = document.createElement("div");
             invBox.style.cssText = "background:#171b2b;border:1px solid rgba(255,255,255,0.10);border-radius:8px;padding:9px 10px;";
-            invBox.innerHTML = `<div style="font-weight:700;margin-bottom:6px;">🎒 ${isZh ? "来源库存（自动读自背包，可直接改数字试算）" : "Source Inventory (Auto-loaded from bag, editable)"}</div>`;
+            invBox.innerHTML = `<div style="display:flex;align-items:center;gap:5px;font-weight:700;margin-bottom:6px;">${itemIconHtml("/items/guzzling_pouch", 14)}<span>${isZh ? "来源库存（自动读自背包，可直接改数字试算）" : "Source Inventory (Auto-loaded from bag, editable)"}</span></div>`;
             const invGrid = document.createElement("div");
             invGrid.style.cssText = "display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:6px;";
             const validFwdSources = topo.sources.filter((hrid) => {
@@ -11303,7 +11379,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                 row.style.cssText = `display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 7px;border-radius:5px;background:${val > 0 ? "rgba(88,166,255,0.1)" : "#121624"};border:1px solid ${val > 0 ? "rgba(88,166,255,0.35)" : "rgba(255,255,255,0.08)"};`;
                 const left = document.createElement("div");
                 left.style.cssText = "min-width:0;overflow:hidden;";
-                left.innerHTML = `<div style="font-size:11px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${getSafePanelItemName(hrid)}</div><div style="font-size:10px;color:#9aa4bf;">${u.isChest ? (isZh ? "宝箱" : "Chest") : `${(u.rate * 100).toFixed(1)}%`} · 期望 ${fmtRcNum(val * u.expectedTarget, 2)}</div>`;
+                left.innerHTML = `<div style="display:flex;align-items:center;gap:5px;font-size:11px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${itemIconHtml(hrid, 15)}<span style="overflow:hidden;text-overflow:ellipsis;">${escapeRcHtml(getSafePanelItemName(hrid))}</span></div><div style="font-size:10px;color:#9aa4bf;">${u.isChest ? (isZh ? "宝箱" : "Chest") : `${(u.rate * 100).toFixed(1)}%`} · 期望 ${fmtRcNum(val * u.expectedTarget, 2)}</div>`;
                 const inp = document.createElement("input");
                 inp.type = "number";
                 inp.dataset.ictimeFocusKey = `rc-inv:${hrid}`;
@@ -11341,8 +11417,8 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             if (bypEntries.length > 0) {
                 const bypBox = document.createElement("div");
                 bypBox.style.cssText = "background:#171b2b;border:1px solid rgba(255,255,255,0.10);border-radius:8px;padding:8px 10px;font-size:11px;";
-                bypBox.innerHTML = `<div style="font-weight:700;margin-bottom:4px;">🎁 ${isZh ? "保留副产物期望" : "Kept Byproducts"}</div>` +
-                    bypEntries.slice(0, 10).map(([h, v]) => `<span style="display:inline-block;margin:2px 8px 2px 0;color:#c9d1d9;">${getSafePanelItemName(h)}: <strong style="color:#aff5b4;">${fmtRcNum(v, 2)}</strong></span>`).join("");
+                bypBox.innerHTML = `<div style="display:flex;align-items:center;gap:5px;font-weight:700;margin-bottom:4px;">${itemIconHtml("/items/purples_gift", 14)}<span>${isZh ? "保留副产物期望" : "Kept Byproducts"}</span></div>` +
+                    bypEntries.slice(0, 10).map(([h, v]) => `<span style="display:inline-flex;align-items:center;gap:3px;margin:2px 8px 2px 0;color:#c9d1d9;">${itemIconHtml(h, 13)}${escapeRcHtml(getSafePanelItemName(h))}: <strong style="color:#aff5b4;">${fmtRcNum(v, 2)}</strong></span>`).join("");
                 host.appendChild(bypBox);
             }
         } else {
@@ -11735,8 +11811,14 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                     }
 
                     if (i === 0 && r.timeTier === 0) tr.classList.add("is-best-row");
+                    const srcRowIcon = r.isCombatZoneFarm
+                        ? getCombatZoneIconHtml(r.hrid, null, 15)
+                        : itemIconHtml(r.hrid, 15);
+                    const bestTagHtml = i === 0 && r.timeTier === 0
+                        ? `<span style="font-size:9px;padding:1px 4px;border-radius:3px;background:rgba(63,185,80,0.18);color:#3fb950;border:1px solid rgba(63,185,80,0.45);font-weight:700;">${isZh ? "最优" : "Best"}</span> `
+                        : "";
                     const neededCellHtml = r.isCombatZoneFarm ? `${fmtRcNum(r.needed, 2)}h` : fmtRcNum(r.needed, 1);
-                    tr.innerHTML = `<td style="padding:4px;">${i === 0 && r.timeTier === 0 ? "🏆 " : ""}<span style="text-decoration:underline dotted rgba(88,166,255,0.55);text-underline-offset:2px;">${escapeRcHtml(r.zhName)}</span> ${badgeHtml}</td><td style="padding:4px;">${catBadgeHtml}</td><td style="text-align:right;padding:4px;color:#f0b429;font-weight:700;">${neededCellHtml}</td><td class="ict-col-wide" style="text-align:right;padding:4px;white-space:nowrap;">${catCellHtml}</td><td class="ict-col-wide" style="text-align:right;padding:4px;">${formatAutoDuration(r.actionTime)}</td><td style="text-align:right;padding:4px;">${totalCellHtml}</td>`;
+                    tr.innerHTML = `<td style="padding:4px;"><div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">${srcRowIcon}${bestTagHtml}<span style="text-decoration:underline dotted rgba(88,166,255,0.55);text-underline-offset:2px;">${escapeRcHtml(r.zhName)}</span> ${badgeHtml}</div></td><td style="padding:4px;">${catBadgeHtml}</td><td style="text-align:right;padding:4px;color:#f0b429;font-weight:700;">${neededCellHtml}</td><td class="ict-col-wide" style="text-align:right;padding:4px;white-space:nowrap;">${catCellHtml}</td><td class="ict-col-wide" style="text-align:right;padding:4px;">${formatAutoDuration(r.actionTime)}</td><td style="text-align:right;padding:4px;">${totalCellHtml}</td>`;
                     rBody.appendChild(tr);
                 }
                 rTable.appendChild(rBody);
@@ -16471,7 +16553,10 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             tdSrc.style.cssText = "padding:6px 5px;";
             const srcBox = document.createElement("div");
             srcBox.style.cssText = "display:flex;align-items:center;gap:6px;";
-            if (r.sourceKind !== "combat_eph") {
+            if (r.sourceKind === "combat_eph") {
+                const zic = typeof createCombatZoneIconEl === "function" ? createCombatZoneIconEl(r.sourceHrid, null, 16) : null;
+                if (zic) srcBox.appendChild(zic);
+            } else {
                 const ic = typeof makeEnhIconEl === "function" ? makeEnhIconEl(r.sourceHrid, 16) : null;
                 if (ic) srcBox.appendChild(ic);
             }
@@ -16480,7 +16565,13 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             topLine.style.cssText = "display:flex;align-items:center;gap:5px;flex-wrap:wrap;";
             const nm = document.createElement("span");
             nm.style.cssText = `font-weight:${isBest ? "700" : "600"};color:${isBest ? "#3fb950" : "#e6edf3"};${r.sourceKind === "decompose" ? "cursor:pointer;text-decoration:underline dotted rgba(255,255,255,0.3);" : ""}`;
-            nm.textContent = `${isBest ? "🏆 " : ""}${r.sourceName}`;
+            nm.textContent = r.sourceName;
+            if (isBest) {
+                const bestTag = document.createElement("span");
+                bestTag.style.cssText = "font-size:9px;padding:1px 4px;border-radius:3px;background:rgba(63,185,80,0.18);color:#3fb950;border:1px solid rgba(63,185,80,0.45);font-weight:700;";
+                bestTag.textContent = isZh ? "最优" : "Best";
+                topLine.appendChild(bestTag);
+            }
             if (r.sourceKind === "decompose" && typeof openEnhancingUpstreamModal === "function") {
                 nm.title = isZh ? "点击查看原料上游完整链路" : "Click to inspect upstream chain";
                 nm.addEventListener("click", () => openEnhancingUpstreamModal(r.sourceHrid, Math.max(1, r.neededCount)));

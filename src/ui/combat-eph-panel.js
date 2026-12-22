@@ -305,6 +305,78 @@
         (document.head || document.documentElement)?.appendChild(style);
     }
 
+    const PLANET_ICON_ITEM_HRID = {
+        "/actions/combat/smelly_planet": "/items/cheese",
+        "/actions/combat/swamp_planet": "/items/swamp_essence",
+        "/actions/combat/aqua_planet": "/items/aqua_essence",
+        "/actions/combat/jungle_planet": "/items/jungle_essence",
+        "/actions/combat/gobo_planet": "/items/gobo_essence",
+        "/actions/combat/planet_of_the_eyes": "/items/eyessence",
+        "/actions/combat/sorcerers_tower": "/items/sorcerer_essence",
+        "/actions/combat/bear_with_it": "/items/bear_essence",
+        "/actions/combat/golem_cave": "/items/golem_essence",
+        "/actions/combat/twilight_zone": "/items/twilight_essence",
+        "/actions/combat/infernal_abyss": "/items/abyssal_essence",
+    };
+
+    function makeGameIconHtml(href, size = 14) {
+        if (!href) return "";
+        const safeHref = typeof escapeRcHtml === "function" ? escapeRcHtml(href) : href;
+        return `<svg width="${size}" height="${size}" style="display:inline-block;vertical-align:-2px;flex-shrink:0;"><use href="${safeHref}" xlink:href="${safeHref}"></use></svg>`;
+    }
+
+    function itemIconHtml(itemHrid, size = 14) {
+        if (!itemHrid || typeof getIconHrefByItemHrid !== "function") return "";
+        return makeGameIconHtml(getIconHrefByItemHrid(itemHrid), size);
+    }
+
+    function skillIconHtml(skillKey, size = 14) {
+        if (!skillKey || typeof getIconHrefByTimeShareSkill !== "function") return "";
+        return makeGameIconHtml(getIconHrefByTimeShareSkill(skillKey), size);
+    }
+
+    function getCombatZoneIconHref(zoneHrid, zoneAction = null) {
+        if (zoneHrid && PLANET_ICON_ITEM_HRID[zoneHrid] && typeof getIconHrefByItemHrid === "function") {
+            return getIconHrefByItemHrid(PLANET_ICON_ITEM_HRID[zoneHrid]);
+        }
+        const act = zoneAction || state.actionDetailMap?.[zoneHrid] || null;
+        const fi = act?.combatZoneInfo?.fightInfo;
+        const spawns = fi?.randomSpawnInfo?.spawns;
+        const singleMonsterHrid = (Array.isArray(spawns) && spawns.length === 1 && !(fi?.bossSpawns?.length))
+            ? spawns[0]?.combatMonsterHrid
+            : "";
+        if (singleMonsterHrid && typeof getSpriteBaseHref === "function") {
+            const monsterSpriteBase = getSpriteBaseHref("combat_monsters");
+            if (monsterSpriteBase && monsterSpriteBase.includes("combat_monsters_sprite")) {
+                const monsterId = singleMonsterHrid.split("/").pop();
+                if (monsterId) return `${monsterSpriteBase}#${monsterId}`;
+            }
+        }
+        if (act && typeof getZoneSignatureDropNames === "function" && typeof getIconHrefByItemHrid === "function") {
+            const sig = getZoneSignatureDropNames(act);
+            if (sig.length > 0) return getIconHrefByItemHrid(sig[0]);
+        }
+        if (singleMonsterHrid && typeof getIconHrefByItemHrid === "function") {
+            const m = state.cachedInitClientData?.combatMonsterDetailMap?.[singleMonsterHrid];
+            const firstDrop = (m?.dropTable || []).find((d) => d?.itemHrid && d.itemHrid !== "/items/coin")?.itemHrid;
+            if (firstDrop) return getIconHrefByItemHrid(firstDrop);
+        }
+        return typeof getIconHrefByTimeShareSkill === "function" ? getIconHrefByTimeShareSkill("combat") : "";
+    }
+
+    function getCombatZoneIconHtml(zoneHrid, zoneAction = null, size = 15) {
+        return makeGameIconHtml(getCombatZoneIconHref(zoneHrid, zoneAction), size);
+    }
+
+    function createCombatZoneIconEl(zoneHrid, zoneAction = null, size = 16) {
+        const href = getCombatZoneIconHref(zoneHrid, zoneAction);
+        if (!href || typeof createIconSvg !== "function") return null;
+        const wrap = document.createElement("span");
+        wrap.style.cssText = `display:inline-flex;align-items:center;justify-content:center;width:${size}px;height:${size}px;flex-shrink:0;`;
+        wrap.appendChild(createIconSvg(href, size));
+        return wrap;
+    }
+
     let _zoneSigDropsMonsterMapRef = null;
     const _zoneSigDropsCache = new Map();
 
@@ -358,8 +430,8 @@
             headerLine.appendChild(t);
         }
         const quotaBadge = document.createElement("span");
-        quotaBadge.style.cssText = "font-size:11px;color:#9aa4bf;";
-        quotaBadge.innerHTML = `☕ <strong style="color:${drinkCount >= MAX_COMBAT_DRINK_SLOTS ? "#ffb36b" : "#c9d1d9"};">${drinkCount}/${MAX_COMBAT_DRINK_SLOTS}</strong> · 🍰 <strong style="color:${foodCount >= MAX_COMBAT_FOOD_SLOTS ? "#ffb36b" : "#c9d1d9"};">${foodCount}/${MAX_COMBAT_FOOD_SLOTS}</strong>`;
+        quotaBadge.style.cssText = "display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#9aa4bf;";
+        quotaBadge.innerHTML = `${itemIconHtml("/items/lucky_coffee", 13)} <strong style="color:${drinkCount >= MAX_COMBAT_DRINK_SLOTS ? "#ffb36b" : "#c9d1d9"};">${drinkCount}/${MAX_COMBAT_DRINK_SLOTS}</strong> · ${itemIconHtml("/items/spaceberry_cake", 13)} <strong style="color:${foodCount >= MAX_COMBAT_FOOD_SLOTS ? "#ffb36b" : "#c9d1d9"};">${foodCount}/${MAX_COMBAT_FOOD_SLOTS}</strong>`;
         headerLine.appendChild(quotaBadge);
         box.appendChild(headerLine);
 
@@ -411,10 +483,10 @@
                 : "padding:3px 9px;border-radius:4px;border:1px solid rgba(88,166,255,0.45);background:rgba(88,166,255,0.16);color:#79b8ff;cursor:pointer;font-size:11px;font-weight:600;";
 
             if (fullDrink) {
-                limitHint.textContent = isZh ? "⚠️ 饮料已达上限（最多 3 种），请先删除一个再添加" : "⚠️ Max 3 drinks reached. Remove one first.";
+                limitHint.textContent = isZh ? "饮料已达上限（最多 3 种），请先删除一个再添加" : "Max 3 drinks reached. Remove one first.";
                 limitHint.style.display = "block";
             } else if (fullFood) {
-                limitHint.textContent = isZh ? "⚠️ 食物已达上限（最多 3 种），请先删除一个再添加" : "⚠️ Max 3 foods reached. Remove one first.";
+                limitHint.textContent = isZh ? "食物已达上限（最多 3 种），请先删除一个再添加" : "Max 3 foods reached. Remove one first.";
                 limitHint.style.display = "block";
             } else {
                 limitHint.style.display = "none";
@@ -433,7 +505,7 @@
                 }
                 const el = document.createElement("option");
                 el.value = opt.itemHrid;
-                el.textContent = `${opt.kind === "drink" ? "☕" : "🍰"} ${zh}`;
+                el.textContent = `${opt.kind === "drink" ? (isZh ? "[饮] " : "[D] ") : (isZh ? "[食] " : "[F] ")}${zh}`;
                 sel.appendChild(el);
                 count += 1;
                 if (count >= 80) break;
@@ -478,7 +550,7 @@
         if (showImportDrinks) {
             const impBtn = document.createElement("button");
             impBtn.type = "button";
-            impBtn.textContent = isZh ? "📥 导入当前饮料与食物" : "Import Drinks & Foods";
+            impBtn.textContent = isZh ? "导入当前饮料与食物" : "Import Drinks & Foods";
             impBtn.title = isZh ? "读取当前角色装备的战斗饮料槽（最多3）与食物槽（最多3）" : "Import currently equipped combat drinks (max 3) & foods (max 3)";
             impBtn.style.cssText = "padding:3px 8px;border-radius:4px;border:1px solid rgba(63,185,80,0.45);background:rgba(63,185,80,0.12);color:#aff5b4;cursor:pointer;font-size:11px;";
             impBtn.addEventListener("click", () => {
@@ -682,7 +754,7 @@
             : `Com Qty +${liveSimBuffs.communityDropQtyPct}%${hasLuckyEquipped ? " · Lucky Coffee" : ""}`;
 
         const simTitleBox = document.createElement("div");
-        simTitleBox.innerHTML = `<div style="font-weight:700;font-size:13px;color:#79b8ff;">🤖 ${isZh ? "自动战斗模拟 (1P · T0–T5)" : "Auto Combat Simulator (1P · T0-T5)"}</div><div style="font-size:11px;color:#8b949e;margin-top:1px;">${isZh ? "自动读取配装真实属性与消耗品（含幸运咖啡/浓缩）· 低层达死亡上限自动剪枝 · 绝不覆盖 2P/3P" : "Uses live stats & consumables · Prunes tiers above death limit · Preserves manual 2P/3P"} · ${simLiveBuffHtml}</div>`;
+        simTitleBox.innerHTML = `<div style="display:flex;align-items:center;gap:5px;font-weight:700;font-size:13px;color:#79b8ff;">${skillIconHtml("combat", 15)}<span>${isZh ? "自动战斗模拟 (1P · T0–T5)" : "Auto Combat Simulator (1P · T0-T5)"}</span></div><div style="font-size:11px;color:#8b949e;margin-top:1px;">${isZh ? "自动读取配装真实属性与消耗品（含幸运咖啡/浓缩）· 低层达死亡上限自动剪枝 · 绝不覆盖 2P/3P" : "Uses live stats & consumables · Prunes tiers above death limit · Preserves manual 2P/3P"} · ${simLiveBuffHtml}</div>`;
         simHeaderRow.appendChild(simTitleBox);
 
         const simBtnGroup = document.createElement("div");
@@ -691,8 +763,8 @@
         const simPlanetsBtn = document.createElement("button");
         simPlanetsBtn.type = "button";
         simPlanetsBtn.disabled = combatSimRunState.running;
-        simPlanetsBtn.textContent = isZh ? `🌍 模拟 ${mainPlanetCount} 主星球` : `Sim ${mainPlanetCount} Planets`;
-        simPlanetsBtn.style.cssText = `padding:5px 10px;border-radius:6px;font-size:11px;font-weight:700;cursor:${combatSimRunState.running ? "not-allowed" : "pointer"};border:1px solid rgba(88,166,255,0.55);background:${combatSimRunState.running ? "#1a1d2a" : "rgba(88,166,255,0.18)"};color:${combatSimRunState.running ? "#6e7681" : "#79b8ff"};`;
+        simPlanetsBtn.innerHTML = `${itemIconHtml("/items/star_fragment", 13)} ${isZh ? `模拟 ${mainPlanetCount} 主星球` : `Sim ${mainPlanetCount} Planets`}`;
+        simPlanetsBtn.style.cssText = `display:inline-flex;align-items:center;gap:4px;padding:5px 10px;border-radius:6px;font-size:11px;font-weight:700;cursor:${combatSimRunState.running ? "not-allowed" : "pointer"};border:1px solid rgba(88,166,255,0.55);background:${combatSimRunState.running ? "#1a1d2a" : "rgba(88,166,255,0.18)"};color:${combatSimRunState.running ? "#6e7681" : "#79b8ff"};`;
         simPlanetsBtn.addEventListener("click", () => {
             triggerBatchSim(zones.filter((z) => z.isMainPlanet));
         });
@@ -700,8 +772,8 @@
         const simAllBtn = document.createElement("button");
         simAllBtn.type = "button";
         simAllBtn.disabled = combatSimRunState.running;
-        simAllBtn.textContent = isZh ? `🚀 模拟全部 (${zones.length})` : `Sim All (${zones.length})`;
-        simAllBtn.style.cssText = `padding:5px 10px;border-radius:6px;font-size:11px;font-weight:700;cursor:${combatSimRunState.running ? "not-allowed" : "pointer"};border:1px solid rgba(63,185,80,0.55);background:${combatSimRunState.running ? "#1a1d2a" : "rgba(63,185,80,0.18)"};color:${combatSimRunState.running ? "#6e7681" : "#aff5b4"};`;
+        simAllBtn.innerHTML = `${skillIconHtml("combat", 13)} ${isZh ? `模拟全部 (${zones.length})` : `Sim All (${zones.length})`}`;
+        simAllBtn.style.cssText = `display:inline-flex;align-items:center;gap:4px;padding:5px 10px;border-radius:6px;font-size:11px;font-weight:700;cursor:${combatSimRunState.running ? "not-allowed" : "pointer"};border:1px solid rgba(63,185,80,0.55);background:${combatSimRunState.running ? "#1a1d2a" : "rgba(63,185,80,0.18)"};color:${combatSimRunState.running ? "#6e7681" : "#aff5b4"};`;
         simAllBtn.addEventListener("click", () => {
             triggerBatchSim(zones);
         });
@@ -890,8 +962,8 @@
             ? `${combatEphState.combatRareFindPct}%${isZh ? "(手)" : ""}`
             : `${autoDefBuffs.rareFindPct}%${autoDefBuffs.rareFindPct > 0 ? (isZh ? "(自)" : "(auto)") : ""}`;
         defSummaryLeft.innerHTML = isZh
-            ? `<strong style="color:#c9d1d9;">⚙️ 手动默认参数</strong>（2P/3P 与手填 1P 继承）：掉落率 <span style="color:#e6edf3;">+${effDefRate}</span> · 数量 <span style="color:#3fb950;">+${effDefQty}</span> · 稀有 <span style="color:#e6edf3;">+${effDefRare}</span> · 消耗品 <span style="color:#bc8cff;">${consTag}</span>`
-            : `<strong style="color:#c9d1d9;">⚙️ Manual Defaults</strong> (for 2P/3P & manual 1P): Rate <span style="color:#e6edf3;">+${effDefRate}</span> · Qty <span style="color:#3fb950;">+${effDefQty}</span> · Rare <span style="color:#e6edf3;">+${effDefRare}</span> · Cons <span style="color:#bc8cff;">${consTag}</span>`;
+            ? `<strong style="color:#c9d1d9;">手动默认参数</strong>（2P/3P 与手填 1P 继承）：掉落率 <span style="color:#e6edf3;">+${effDefRate}</span> · 数量 <span style="color:#3fb950;">+${effDefQty}</span> · 稀有 <span style="color:#e6edf3;">+${effDefRare}</span> · 消耗品 <span style="color:#bc8cff;">${consTag}</span>`
+            : `<strong style="color:#c9d1d9;">Manual Defaults</strong> (for 2P/3P & manual 1P): Rate <span style="color:#e6edf3;">+${effDefRate}</span> · Qty <span style="color:#3fb950;">+${effDefQty}</span> · Rare <span style="color:#e6edf3;">+${effDefRare}</span> · Cons <span style="color:#bc8cff;">${consTag}</span>`;
 
         const defBtnGroup = document.createElement("div");
         defBtnGroup.style.cssText = "display:inline-flex;align-items:center;gap:6px;";
@@ -911,8 +983,8 @@
         const clearAllBtn = document.createElement("button");
         clearAllBtn.type = "button";
         clearAllBtn.textContent = combatEphUiState.clearConfirmPending
-            ? (isZh ? "⚠️ 确认清空全部 EPH？" : "Confirm Clear?")
-            : (isZh ? "🧹 清空 EPH" : "Clear EPH");
+            ? (isZh ? "确认清空全部 EPH？" : "Confirm Clear?")
+            : (isZh ? "清空 EPH" : "Clear EPH");
         clearAllBtn.style.cssText = combatEphUiState.clearConfirmPending
             ? "padding:2px 8px;border-radius:4px;border:1px solid #f85149;background:rgba(248,81,73,0.28);color:#fff;cursor:pointer;font-size:11px;font-weight:700;"
             : "padding:2px 8px;border-radius:4px;border:1px solid rgba(248,81,73,0.35);background:rgba(248,81,73,0.10);color:#ff9492;cursor:pointer;font-size:11px;";
@@ -978,7 +1050,7 @@
                 },
                 host,
                 showImportDrinks: true,
-                titleHtml: `<div style="font-weight:600;font-size:11px;color:#c9d1d9;">🍖 ${isZh ? "默认战斗消耗品" : "Default Combat Consumables"}</div>`,
+                titleHtml: `<div style="display:inline-flex;align-items:center;gap:4px;font-weight:600;font-size:11px;color:#c9d1d9;">${itemIconHtml("/items/spaceberry_cake", 13)}<span>${isZh ? "默认战斗消耗品" : "Default Combat Consumables"}</span></div>`,
             }));
             defaultsBox.appendChild(innerConsWrap);
         }
@@ -992,14 +1064,15 @@
 
         const viewSeg = document.createElement("div");
         viewSeg.className = "ict-seg";
-        for (const [vKey, vLabel] of [
-            ["zones", isZh ? `🗺️ 地图与 EPH 配置 (${activeZoneCount}/${zones.length})` : `🗺️ Zones (${activeZoneCount}/${zones.length})`],
-            ["drops", isZh ? `📦 已接入掉落工时汇总 (${activeDrops.length})` : `📦 Drop Pricing (${activeDrops.length})`],
+        for (const [vKey, vIconHtml, vLabel] of [
+            ["zones", skillIconHtml("combat", 13), isZh ? `地图与 EPH 配置 (${activeZoneCount}/${zones.length})` : `Zones (${activeZoneCount}/${zones.length})`],
+            ["drops", itemIconHtml("/items/large_treasure_chest", 13), isZh ? `已接入掉落工时汇总 (${activeDrops.length})` : `Drop Pricing (${activeDrops.length})`],
         ]) {
             const vb = document.createElement("button");
             vb.type = "button";
             vb.className = `ict-seg-btn${combatEphUiState.activeView === vKey ? " is-active" : ""}`;
-            vb.textContent = vLabel;
+            vb.style.cssText = "display:inline-flex;align-items:center;gap:4px;";
+            vb.innerHTML = `${vIconHtml}<span>${escapeRcHtml(vLabel)}</span>`;
             vb.addEventListener("click", () => {
                 combatEphUiState.activeView = vKey;
                 combatEphUiState.clearConfirmPending = false;
@@ -1035,14 +1108,15 @@
 
             const scopeSeg = document.createElement("div");
             scopeSeg.className = "ict-seg";
-            for (const [sKey, sLabel] of [
-                ["all", isZh ? `🌍 星球分组 (${planetGroups.length} 组)` : `Planets (${planetGroups.length})`],
-                ["active", isZh ? `✅ 仅已配置 (${activeZoneCount})` : `Active (${activeZoneCount})`],
+            for (const [sKey, sIconHtml, sLabel] of [
+                ["all", itemIconHtml("/items/star_fragment", 12), isZh ? `星球分组 (${planetGroups.length} 组)` : `Planets (${planetGroups.length})`],
+                ["active", "", isZh ? `仅已配置 (${activeZoneCount})` : `Active (${activeZoneCount})`],
             ]) {
                 const sb = document.createElement("button");
                 sb.type = "button";
                 sb.className = `ict-seg-btn${combatEphUiState.zoneScope === sKey ? " is-active" : ""}`;
-                sb.textContent = sLabel;
+                sb.style.cssText = "display:inline-flex;align-items:center;gap:4px;";
+                sb.innerHTML = `${sIconHtml}<span>${escapeRcHtml(sLabel)}</span>`;
                 sb.addEventListener("click", () => {
                     combatEphUiState.zoneScope = sKey;
                     if (sKey === "active") {
@@ -1084,8 +1158,8 @@
             const partyToggleBtn = document.createElement("button");
             partyToggleBtn.type = "button";
             partyToggleBtn.textContent = combatEphUiState.showAllPartyRows
-                ? (isZh ? "👥 仅显已填 2P/3P" : "Hide Empty 2P/3P")
-                : (isZh ? "👥 展开全部 2P/3P" : "Show All 2P/3P");
+                ? (isZh ? "仅显已填 2P/3P" : "Hide Empty 2P/3P")
+                : (isZh ? "展开全部 2P/3P" : "Show All 2P/3P");
             partyToggleBtn.style.cssText = `padding:4px 8px;border-radius:5px;cursor:pointer;font-size:11px;border:1px solid ${combatEphUiState.showAllPartyRows ? "rgba(240,180,41,0.5)" : "rgba(255,255,255,0.14)"};background:${combatEphUiState.showAllPartyRows ? "rgba(240,180,41,0.14)" : "#10131f"};color:${combatEphUiState.showAllPartyRows ? "#f0b429" : "#9aa4bf"};`;
             partyToggleBtn.addEventListener("click", () => {
                 combatEphUiState.showAllPartyRows = !combatEphUiState.showAllPartyRows;
@@ -1103,8 +1177,8 @@
                 const allExpanded = count > 0 && currentExpandablePlanetHrids.every((h) => combatEphUiState.expandedPlanets.has(h));
                 expandAllBtn.disabled = count === 0;
                 expandAllBtn.textContent = allExpanded
-                    ? (isZh ? "📁 折叠全部" : "Collapse All")
-                    : (isZh ? "📂 展开全部" : "Expand All");
+                    ? (isZh ? "折叠全部" : "Collapse All")
+                    : (isZh ? "展开全部" : "Expand All");
                 expandAllBtn.title = isZh ? "展开或折叠所有星球下的单刷怪物列表" : "Expand or collapse all planet monster lists";
                 expandAllBtn.style.cssText = `padding:4px 8px;border-radius:5px;cursor:${count === 0 ? "not-allowed" : "pointer"};font-size:11px;border:1px solid ${allExpanded ? "rgba(88,166,255,0.5)" : "rgba(255,255,255,0.14)"};background:${allExpanded ? "rgba(88,166,255,0.16)" : "#10131f"};color:${count === 0 ? "#6e7681" : (allExpanded ? "#79b8ff" : "#c9d1d9")};`;
             }
@@ -1129,7 +1203,7 @@
                 box.style.cssText = "padding:7px 9px;border-radius:6px;background:#10131f;border:1px solid rgba(188,140,255,0.35);";
                 const hdr = document.createElement("div");
                 hdr.style.cssText = "display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:6px;";
-                hdr.innerHTML = `<span style="font-weight:600;font-size:11px;color:#d2a8ff;">🍖 ${escapeRcHtml(titleText)}</span>`;
+                hdr.innerHTML = `<span style="display:inline-flex;align-items:center;gap:4px;font-weight:600;font-size:11px;color:#d2a8ff;">${itemIconHtml("/items/spaceberry_cake", 13)}<span>${escapeRcHtml(titleText)}</span></span>`;
                 const btns = document.createElement("div");
                 btns.style.cssText = "display:inline-flex;gap:6px;";
                 const resetBtn = document.createElement("button");
@@ -1212,8 +1286,8 @@
                 const dot = document.createElement("span");
                 dot.style.cssText = `width:7px;height:7px;border-radius:50%;flex-shrink:0;background:${isAnyActive ? "#3fb950" : "rgba(255,255,255,0.22)"};`;
                 const zNameEl = document.createElement("span");
-                zNameEl.style.cssText = `font-weight:${z.isMainPlanet ? "700" : "600"};font-size:12px;color:${isAnyActive ? "#e6edf3" : "#c9d1d9"};white-space:nowrap;`;
-                zNameEl.textContent = z.isMainPlanet ? `🌍 ${z.displayName}` : (isChild ? `👾 ${z.displayName}` : z.displayName);
+                zNameEl.style.cssText = `display:inline-flex;align-items:center;gap:5px;font-weight:${z.isMainPlanet ? "700" : "600"};font-size:12px;color:${isAnyActive ? "#e6edf3" : "#c9d1d9"};white-space:nowrap;`;
+                zNameEl.innerHTML = `${getCombatZoneIconHtml(z.hrid, z.action, z.isMainPlanet ? 16 : 15)}<span>${escapeRcHtml(z.displayName)}</span>`;
                 zNameEl.title = z.name && z.name !== z.displayName ? `${z.displayName} (${z.name})` : z.displayName;
                 hdrLeft.append(dot, zNameEl);
 
@@ -1264,7 +1338,7 @@
                         const pStatusTag = has2p && has3p ? "2P·3P✓" : (has2p ? "2P✓" : (has3p ? "3P✓" : "2P/3P"));
                         const pBtn = document.createElement("button");
                         pBtn.type = "button";
-                        pBtn.textContent = `👥 ${pStatusTag}${isPartyExpanded && !has2p && !has3p && !combatEphUiState.showAllPartyRows ? " ▴" : ""}`;
+                        pBtn.textContent = `${pStatusTag}${isPartyExpanded && !has2p && !has3p && !combatEphUiState.showAllPartyRows ? " ▴" : ""}`;
                         pBtn.title = isZh ? "展开或收起手动 2P / 3P 组队槽位" : "Toggle manual 2P/3P party slots";
                         pBtn.style.cssText = `padding:2px 7px;border-radius:4px;cursor:pointer;font-size:10px;font-weight:600;border:1px solid ${has2p || has3p ? "rgba(240,180,41,0.5)" : "rgba(255,255,255,0.14)"};background:${has2p || has3p ? "rgba(240,180,41,0.14)" : "#10131f"};color:${has2p || has3p ? "#f0b429" : "#9aa4bf"};`;
                         pBtn.addEventListener("click", () => {
@@ -1280,12 +1354,12 @@
 
                     const oneSimBtn = document.createElement("button");
                     oneSimBtn.type = "button";
-                    oneSimBtn.textContent = maxSimTier > 0 ? `⚡ T0–T${maxSimTier}` : "⚡";
+                    oneSimBtn.innerHTML = `${skillIconHtml("combat", 12)}<span>${maxSimTier > 0 ? `T0–T${maxSimTier}` : (isZh ? "模拟" : "Sim")}</span>`;
                     oneSimBtn.disabled = combatSimRunState.running;
                     oneSimBtn.title = isZh
                         ? `同时模拟 ${z.displayName} 1P 的 T0–T${maxSimTier}（对比所选 ${selectedSourceSet.size} 套配装并写入，绝不改动 2P/3P）`
                         : `Simulate 1P T0-T${maxSimTier}`;
-                    oneSimBtn.style.cssText = `padding:2px 8px;border-radius:4px;cursor:${combatSimRunState.running ? "not-allowed" : "pointer"};font-size:10px;font-weight:700;white-space:nowrap;border:1px solid rgba(88,166,255,0.45);background:rgba(88,166,255,0.14);color:${combatSimRunState.running ? "#6e7681" : "#79b8ff"};`;
+                    oneSimBtn.style.cssText = `display:inline-flex;align-items:center;gap:3px;padding:2px 7px;border-radius:4px;cursor:${combatSimRunState.running ? "not-allowed" : "pointer"};font-size:10px;font-weight:700;white-space:nowrap;border:1px solid rgba(88,166,255,0.45);background:rgba(88,166,255,0.14);color:${combatSimRunState.running ? "#6e7681" : "#79b8ff"};`;
                     oneSimBtn.addEventListener("click", () => {
                         if (combatSimRunState.running) return;
                         (async () => {
@@ -1392,11 +1466,11 @@
                     const isExpanded1 = combatEphUiState.expandedConsumableKey === expandKey1;
                     const consBtn = document.createElement("button");
                     consBtn.type = "button";
-                    consBtn.textContent = hasCustomCons
-                        ? (effConsSec > 0 ? `🍖 +${formatAutoDuration(effConsSec)}` : (isZh ? "🍖 无" : "🍖 0"))
+                    consBtn.innerHTML = hasCustomCons
+                        ? `${itemIconHtml("/items/spaceberry_cake", 12)} <span>${effConsSec > 0 ? `+${formatAutoDuration(effConsSec)}` : (isZh ? "无" : "0")}</span>`
                         : (isZh ? "全局" : "Global");
                     consBtn.title = isZh ? `配置 ${z.displayName} 1P T${activeTier} 独立消耗品` : "Override consumables for this tier";
-                    consBtn.style.cssText = `padding:2px 6px;border-radius:4px;cursor:pointer;font-size:10px;border:1px solid ${hasCustomCons || isExpanded1 ? "rgba(188,140,255,0.55)" : "rgba(255,255,255,0.14)"};background:${hasCustomCons || isExpanded1 ? "rgba(188,140,255,0.16)" : "#10131f"};color:${hasCustomCons || isExpanded1 ? "#d2a8ff" : "#9aa4bf"};`;
+                    consBtn.style.cssText = `display:inline-flex;align-items:center;gap:3px;padding:2px 6px;border-radius:4px;cursor:pointer;font-size:10px;border:1px solid ${hasCustomCons || isExpanded1 ? "rgba(188,140,255,0.55)" : "rgba(255,255,255,0.14)"};background:${hasCustomCons || isExpanded1 ? "rgba(188,140,255,0.16)" : "#10131f"};color:${hasCustomCons || isExpanded1 ? "#d2a8ff" : "#9aa4bf"};`;
                     consBtn.addEventListener("click", () => {
                         combatEphUiState.expandedConsumableKey = isExpanded1 ? "" : expandKey1;
                         renderCombatEphSubPanel(host);
@@ -1420,11 +1494,11 @@
                         simChip.title = detailTip;
                         if (tCfg.simMeta.allUnsafe) {
                             simChip.style.cssText = "font-size:10px;color:#f85149;white-space:nowrap;";
-                            simChip.textContent = `⚠️ T${activeTier} 超死亡`;
+                            simChip.textContent = `T${activeTier} 超死亡`;
                         } else {
                             const multiTxt = tCfg.simMeta.comparedCount > 1 ? ` (${tCfg.simMeta.comparedCount}选1)` : "";
-                            simChip.style.cssText = "font-size:10px;color:#79b8ff;white-space:nowrap;";
-                            simChip.textContent = `🤖 ${tCfg.simMeta.loadoutName}${multiTxt}`;
+                            simChip.style.cssText = "display:inline-flex;align-items:center;gap:3px;font-size:10px;color:#79b8ff;white-space:nowrap;";
+                            simChip.innerHTML = `${skillIconHtml("combat", 12)}<span>${escapeRcHtml(tCfg.simMeta.loadoutName + multiTxt)}</span>`;
                         }
                         p1Row.appendChild(simChip);
                     }
@@ -1531,10 +1605,10 @@
                             const pIsExpanded = combatEphUiState.expandedConsumableKey === pExpandKey;
                             const pConsBtn = document.createElement("button");
                             pConsBtn.type = "button";
-                            pConsBtn.textContent = pHasCustomCons
-                                ? (pEffConsSec > 0 ? `🍖 +${formatAutoDuration(pEffConsSec)}` : (isZh ? "🍖 无" : "🍖 0"))
+                            pConsBtn.innerHTML = pHasCustomCons
+                                ? `${itemIconHtml("/items/spaceberry_cake", 12)} <span>${pEffConsSec > 0 ? `+${formatAutoDuration(pEffConsSec)}` : (isZh ? "无" : "0")}</span>`
                                 : (isZh ? "全局" : "Global");
-                            pConsBtn.style.cssText = `padding:2px 6px;border-radius:4px;cursor:pointer;font-size:10px;border:1px solid ${pHasCustomCons || pIsExpanded ? "rgba(188,140,255,0.55)" : "rgba(255,255,255,0.14)"};background:${pHasCustomCons || pIsExpanded ? "rgba(188,140,255,0.16)" : "#10131f"};color:${pHasCustomCons || pIsExpanded ? "#d2a8ff" : "#8b949e"};`;
+                            pConsBtn.style.cssText = `display:inline-flex;align-items:center;gap:3px;padding:2px 6px;border-radius:4px;cursor:pointer;font-size:10px;border:1px solid ${pHasCustomCons || pIsExpanded ? "rgba(188,140,255,0.55)" : "rgba(255,255,255,0.14)"};background:${pHasCustomCons || pIsExpanded ? "rgba(188,140,255,0.16)" : "#10131f"};color:${pHasCustomCons || pIsExpanded ? "#d2a8ff" : "#8b949e"};`;
                             pConsBtn.addEventListener("click", () => {
                                 combatEphUiState.expandedConsumableKey = pIsExpanded ? "" : pExpandKey;
                                 renderCombatEphSubPanel(host);
@@ -1790,7 +1864,7 @@
                 const empty = document.createElement("div");
                 empty.style.cssText = "color:#8b949e;font-size:11px;padding:18px;text-align:center;";
                 empty.textContent = isZh
-                    ? "尚未配置任何地图的 EPH。切回「🗺️ 地图与 EPH 配置」运行自动模拟或填写 EPH 即可生成。"
+                    ? "尚未配置任何地图的 EPH。切回「地图与 EPH 配置」运行自动模拟或填写 EPH 即可生成。"
                     : "No zone EPH configured yet. Switch to Zones tab to run simulation or enter EPH.";
                 targetWrap.appendChild(empty);
             } else if (filteredDrops.length === 0) {

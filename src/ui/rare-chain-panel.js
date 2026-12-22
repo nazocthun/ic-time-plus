@@ -547,8 +547,8 @@
         header.style.cssText = "flex-shrink:0;display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:12px 16px;background:#161b2e;border-bottom:1px solid rgba(255,255,255,0.12);";
         const titleBox = document.createElement("div");
         const headerTitle = isFarm
-            ? `⚔️ ${isZh ? "战斗专刷" : "Combat Farm"}：${escapeRcHtml(srcName)} (${fmtRcNum(farmMeta.eph, 0)} EPH${farmMeta.loadoutName ? ` · ${escapeRcHtml(farmMeta.loadoutName)}` : ""}) → ${want} ${isZh ? "个" : "×"} ${escapeRcHtml(targetName)}`
-            : `🔎 ${escapeRcHtml(srcName)} → ${want} ${isZh ? "个" : "×"} ${escapeRcHtml(targetName)}`;
+            ? `${getCombatZoneIconHtml(row.hrid, null, 16)} ${isZh ? "战斗专刷" : "Combat Farm"}：${escapeRcHtml(srcName)} (${fmtRcNum(farmMeta.eph, 0)} EPH${farmMeta.loadoutName ? ` · ${escapeRcHtml(farmMeta.loadoutName)}` : ""}) → ${want} ${isZh ? "个" : "×"} ${itemIconHtml(targetHrid, 15)} ${escapeRcHtml(targetName)}`
+            : `${itemIconHtml(row.hrid, 16)} ${escapeRcHtml(srcName)} → ${want} ${isZh ? "个" : "×"} ${itemIconHtml(targetHrid, 16)} ${escapeRcHtml(targetName)}`;
         titleBox.innerHTML = `
             <div style="font-size:14px;font-weight:800;color:#fff;">${headerTitle}</div>
             <div style="font-size:11px;color:#9aa4bf;margin-top:3px;">
@@ -620,7 +620,7 @@
         // Section 1: 4-Part Formula Summary
         const sec1 = document.createElement("div");
         sec1.style.cssText = "flex-shrink:0;background:#161b2e;border:1px solid rgba(255,255,255,0.10);border-radius:8px;padding:10px 12px;";
-        sec1.innerHTML = `<div style="font-weight:700;margin-bottom:6px;color:#fff;">🧮 ${isZh ? "一、总工时汇总公式" : "1. Total Time Formula"}</div>`;
+        sec1.innerHTML = `<div style="display:flex;align-items:center;gap:5px;font-weight:700;margin-bottom:6px;color:#fff;">${skillIconHtml("alchemy", 15)}<span>${isZh ? "一、总工时汇总公式" : "1. Total Time Formula"}</span></div>`;
         const fTable = document.createElement("table");
         fTable.style.cssText = "width:100%;border-collapse:collapse;font-size:11px;";
         const consSummaryText = isFarm && farmMeta.consumables.length > 0
@@ -699,7 +699,7 @@
             const totalAttach = row.needed * row.attachTargetPerUnit;
             const sharePct = (100 * row.attachTargetPerUnit) / Math.max(row.effectiveTargetPerUnit, 1e-12);
             fRows.push([
-                isZh ? "✨ 生产附带产出" : "✨ Production Rare Drops",
+                isZh ? "生产附带产出" : "Production Rare Drops",
                 isZh
                     ? `每件原料：转化 ${fmtRcNum(row.transmuteTargetPerUnit, 5)} + 附带 ${fmtRcNum(row.attachTargetPerUnit, 5)} = ${fmtRcNum(row.effectiveTargetPerUnit, 5)}（本次附带 ${fmtRcNum(totalAttach, 3)} 个）`
                     : `Per source: transmute ${fmtRcNum(row.transmuteTargetPerUnit, 5)} + attached ${fmtRcNum(row.attachTargetPerUnit, 5)} = ${fmtRcNum(row.effectiveTargetPerUnit, 5)} (${fmtRcNum(totalAttach, 3)} total)`,
@@ -725,7 +725,7 @@
         const sec2 = document.createElement("div");
         sec2.style.cssText = "flex-shrink:0;background:#161b2e;border:1px solid rgba(255,255,255,0.10);border-radius:8px;padding:10px 12px;";
         if (isFarm) {
-            sec2.innerHTML = `<div style="font-weight:700;margin-bottom:6px;color:#fff;">⚔️ ${isZh ? `二、该图每小时宝箱与直掉宝石贡献拆解（${escapeRcHtml(srcName)}）` : `2. Hourly Chest & Direct Gem Contributions (${escapeRcHtml(srcName)})`}</div><div style="font-size:11px;color:#9aa4bf;margin-bottom:6px;">${isZh ? `合计 ${fmtRcNum(farmMeta.targetPerHour, 4)} ${escapeRcHtml(targetName)}/小时 → 获取 ${want} 个需挂机 ${fmtRcNum(row.needed, 2)} 小时` : `Total ${fmtRcNum(farmMeta.targetPerHour, 4)} ${escapeRcHtml(targetName)}/h → ${fmtRcNum(row.needed, 2)}h needed for ${want}`}</div>`;
+            sec2.innerHTML = `<div style="display:flex;align-items:center;gap:5px;font-weight:700;margin-bottom:6px;color:#fff;">${getCombatZoneIconHtml(row.hrid, null, 15)}<span>${isZh ? `二、该图每小时宝箱与直掉宝石贡献拆解（${escapeRcHtml(srcName)}）` : `2. Hourly Chest & Direct Gem Contributions (${escapeRcHtml(srcName)})`}</span></div><div style="font-size:11px;color:#9aa4bf;margin-bottom:6px;">${isZh ? `合计 ${fmtRcNum(farmMeta.targetPerHour, 4)} ${escapeRcHtml(targetName)}/小时 → 获取 ${want} 个需挂机 ${fmtRcNum(row.needed, 2)} 小时` : `Total ${fmtRcNum(farmMeta.targetPerHour, 4)} ${escapeRcHtml(targetName)}/h → ${fmtRcNum(row.needed, 2)}h needed for ${want}`}</div>`;
             const cTable = document.createElement("table");
             cTable.style.cssText = "width:100%;border-collapse:collapse;font-size:11px;";
             cTable.innerHTML = `<thead><tr style="color:#9aa4bf;border-bottom:1px solid rgba(255,255,255,0.1);"><th style="text-align:left;padding:4px;">${isZh ? "掉落物品" : "Drop Item"}</th><th style="text-align:right;padding:4px;">${isZh ? "每小时掉落" : "Drops/h"}</th><th style="text-align:right;padding:4px;">${isZh ? `单件期望${escapeRcHtml(targetName)}` : "Target/ea"}</th><th style="text-align:right;padding:4px;">${isZh ? `每小时${escapeRcHtml(targetName)}贡献` : "Target/h"}</th><th style="text-align:right;padding:4px;">${isZh ? "贡献占比" : "Share"}</th></tr></thead>`;
@@ -743,7 +743,7 @@
             cTable.appendChild(cBody);
             sec2.appendChild(cTable);
         } else {
-            sec2.innerHTML = `<div style="font-weight:700;margin-bottom:6px;color:#fff;">🌲 ${isZh ? `二、上游原料全链路工时拆解（${escapeRcHtml(srcName)} × ${fmtRcNum(row.needed, 2)}）` : `2. Full Upstream Cost Tree (${escapeRcHtml(srcName)} × ${fmtRcNum(row.needed, 2)})`}</div><div style="font-size:11px;color:#9aa4bf;margin-bottom:6px;">${isZh ? "点击节点可展开或收起子原料；宝石/太阳石节点下方附带贤者之石单价锚点以便追根溯源。" : "Click any node to expand/collapse sub-ingredients."}</div>`;
+            sec2.innerHTML = `<div style="display:flex;align-items:center;gap:5px;font-weight:700;margin-bottom:6px;color:#fff;">${itemIconHtml(row.hrid, 15)}<span>${isZh ? `二、上游原料全链路工时拆解（${escapeRcHtml(srcName)} × ${fmtRcNum(row.needed, 2)}）` : `2. Full Upstream Cost Tree (${escapeRcHtml(srcName)} × ${fmtRcNum(row.needed, 2)})`}</span></div><div style="font-size:11px;color:#9aa4bf;margin-bottom:6px;">${isZh ? "点击节点可展开或收起子原料；宝石/太阳石节点下方附带贤者之石单价锚点以便追根溯源。" : "Click any node to expand/collapse sub-ingredients."}</div>`;
             sec2.appendChild(renderUpstreamCostTreeNode(row.hrid, row.needed, 0, new Set(), false));
         }
         body.appendChild(sec2);
@@ -752,7 +752,7 @@
         if (explained && Array.isArray(explained.stages) && explained.stages.length > 0) {
             const sec3 = document.createElement("div");
             sec3.style.cssText = "flex-shrink:0;background:#161b2e;border:1px solid rgba(255,255,255,0.10);border-radius:8px;padding:10px 12px;";
-            sec3.innerHTML = `<div style="font-weight:700;margin-bottom:4px;color:#fff;">⚗️ ${isZh ? `三、转化马尔可夫链逐阶段拆解（单件 ${escapeRcHtml(srcName)} 期望产出 ${fmtRcNum(u.expectedTarget, 5)} ${escapeRcHtml(targetName)}）` : `3. Markov Transmutation Stages (yield ${fmtRcNum(u.expectedTarget, 5)}/in)`}</div><div style="font-size:11px;color:#9aa4bf;margin-bottom:6px;">${isZh ? `投入 ${fmtRcNum(row.needed, 2)} 个 ${escapeRcHtml(srcName)} 后，在当前循环策略下每个中间态的总经过量与直出目标贡献如下：` : `Total visits and target yield across each active state in the recycle loop:`}</div>`;
+            sec3.innerHTML = `<div style="display:flex;align-items:center;gap:5px;font-weight:700;margin-bottom:4px;color:#fff;">${skillIconHtml("alchemy", 15)}<span>${isZh ? `三、转化马尔可夫链逐阶段拆解（单件 ${escapeRcHtml(srcName)} 期望产出 ${fmtRcNum(u.expectedTarget, 5)} ${escapeRcHtml(targetName)}）` : `3. Markov Transmutation Stages (yield ${fmtRcNum(u.expectedTarget, 5)}/in)`}</span></div><div style="font-size:11px;color:#9aa4bf;margin-bottom:6px;">${isZh ? `投入 ${fmtRcNum(row.needed, 2)} 个 ${escapeRcHtml(srcName)} 后，在当前循环策略下每个中间态的总经过量与直出目标贡献如下：` : `Total visits and target yield across each active state in the recycle loop:`}</div>`;
 
             const mTableWrap = document.createElement("div");
             mTableWrap.style.cssText = "width:100%;overflow-x:auto;overflow-y:visible;";
@@ -805,8 +805,8 @@
             const sec4 = document.createElement("div");
             sec4.style.cssText = "flex-shrink:0;background:#161b2e;border:1px solid rgba(255,255,255,0.10);border-radius:8px;padding:10px 12px;";
             const totalBypVal = bypList.reduce((acc, x) => acc + (x.valSec || 0), 0);
-            sec4.innerHTML = `<div style="font-weight:700;margin-bottom:4px;color:#fff;">🎁 ${isZh ? "四、伴生副产物期望（未从总工时中扣除，仅供参考）" : "4. Expected Byproducts (Not deducted from total time)"}</div>` +
-                bypList.slice(0, 12).map((x) => `<span style="display:inline-block;margin:2px 10px 2px 0;font-size:11px;color:#c9d1d9;">${escapeRcHtml(getSafePanelItemName(x.h))}: <strong style="color:#aff5b4;">${fmtRcNum(x.qty, 2)}</strong>${x.valSec !== null ? ` <span style="color:#9aa4bf;">(≈${formatAutoDuration(x.valSec)})</span>` : ""}</span>`).join("") +
+            sec4.innerHTML = `<div style="display:flex;align-items:center;gap:5px;font-weight:700;margin-bottom:4px;color:#fff;">${itemIconHtml("/items/purples_gift", 15)}<span>${isZh ? "四、伴生副产物期望（未从总工时中扣除，仅供参考）" : "4. Expected Byproducts (Not deducted from total time)"}</span></div>` +
+                bypList.slice(0, 12).map((x) => `<span style="display:inline-flex;align-items:center;gap:3px;margin:2px 10px 2px 0;font-size:11px;color:#c9d1d9;">${itemIconHtml(x.h, 13)}${escapeRcHtml(getSafePanelItemName(x.h))}: <strong style="color:#aff5b4;">${fmtRcNum(x.qty, 2)}</strong>${x.valSec !== null ? ` <span style="color:#9aa4bf;">(≈${formatAutoDuration(x.valSec)})</span>` : ""}</span>`).join("") +
                 (totalBypVal > 0 && row.timeTier === 0
                     ? `<div style="font-size:11px;color:#9aa4bf;margin-top:6px;">${isZh ? `可计价副产物参考总值：${formatAutoDuration(totalBypVal)} · 若扣除副产物后净工时约 ${formatAutoDuration(Math.max(0, row.totalTime - totalBypVal))}（单件 ${formatAutoDuration(Math.max(0, row.totalTime - totalBypVal) / want)}）` : `Priced byproducts ref: ${formatAutoDuration(totalBypVal)} · Net ref: ${formatAutoDuration(Math.max(0, row.totalTime - totalBypVal))}`}</div>`
                     : "");
@@ -924,8 +924,9 @@
             const btn = document.createElement("button");
             const active = item.id === def.id;
             btn.type = "button";
-            btn.textContent = `${item.icon} ${isZh ? item.labelZh : item.labelEn}`;
-            btn.style.cssText = `padding:4px 9px;border-radius:999px;cursor:pointer;font-size:12px;border:1px solid ${active ? "#58a6ff" : "rgba(255,255,255,0.16)"};background:${active ? "rgba(88,166,255,0.22)" : "#1c2033"};color:${active ? "#fff" : "#c9d1d9"};font-weight:${active ? "700" : "400"};`;
+            const targetIcon = item.targets?.[0] ? itemIconHtml(item.targets[0], 15) : skillIconHtml("alchemy", 14);
+            btn.innerHTML = `${targetIcon}<span>${escapeRcHtml(isZh ? item.labelZh : item.labelEn)}</span>`;
+            btn.style.cssText = `display:inline-flex;align-items:center;gap:4px;padding:4px 9px;border-radius:999px;cursor:pointer;font-size:12px;border:1px solid ${active ? "#58a6ff" : "rgba(255,255,255,0.16)"};background:${active ? "rgba(88,166,255,0.22)" : "#1c2033"};color:${active ? "#fff" : "#c9d1d9"};font-weight:${active ? "700" : "400"};`;
             btn.addEventListener("click", () => {
                 rareChainUiState.chainId = item.id;
                 rareChainUiState.showAllFwdSources = false;
@@ -944,21 +945,22 @@
         topRow.style.cssText = "display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;";
 
         const infoDiv = document.createElement("div");
-        infoDiv.innerHTML = `<div style="font-weight:700;font-size:13px;">${def.icon} ${escapeRcHtml(getSafePanelItemName(topo.targets[0]))}</div><div style="color:#9aa4bf;font-size:11px;margin-top:2px;">${escapeRcHtml(isZh ? def.descZh : def.descEn)}</div>`;
+        const activeTargetIcon = topo.targets[0] ? itemIconHtml(topo.targets[0], 17) : skillIconHtml("alchemy", 16);
+        infoDiv.innerHTML = `<div style="display:flex;align-items:center;gap:6px;font-weight:700;font-size:13px;">${activeTargetIcon}<span>${escapeRcHtml(getSafePanelItemName(topo.targets[0]))}</span></div><div style="color:#9aa4bf;font-size:11px;margin-top:2px;">${escapeRcHtml(isZh ? def.descZh : def.descEn)}</div>`;
         topRow.appendChild(infoDiv);
 
         // Mode buttons
         const modeWrap = document.createElement("div");
         modeWrap.style.cssText = "display:inline-flex;background:#10131f;border-radius:6px;padding:2px;gap:2px;border:1px solid rgba(255,255,255,0.10);";
-        for (const [mKey, mLabel] of [
-            ["forward", isZh ? "📦 背包清仓产出" : "Bag Yield"],
-            ["reverse", isZh ? "🎯 最省工时路线" : "Best Route"],
+        for (const [mKey, mIconHtml, mLabel] of [
+            ["forward", itemIconHtml("/items/large_artisans_crate", 13), isZh ? "背包清仓产出" : "Bag Yield"],
+            ["reverse", skillIconHtml("alchemy", 13), isZh ? "最省工时路线" : "Best Route"],
         ]) {
             const mb = document.createElement("button");
             mb.type = "button";
             const isAct = rareChainUiState.mode === mKey;
-            mb.textContent = mLabel;
-            mb.style.cssText = `padding:4px 10px;border:none;border-radius:5px;cursor:pointer;font-size:12px;font-weight:600;background:${isAct ? "#58a6ff" : "transparent"};color:${isAct ? "#0d1117" : "#9aa4bf"};`;
+            mb.innerHTML = `${mIconHtml}<span>${escapeRcHtml(mLabel)}</span>`;
+            mb.style.cssText = `display:inline-flex;align-items:center;gap:4px;padding:4px 10px;border:none;border-radius:5px;cursor:pointer;font-size:12px;font-weight:600;background:${isAct ? "#58a6ff" : "transparent"};color:${isAct ? "#0d1117" : "#9aa4bf"};`;
             mb.addEventListener("click", () => {
                 rareChainUiState.mode = mKey;
                 renderRareChainSubPanel(host);
@@ -1073,7 +1075,7 @@
 
         const refreshBtn = document.createElement("button");
         refreshBtn.type = "button";
-        refreshBtn.textContent = isZh ? "🔄 同步实时背包" : "Sync Bag";
+        refreshBtn.textContent = isZh ? "同步实时背包" : "Sync Bag";
         refreshBtn.style.cssText = "padding:3px 8px;border-radius:5px;border:1px solid rgba(88,166,255,0.4);background:rgba(88,166,255,0.12);color:#79b8ff;cursor:pointer;font-size:11px;";
         refreshBtn.addEventListener("click", () => {
             rareChainUiState.manualInventoryOverrides = {};
@@ -1096,8 +1098,8 @@
         const recTitle = document.createElement("div");
         recTitle.style.cssText = "font-size:11px;color:#9aa4bf;";
         recTitle.innerHTML = isZh
-            ? `<strong style="color:#c9d1d9;">🔄 循环策略</strong>：目标 <strong style="color:#f0b429;">${getSafePanelItemName(topo.targets[0])}</strong> · 继续转化 <strong style="color:#aff5b4;">${activeInterCount}</strong> 项 / 保留副产 <strong style="color:#c9d1d9;">${keptInterCount}</strong> 项${hasCustomRecycle ? ' <span style="color:#79b8ff;">(已自定义)</span>' : ""}`
-            : `<strong style="color:#c9d1d9;">🔄 Recycle Policy</strong>: Target <strong style="color:#f0b429;">${getSafePanelItemName(topo.targets[0])}</strong> · Continue <strong style="color:#aff5b4;">${activeInterCount}</strong> / Keep <strong style="color:#c9d1d9;">${keptInterCount}</strong>${hasCustomRecycle ? ' <span style="color:#79b8ff;">(Custom)</span>' : ""}`;
+            ? `<strong style="color:#c9d1d9;">循环策略</strong>：目标 <strong style="color:#f0b429;">${getSafePanelItemName(topo.targets[0])}</strong> · 继续转化 <strong style="color:#aff5b4;">${activeInterCount}</strong> 项 / 保留副产 <strong style="color:#c9d1d9;">${keptInterCount}</strong> 项${hasCustomRecycle ? ' <span style="color:#79b8ff;">(已自定义)</span>' : ""}`
+            : `<strong style="color:#c9d1d9;">Recycle Policy</strong>: Target <strong style="color:#f0b429;">${getSafePanelItemName(topo.targets[0])}</strong> · Continue <strong style="color:#aff5b4;">${activeInterCount}</strong> / Keep <strong style="color:#c9d1d9;">${keptInterCount}</strong>${hasCustomRecycle ? ' <span style="color:#79b8ff;">(Custom)</span>' : ""}`;
 
         const recToggleBtn = document.createElement("button");
         recToggleBtn.type = "button";
@@ -1124,16 +1126,16 @@
             chipRow.style.cssText = "display:flex;flex-wrap:wrap;gap:5px;";
             for (const t of topo.targets) {
                 const chip = document.createElement("span");
-                chip.textContent = `★ ${getSafePanelItemName(t)}`;
-                chip.style.cssText = "padding:3px 8px;border-radius:5px;font-size:11px;background:rgba(240,180,41,0.16);border:1px solid rgba(240,180,41,0.5);color:#f0b429;";
+                chip.innerHTML = `${itemIconHtml(t, 13)}<span>${escapeRcHtml(getSafePanelItemName(t))}</span>`;
+                chip.style.cssText = "display:inline-flex;align-items:center;gap:4px;padding:3px 8px;border-radius:5px;font-size:11px;background:rgba(240,180,41,0.16);border:1px solid rgba(240,180,41,0.5);color:#f0b429;";
                 chipRow.appendChild(chip);
             }
             for (const hrid of topo.intermediates) {
                 const on = activeSet.has(hrid);
                 const chip = document.createElement("button");
                 chip.type = "button";
-                chip.textContent = `${on ? "🔄" : "⏸️"} ${getSafePanelItemName(hrid)}`;
-                chip.style.cssText = `padding:3px 8px;border-radius:5px;font-size:11px;cursor:pointer;border:1px solid ${on ? "rgba(63,185,80,0.5)" : "rgba(255,255,255,0.14)"};background:${on ? "rgba(63,185,80,0.14)" : "#10131f"};color:${on ? "#aff5b4" : "#8b949e"};`;
+                chip.innerHTML = `${itemIconHtml(hrid, 13)}<span>${escapeRcHtml(getSafePanelItemName(hrid))}</span>`;
+                chip.style.cssText = `display:inline-flex;align-items:center;gap:4px;padding:3px 8px;border-radius:5px;font-size:11px;cursor:pointer;border:1px solid ${on ? "rgba(63,185,80,0.5)" : "rgba(255,255,255,0.14)"};background:${on ? "rgba(63,185,80,0.14)" : "#10131f"};color:${on ? "#aff5b4" : "#8b949e"};`;
                 chip.addEventListener("click", () => {
                     if (!rareChainUiState.recycleOverrides[chainKey]) rareChainUiState.recycleOverrides[chainKey] = {};
                     rareChainUiState.recycleOverrides[chainKey][hrid] = !on;
@@ -1243,7 +1245,7 @@
             const cmpBox = document.createElement("div");
             cmpBox.className = "ict-table-wrap ict-scroll";
             cmpBox.style.cssText = "background:#171b2b;border:1px solid rgba(255,255,255,0.10);border-radius:8px;padding:9px 10px;";
-            cmpBox.innerHTML = `<div style="font-weight:700;margin-bottom:4px;">⚗️ ${isZh ? "全部催化剂 / 催化茶方案对比（已自动展平，点击任意行切换详情预览）" : "All Catalyst / Tea Scenarios (click row to preview)"}</div>`;
+            cmpBox.innerHTML = `<div style="display:flex;align-items:center;gap:5px;font-weight:700;margin-bottom:4px;">${skillIconHtml("alchemy", 14)}<span>${isZh ? "全部催化剂 / 催化茶方案对比（已自动展平，点击任意行切换详情预览）" : "All Catalyst / Tea Scenarios (click row to preview)"}</span></div>`;
 
             const cmpTable = document.createElement("table");
             cmpTable.style.cssText = "width:100%;border-collapse:collapse;font-size:11px;";
@@ -1279,7 +1281,7 @@
             // Inventory input / override list (compact natural-flow grid, no nested scrollbar)
             const invBox = document.createElement("div");
             invBox.style.cssText = "background:#171b2b;border:1px solid rgba(255,255,255,0.10);border-radius:8px;padding:9px 10px;";
-            invBox.innerHTML = `<div style="font-weight:700;margin-bottom:6px;">🎒 ${isZh ? "来源库存（自动读自背包，可直接改数字试算）" : "Source Inventory (Auto-loaded from bag, editable)"}</div>`;
+            invBox.innerHTML = `<div style="display:flex;align-items:center;gap:5px;font-weight:700;margin-bottom:6px;">${itemIconHtml("/items/guzzling_pouch", 14)}<span>${isZh ? "来源库存（自动读自背包，可直接改数字试算）" : "Source Inventory (Auto-loaded from bag, editable)"}</span></div>`;
             const invGrid = document.createElement("div");
             invGrid.style.cssText = "display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:6px;";
             const validFwdSources = topo.sources.filter((hrid) => {
@@ -1305,7 +1307,7 @@
                 row.style.cssText = `display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 7px;border-radius:5px;background:${val > 0 ? "rgba(88,166,255,0.1)" : "#121624"};border:1px solid ${val > 0 ? "rgba(88,166,255,0.35)" : "rgba(255,255,255,0.08)"};`;
                 const left = document.createElement("div");
                 left.style.cssText = "min-width:0;overflow:hidden;";
-                left.innerHTML = `<div style="font-size:11px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${getSafePanelItemName(hrid)}</div><div style="font-size:10px;color:#9aa4bf;">${u.isChest ? (isZh ? "宝箱" : "Chest") : `${(u.rate * 100).toFixed(1)}%`} · 期望 ${fmtRcNum(val * u.expectedTarget, 2)}</div>`;
+                left.innerHTML = `<div style="display:flex;align-items:center;gap:5px;font-size:11px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${itemIconHtml(hrid, 15)}<span style="overflow:hidden;text-overflow:ellipsis;">${escapeRcHtml(getSafePanelItemName(hrid))}</span></div><div style="font-size:10px;color:#9aa4bf;">${u.isChest ? (isZh ? "宝箱" : "Chest") : `${(u.rate * 100).toFixed(1)}%`} · 期望 ${fmtRcNum(val * u.expectedTarget, 2)}</div>`;
                 const inp = document.createElement("input");
                 inp.type = "number";
                 inp.dataset.ictimeFocusKey = `rc-inv:${hrid}`;
@@ -1343,8 +1345,8 @@
             if (bypEntries.length > 0) {
                 const bypBox = document.createElement("div");
                 bypBox.style.cssText = "background:#171b2b;border:1px solid rgba(255,255,255,0.10);border-radius:8px;padding:8px 10px;font-size:11px;";
-                bypBox.innerHTML = `<div style="font-weight:700;margin-bottom:4px;">🎁 ${isZh ? "保留副产物期望" : "Kept Byproducts"}</div>` +
-                    bypEntries.slice(0, 10).map(([h, v]) => `<span style="display:inline-block;margin:2px 8px 2px 0;color:#c9d1d9;">${getSafePanelItemName(h)}: <strong style="color:#aff5b4;">${fmtRcNum(v, 2)}</strong></span>`).join("");
+                bypBox.innerHTML = `<div style="display:flex;align-items:center;gap:5px;font-weight:700;margin-bottom:4px;">${itemIconHtml("/items/purples_gift", 14)}<span>${isZh ? "保留副产物期望" : "Kept Byproducts"}</span></div>` +
+                    bypEntries.slice(0, 10).map(([h, v]) => `<span style="display:inline-flex;align-items:center;gap:3px;margin:2px 8px 2px 0;color:#c9d1d9;">${itemIconHtml(h, 13)}${escapeRcHtml(getSafePanelItemName(h))}: <strong style="color:#aff5b4;">${fmtRcNum(v, 2)}</strong></span>`).join("");
                 host.appendChild(bypBox);
             }
         } else {
@@ -1737,8 +1739,14 @@
                     }
 
                     if (i === 0 && r.timeTier === 0) tr.classList.add("is-best-row");
+                    const srcRowIcon = r.isCombatZoneFarm
+                        ? getCombatZoneIconHtml(r.hrid, null, 15)
+                        : itemIconHtml(r.hrid, 15);
+                    const bestTagHtml = i === 0 && r.timeTier === 0
+                        ? `<span style="font-size:9px;padding:1px 4px;border-radius:3px;background:rgba(63,185,80,0.18);color:#3fb950;border:1px solid rgba(63,185,80,0.45);font-weight:700;">${isZh ? "最优" : "Best"}</span> `
+                        : "";
                     const neededCellHtml = r.isCombatZoneFarm ? `${fmtRcNum(r.needed, 2)}h` : fmtRcNum(r.needed, 1);
-                    tr.innerHTML = `<td style="padding:4px;">${i === 0 && r.timeTier === 0 ? "🏆 " : ""}<span style="text-decoration:underline dotted rgba(88,166,255,0.55);text-underline-offset:2px;">${escapeRcHtml(r.zhName)}</span> ${badgeHtml}</td><td style="padding:4px;">${catBadgeHtml}</td><td style="text-align:right;padding:4px;color:#f0b429;font-weight:700;">${neededCellHtml}</td><td class="ict-col-wide" style="text-align:right;padding:4px;white-space:nowrap;">${catCellHtml}</td><td class="ict-col-wide" style="text-align:right;padding:4px;">${formatAutoDuration(r.actionTime)}</td><td style="text-align:right;padding:4px;">${totalCellHtml}</td>`;
+                    tr.innerHTML = `<td style="padding:4px;"><div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">${srcRowIcon}${bestTagHtml}<span style="text-decoration:underline dotted rgba(88,166,255,0.55);text-underline-offset:2px;">${escapeRcHtml(r.zhName)}</span> ${badgeHtml}</div></td><td style="padding:4px;">${catBadgeHtml}</td><td style="text-align:right;padding:4px;color:#f0b429;font-weight:700;">${neededCellHtml}</td><td class="ict-col-wide" style="text-align:right;padding:4px;white-space:nowrap;">${catCellHtml}</td><td class="ict-col-wide" style="text-align:right;padding:4px;">${formatAutoDuration(r.actionTime)}</td><td style="text-align:right;padding:4px;">${totalCellHtml}</td>`;
                     rBody.appendChild(tr);
                 }
                 rTable.appendChild(rBody);

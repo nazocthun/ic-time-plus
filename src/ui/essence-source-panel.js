@@ -868,7 +868,10 @@
             tdSrc.style.cssText = "padding:6px 5px;";
             const srcBox = document.createElement("div");
             srcBox.style.cssText = "display:flex;align-items:center;gap:6px;";
-            if (r.sourceKind !== "combat_eph") {
+            if (r.sourceKind === "combat_eph") {
+                const zic = typeof createCombatZoneIconEl === "function" ? createCombatZoneIconEl(r.sourceHrid, null, 16) : null;
+                if (zic) srcBox.appendChild(zic);
+            } else {
                 const ic = typeof makeEnhIconEl === "function" ? makeEnhIconEl(r.sourceHrid, 16) : null;
                 if (ic) srcBox.appendChild(ic);
             }
@@ -877,7 +880,13 @@
             topLine.style.cssText = "display:flex;align-items:center;gap:5px;flex-wrap:wrap;";
             const nm = document.createElement("span");
             nm.style.cssText = `font-weight:${isBest ? "700" : "600"};color:${isBest ? "#3fb950" : "#e6edf3"};${r.sourceKind === "decompose" ? "cursor:pointer;text-decoration:underline dotted rgba(255,255,255,0.3);" : ""}`;
-            nm.textContent = `${isBest ? "🏆 " : ""}${r.sourceName}`;
+            nm.textContent = r.sourceName;
+            if (isBest) {
+                const bestTag = document.createElement("span");
+                bestTag.style.cssText = "font-size:9px;padding:1px 4px;border-radius:3px;background:rgba(63,185,80,0.18);color:#3fb950;border:1px solid rgba(63,185,80,0.45);font-weight:700;";
+                bestTag.textContent = isZh ? "最优" : "Best";
+                topLine.appendChild(bestTag);
+            }
             if (r.sourceKind === "decompose" && typeof openEnhancingUpstreamModal === "function") {
                 nm.title = isZh ? "点击查看原料上游完整链路" : "Click to inspect upstream chain";
                 nm.addEventListener("click", () => openEnhancingUpstreamModal(r.sourceHrid, Math.max(1, r.neededCount)));
