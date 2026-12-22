@@ -28,7 +28,7 @@ function getCurrentGitBranch() {
 const CURRENT_BRANCH = getCurrentGitBranch();
 const IS_BETA_BUILD = cliArgs.has("--beta") || (!cliArgs.has("--release") && CURRENT_BRANCH !== "main");
 const BASE_VERSION = "1.0.56-mod.19";
-const BETA_VERSION = "1.0.56-mod.19-beta.1";
+const BETA_VERSION = "1.0.56-mod.19-beta.2";
 const BUILD_VERSION = IS_BETA_BUILD ? BETA_VERSION : BASE_VERSION;
 const NAME_SUFFIX = IS_BETA_BUILD ? " (Beta)" : "";
 const NAMESPACE_URI = IS_BETA_BUILD
@@ -1813,6 +1813,20 @@ code = replaceExact(
             };
             window.addEventListener("resize", state.timeCalculatorResizeHandler, { passive: true });
         }
+        if (!state.timeCalculatorNavClickHandler && typeof document !== "undefined" && typeof document.addEventListener === "function") {
+            state.timeCalculatorNavClickHandler = () => {
+                if (state.isShutDown) return;
+                if (state.timeCalculatorTabButton?.isConnected && isTimeCalculatorRootVisible(state.timeCalculatorTabButton)) {
+                    return;
+                }
+                requestAnimationFrame(() => {
+                    if (!state.isShutDown) {
+                        queueTimeCalculatorRefresh();
+                    }
+                });
+            };
+            document.addEventListener("click", state.timeCalculatorNavClickHandler, { passive: true, capture: true });
+        }
     }`,
     "hub-timecalc-ui"
 );
@@ -2054,6 +2068,10 @@ code = replaceExact(
         if (state.timeCalculatorResizeHandler && typeof window !== "undefined" && typeof window.removeEventListener === "function") {
             window.removeEventListener("resize", state.timeCalculatorResizeHandler);
             state.timeCalculatorResizeHandler = null;
+        }
+        if (state.timeCalculatorNavClickHandler && typeof document !== "undefined" && typeof document.removeEventListener === "function") {
+            document.removeEventListener("click", state.timeCalculatorNavClickHandler, true);
+            state.timeCalculatorNavClickHandler = null;
         }
         domMutationHub.disconnectAll();
         destroyCombatSimWorkerPool("ICTime instance shutdown");`,

@@ -24,7 +24,7 @@ function getCurrentGitBranch() {
     }
 }
 const isBetaVerify = cliArgs.has("--beta") || (!cliArgs.has("--release") && getCurrentGitBranch() !== "main");
-const expectedVersion = isBetaVerify ? "1.0.56-mod.19-beta.1" : "1.0.56-mod.19";
+const expectedVersion = isBetaVerify ? "1.0.56-mod.19-beta.2" : "1.0.56-mod.19";
 const bundleFileName = isBetaVerify ? "ICTime.beta.user.js" : "ICTime.user.js";
 const bundlePath = path.join(__dirname, "..", "dist", bundleFileName);
 const src = fs.readFileSync(bundlePath, "utf8");
@@ -2970,12 +2970,12 @@ console.log("\n=== Test 35: Narrow vs Wide Responsive Tab Mounting ===");
         throw new Error("Returning to wide mode should re-select visible right-sidebar container");
     }
 
-    // 4) Verify relocation & resize listener markers exist in bundle
-    if (!src.includes("state.timeCalculatorResizeHandler") || !src.includes("ictimeTabListBound")) {
-        throw new Error("Expected resize handler and idempotent tabList binding in bundle");
+    // 4) Verify relocation, resize, nav-click, and visibility-aware DomMutationHub markers exist in bundle
+    if (!src.includes("state.timeCalculatorResizeHandler") || !src.includes("state.timeCalculatorNavClickHandler") || !src.includes("ictimeTabListBound") || !src.includes("const isTabButtonVisible = Boolean(")) {
+        throw new Error("Expected resize handler, nav-click handler, visibility-aware DomMutationHub, and idempotent tabList binding in bundle");
     }
 
-    console.log("  [PASS CHECK] Wide prefers right sidebar, narrow falls back to visible MainPanel, resize & relocation wired");
+    console.log("  [PASS CHECK] Wide prefers right sidebar, narrow falls back to visible MainPanel, visibility-aware DomMutationHub & nav-click wired");
 }
 
 console.log("\nALL REFACTORED ICTIME-MOD VERIFICATION TESTS PASSED!");
