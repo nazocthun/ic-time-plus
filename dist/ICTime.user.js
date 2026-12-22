@@ -3,7 +3,7 @@
 // @name:en      ICTime Plus
 // @name:zh-CN   ICTime Plus 铁牛时间与稀有链计算
 // @namespace    https://github.com/nazocthun/ic-time-plus
-// @version      1.0.56-mod.16
+// @version      1.0.56-mod.17
 // @description  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:en  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:zh-CN  在 Milky Way Idle 中显示物品时间成本、稀有转化链规划与铁牛辅助信息（MIT 重构增强版）。
@@ -1198,7 +1198,7 @@
         return;
     }
 
-    window.__ICTIME_VERSION__ = "1.0.56-mod.16";
+    window.__ICTIME_VERSION__ = "1.0.56-mod.17";
     const previousController = window.__ICTIME_CONTROLLER__;
     if (previousController && typeof previousController.shutdown === "function") {
         previousController.shutdown();
@@ -15961,7 +15961,16 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         for (const monster of Object.values(monsterMap || {})) {
             if (!monster) continue;
             for (const drop of monster.dropTable || []) {
-                if (drop?.itemHrid) normalSet.add(drop.itemHrid);
+                const h = drop?.itemHrid;
+                if (!h || h === "/items/coin") continue;
+                const rate = Number(drop.dropRate || 0);
+                const isEssence = typeof ZERO_TIME_COMBAT_ESSENCE_HRIDS !== "undefined" && ZERO_TIME_COMBAT_ESSENCE_HRIDS.has(h);
+                if (rate > 0.05 || isEssence) {
+                    normalSet.add(h);
+                } else if (rate > 0) {
+                    rareSet.add(h);
+                    combatRareSet.add(h);
+                }
             }
             for (const rdrop of monster.rareDropTable || []) {
                 if (rdrop?.itemHrid) {
@@ -16527,19 +16536,21 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         });
         onlyPricedLbl.append(onlyPricedCb, document.createTextNode(isZh ? "仅已计价" : "Priced only"));
 
-        const noRareLbl = document.createElement("label");
-        noRareLbl.style.cssText = "display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#cbd5e1;cursor:pointer;";
-        noRareLbl.title = isZh ? "隐藏来自战斗/采集稀有掉落（含需用战斗稀有掉落合成的装备）的分解路线" : "Hide decompose sources from combat/skilling rare drops (including gear crafted from combat rare drops)";
-        const noRareCb = document.createElement("input");
-        noRareCb.type = "checkbox";
-        noRareCb.checked = essencePanelUiState.excludeRareDrops;
-        noRareCb.addEventListener("change", () => {
-            essencePanelUiState.excludeRareDrops = noRareCb.checked;
-            rerender();
-        });
-        noRareLbl.append(noRareCb, document.createTextNode(isZh ? "不含稀有掉落" : "No rare drops"));
-
-        filterRight.append(qtyWrap, searchWrap, onlyPricedLbl, noRareLbl);
+        filterRight.append(qtyWrap, searchWrap, onlyPricedLbl);
+        if (activeCat.id !== "dungeon") {
+            const noRareLbl = document.createElement("label");
+            noRareLbl.style.cssText = "display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#cbd5e1;cursor:pointer;";
+            noRareLbl.title = isZh ? "隐藏来自战斗/采集稀有掉落（含低概率怪物掉落及衍生合成装备）的分解路线" : "Hide decompose sources from combat/skilling rare drops (including low-rate monster drops and derived gear)";
+            const noRareCb = document.createElement("input");
+            noRareCb.type = "checkbox";
+            noRareCb.checked = essencePanelUiState.excludeRareDrops;
+            noRareCb.addEventListener("change", () => {
+                essencePanelUiState.excludeRareDrops = noRareCb.checked;
+                rerender();
+            });
+            noRareLbl.append(noRareCb, document.createTextNode(isZh ? "不含稀有掉落" : "No rare drops"));
+            filterRight.appendChild(noRareLbl);
+        }
         ctrlCard.append(sumLeft, filterRight);
         root.appendChild(ctrlCard);
 
@@ -16549,7 +16560,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         const q = essencePanelUiState.searchQuery.trim().toLowerCase();
         const filtered = allRows.filter((r) => {
             if (essencePanelUiState.onlyPriced && !r.isPriced) return false;
-            if (essencePanelUiState.excludeRareDrops && r.isRareDrop) return false;
+            if (activeCat.id !== "dungeon" && essencePanelUiState.excludeRareDrops && r.isRareDrop) return false;
             if (!q) return true;
             return r.sourceName.toLowerCase().includes(q) || r.sourceHrid.toLowerCase().includes(q) || r.subLabel.toLowerCase().includes(q);
         });

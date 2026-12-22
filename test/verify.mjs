@@ -1436,8 +1436,8 @@ for (const marker of [
     console.log("  [PASS CHECK] Unconfigured combat/special materials priced as infinite (null / ∞) & exempt items preserved");
 
     // 22. Verify upstream ICTime v1.0.56 rebase + multiplicative catalyst & infinite-time protections
-    if (!src.includes("// @version      1.0.56-mod.16") || !src.includes('window.__ICTIME_VERSION__ = "1.0.56-mod.16"')) {
-        throw new Error("Expected version 1.0.56-mod.16 metadata in dist/ICTime.user.js");
+    if (!src.includes("// @version      1.0.56-mod.17") || !src.includes('window.__ICTIME_VERSION__ = "1.0.56-mod.17"')) {
+        throw new Error("Expected version 1.0.56-mod.17 metadata in dist/ICTime.user.js");
     }
     for (const staleSym of ["FLAT_DUNGEON_CHEST_HRID_SET", "TIME_CALCULATOR_ITEM_HRIDS", "getItemHridFromHoveredSource", "taskTimeRefreshFrame", "LABYRINTH_SHOE_ZERO_ENHANCEMENT_MATERIAL_ITEM_HRIDS"]) {
         if (new RegExp(`\\b${staleSym}\\b`).test(src)) {
@@ -2691,7 +2691,13 @@ for (const marker of [
         "/monsters/frog": {
             hrid: "/monsters/frog",
             name: "Frog",
-            dropTable: [{ itemHrid: "/items/swamp_essence", dropRate: 1, minCount: 2, maxCount: 2 }],
+            dropTable: [
+                { itemHrid: "/items/swamp_essence", dropRate: 1, minCount: 2, maxCount: 2 },
+                { itemHrid: "/items/goggles", dropRate: 0.0005, minCount: 1, maxCount: 1 },
+                { itemHrid: "/items/magnifying_glass", dropRate: 0.0005, minCount: 1, maxCount: 1 },
+                { itemHrid: "/items/eye_of_the_watcher", dropRate: 0.01, minCount: 1, maxCount: 1 },
+                { itemHrid: "/items/burble_tea_leaf", dropRate: 0.2, minCount: 1, maxCount: 1 },
+            ],
             rareDropTable: [{ itemHrid: "/items/vampire_fang", dropRate: 0.01, minCount: 1, maxCount: 1 }],
         },
     };
@@ -2747,9 +2753,13 @@ for (const marker of [
     }
     if (
         dbg.isRareDropSourceItem("/items/green_tea_leaf") !== false ||
+        dbg.isRareDropSourceItem("/items/burble_tea_leaf") !== false ||
         dbg.isRareDropSourceItem("/items/rare_test_hat") !== true ||
         dbg.isRareDropSourceItem("/items/vampire_fang") !== true ||
-        dbg.isRareDropSourceItem("/items/vampiric_bow") !== true
+        dbg.isRareDropSourceItem("/items/vampiric_bow") !== true ||
+        dbg.isRareDropSourceItem("/items/goggles") !== true ||
+        dbg.isRareDropSourceItem("/items/magnifying_glass") !== true ||
+        dbg.isRareDropSourceItem("/items/eye_of_the_watcher") !== true
     ) {
         throw new Error("isRareDropSourceItem classification mismatch");
     }
