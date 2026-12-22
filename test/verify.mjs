@@ -1436,8 +1436,8 @@ for (const marker of [
     console.log("  [PASS CHECK] Unconfigured combat/special materials priced as infinite (null / ∞) & exempt items preserved");
 
     // 22. Verify upstream ICTime v1.0.56 rebase + multiplicative catalyst & infinite-time protections
-    if (!src.includes("// @version      1.0.56-mod.11") || !src.includes('window.__ICTIME_VERSION__ = "1.0.56-mod.11"')) {
-        throw new Error("Expected version 1.0.56-mod.11 metadata in dist/ICTime.user.js");
+    if (!src.includes("// @version      1.0.56-mod.12") || !src.includes('window.__ICTIME_VERSION__ = "1.0.56-mod.12"')) {
+        throw new Error("Expected version 1.0.56-mod.12 metadata in dist/ICTime.user.js");
     }
     for (const staleSym of ["FLAT_DUNGEON_CHEST_HRID_SET", "TIME_CALCULATOR_ITEM_HRIDS", "getItemHridFromHoveredSource", "taskTimeRefreshFrame", "LABYRINTH_SHOE_ZERO_ENHANCEMENT_MATERIAL_ITEM_HRIDS"]) {
         if (new RegExp(`\\b${staleSym}\\b`).test(src)) {
@@ -2707,6 +2707,90 @@ for (const marker of [
         throw new Error(`Expected priced dungeon_chest route for chimerical_essence, got ${JSON.stringify(chimRows)}`);
     }
     console.log("  [PASS CHECK] Essence Source tab (skilling/combat/dungeon rows), 6-tab order, Settings cleanup & IO 2nd position");
+}
+
+// Test 34: Attached Essence Drop Offset (e.g. holy_milk gathering -> milking_essence) + Toggle
+{
+    console.log("\n=== Test 34: Attached Essence Drop Offset & Toggle ===");
+    const storage = new Map();
+    const simSandbox = {
+        console, Math, Date, JSON, Array, Object, Map, Set, Number, String, Boolean, RegExp, Error, TypeError, RangeError, Promise,
+        parseInt, parseFloat, isNaN, isFinite, encodeURIComponent, decodeURIComponent,
+        setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
+        requestAnimationFrame: () => 0, cancelAnimationFrame: () => {},
+        AbortController, URL, URLSearchParams, Blob,
+        location: { hostname: "www.milkywayidle.com", origin: "https://www.milkywayidle.com", href: "https://www.milkywayidle.com/", search: "" },
+        navigator: { language: "zh-CN", languages: ["zh-CN"] },
+        localStorage: { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, String(v)), removeItem: (k) => storage.delete(k) },
+        document: { body: null, documentElement: { lang: "zh-CN" }, getElementById: () => null, querySelector: () => null, querySelectorAll: () => [], addEventListener: () => {}, createElement: () => ({ style: {}, dataset: {}, classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } }, appendChild() {}, append() {}, addEventListener() {}, setAttribute() {} }) },
+        GM_getValue: (k, d) => (storage.has(k) ? storage.get(k) : d),
+        GM_setValue: (k, v) => storage.set(k, v),
+        GM_addValueChangeListener: () => 0, GM_removeValueChangeListener: () => {},
+        MutationObserver: class { observe() {} disconnect() {} },
+        Element: class {}, HTMLElement: class {}, Node: { TEXT_NODE: 3 }, WebSocket: class { constructor() {} },
+        addEventListener: () => {}, removeEventListener: () => {},
+    };
+    simSandbox.window = simSandbox;
+    simSandbox.globalThis = simSandbox;
+    simSandbox.unsafeWindow = simSandbox;
+    simSandbox.self = simSandbox;
+    vm.runInNewContext(src, simSandbox);
+    const dbg = simSandbox.__ICTIME_DEBUG__;
+    const st = dbg.state;
+
+    const testActionMap = {
+        "/actions/alchemy/decompose": { hrid: "/actions/alchemy/decompose", type: "/action_types/alchemy", baseTimeCost: 20e9, levelRequirement: { skillHrid: "/skills/alchemy", level: 1 } },
+        "/actions/milking/holy_cow": {
+            hrid: "/actions/milking/holy_cow",
+            type: "/action_types/milking",
+            baseTimeCost: 10e9,
+            levelRequirement: { skillHrid: "/skills/milking", level: 80 },
+            dropTable: [{ itemHrid: "/items/holy_milk", dropRate: 1, minCount: 1, maxCount: 1 }],
+            essenceDropTable: [{ itemHrid: "/items/milking_essence", dropRate: 0.25, minCount: 1, maxCount: 1 }],
+        },
+    };
+    const testItemMap = {
+        "/items/milking_essence": { hrid: "/items/milking_essence", name: "Milking Essence", itemLevel: 1 },
+        "/items/holy_milk": {
+            hrid: "/items/holy_milk",
+            name: "Holy Milk",
+            itemLevel: 80,
+            alchemyDetail: { bulkMultiplier: 1, decomposeItems: [{ itemHrid: "/items/milking_essence", count: 1 }] },
+        },
+    };
+    st.actionDetailMap = testActionMap;
+    st.itemDetailMap = testItemMap;
+    st.cachedInitClientData = { actionDetailMap: testActionMap, itemDetailMap: testItemMap };
+    st.characterSkillMap = {
+        "/skills/alchemy": { skillHrid: "/skills/alchemy", level: 80 },
+        "/skills/milking": { skillHrid: "/skills/milking", level: 80 },
+    };
+    st.characterSkills = Object.values(st.characterSkillMap);
+    st.characterItems = [];
+    st.characterItemByLocationMap = {};
+    st.characterLoadoutDict = {};
+
+    // Attached essence yield per holy_milk should be 0.25 (dropRate 0.25, 1 holy_milk/action)
+    assertClose("attached milking_essence per holy_milk", dbg.getAttachedEssenceYieldPerItem("/items/holy_milk", "/items/milking_essence"), 0.25, 1e-9);
+
+    // Default ON: expected essence per decompose = 0.6 (direct) + 0.25 (attached) = 0.85; total cost = 20 + 10 = 30 -> 30 / 0.85
+    if (!dbg.isAttachedEssenceYieldEnabled()) throw new Error("Expected attached essence toggle default ON");
+    const secOn = dbg.calculateItemSeconds("/items/milking_essence");
+    assertClose("milking_essence seconds with attached ON", secOn, 30 / 0.85, 1e-6);
+
+    const rowsOn = dbg.buildEssenceSourceRows("/items/milking_essence", 100);
+    const noCatOn = rowsOn.find((r) => r.sourceHrid === "/items/holy_milk" && !r.catalystHrid);
+    assertClose("essence panel row unitTotalSeconds ON", noCatOn.unitTotalSeconds, 30 / 0.85, 1e-6);
+
+    // Toggle OFF: expected essence per decompose = 0.6 -> 30 / 0.6 = 50s
+    dbg.setAttachedEssenceYieldEnabled(false);
+    const secOff = dbg.calculateItemSeconds("/items/milking_essence");
+    assertClose("milking_essence seconds with attached OFF", secOff, 50, 1e-6);
+
+    const rowsOff = dbg.buildEssenceSourceRows("/items/milking_essence", 100);
+    const noCatOff = rowsOff.find((r) => r.sourceHrid === "/items/holy_milk" && !r.catalystHrid);
+    assertClose("essence panel row unitTotalSeconds OFF", noCatOff.unitTotalSeconds, 50, 1e-6);
+    console.log(`  [PASS CHECK] Attached essence offset (ON=${secOn.toFixed(2)}s vs OFF=${secOff.toFixed(2)}s, panel & global tooltip exact match)`);
 }
 
 console.log("\nALL REFACTORED ICTIME-MOD VERIFICATION TESTS PASSED!");

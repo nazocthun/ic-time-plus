@@ -59,7 +59,7 @@ code = replaceExact(
 // @name:en      ICTime Plus
 // @name:zh-CN   ICTime Plus 铁牛时间与稀有链计算
 // @namespace    https://github.com/nazocthun/ic-time-plus
-// @version      1.0.56-mod.11
+// @version      1.0.56-mod.12
 // @description  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:en  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:zh-CN  在 Milky Way Idle 中显示物品时间成本、稀有转化链规划与铁牛辅助信息（MIT 重构增强版）。
@@ -70,7 +70,7 @@ code = replaceExact(
 code = replaceExact(
     code,
     `    window.__ICTIME_VERSION__ = "1.0.56";`,
-    `    window.__ICTIME_VERSION__ = "1.0.56-mod.11";`,
+    `    window.__ICTIME_VERSION__ = "1.0.56-mod.12";`,
     "runtime-version"
 );
 
@@ -334,7 +334,8 @@ code = replaceExact(
     `        state.fixedTransmutePlanCache.clear();
         state.rareChainPlanCache.clear();
         state.teaLeafFallbackPlanCache.clear();
-        state.combatDropPlanMapCache = null;`,
+        state.combatDropPlanMapCache = null;
+        if (typeof _attachedEssenceYieldMemo !== "undefined") _attachedEssenceYieldMemo.clear();`,
     "clear-caches"
 );
 
@@ -1324,6 +1325,29 @@ code = replaceExact(
 // 7d. Prevent temporary recursive-cycle failures from poisoning plan/relation caches with null
 code = replaceExact(
     code,
+    `            const successChance = getAlchemyDecomposeSuccessChance(sourceItemHrid, actionSummary);
+            const efficiencyFraction = getAlchemyDecomposeEfficiencyFraction(sourceItemHrid, actionSummary);
+            const efficiencyMultiplier = 1 + efficiencyFraction;
+            const expectedOutputCount = outputCount * successChance * efficiencyMultiplier;
+            if (!expectedOutputCount) {
+                failureReason = isZh ? "分解期望无效，已截断" : "Truncated: invalid decompose expectation";`,
+    `            const successChance = getAlchemyDecomposeSuccessChance(sourceItemHrid, actionSummary);
+            const efficiencyFraction = getAlchemyDecomposeEfficiencyFraction(sourceItemHrid, actionSummary);
+            const efficiencyMultiplier = 1 + efficiencyFraction;
+            const directExpectedOutputCount = outputCount * successChance * efficiencyMultiplier;
+            const attachedFromSource = (typeof isAttachedEssenceYieldEnabled === "function" && isAttachedEssenceYieldEnabled() && typeof getAttachedEssenceYieldPerItem === "function")
+                ? bulkMultiplier * efficiencyMultiplier * getAttachedEssenceYieldPerItem(sourceItemHrid, itemHrid)
+                : 0;
+            const attachedFromDecompose = (typeof isAttachedEssenceYieldEnabled === "function" && isAttachedEssenceYieldEnabled() && typeof getDirectEssenceOutputCountPerAction === "function")
+                ? getDirectEssenceOutputCountPerAction(decomposeAction, itemHrid, actionSummary)
+                : 0;
+            const expectedOutputCount = directExpectedOutputCount + attachedFromSource + attachedFromDecompose;
+            if (!expectedOutputCount) {
+                failureReason = isZh ? "分解期望无效，已截断" : "Truncated: invalid decompose expectation";`,
+    "hook-essence-attached-yield"
+);
+code = replaceExact(
+    code,
     `        if (best) {
             state.itemFailureReasonCache.delete(itemHrid);
         } else if (rule.type === "fixed_source") {
@@ -1475,7 +1499,10 @@ code = replaceExact(
         isCombatEssenceEphPricingEnabled,
         setCombatEssenceEphPricingEnabled,
         buildEssenceSourceRows,
-        isRareDropSourceItem,`,
+        isRareDropSourceItem,
+        isAttachedEssenceYieldEnabled,
+        setAttachedEssenceYieldEnabled,
+        getAttachedEssenceYieldPerItem,`,
     "hook-debug-exports-attached-rare"
 );
 

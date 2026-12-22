@@ -3,7 +3,7 @@
 // @name:en      ICTime Plus
 // @name:zh-CN   ICTime Plus 铁牛时间与稀有链计算
 // @namespace    https://github.com/nazocthun/ic-time-plus
-// @version      1.0.56-mod.11
+// @version      1.0.56-mod.12
 // @description  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:en  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:zh-CN  在 Milky Way Idle 中显示物品时间成本、稀有转化链规划与铁牛辅助信息（MIT 重构增强版）。
@@ -1198,7 +1198,7 @@
         return;
     }
 
-    window.__ICTIME_VERSION__ = "1.0.56-mod.11";
+    window.__ICTIME_VERSION__ = "1.0.56-mod.12";
     const previousController = window.__ICTIME_CONTROLLER__;
     if (previousController && typeof previousController.shutdown === "function") {
         previousController.shutdown();
@@ -2306,6 +2306,7 @@
         state.rareChainPlanCache.clear();
         state.teaLeafFallbackPlanCache.clear();
         state.combatDropPlanMapCache = null;
+        if (typeof _attachedEssenceYieldMemo !== "undefined") _attachedEssenceYieldMemo.clear();
         state.fixedAttachedRareTooltipPlanCache.clear();
         state.attachedRareYieldCache.clear();
         state.itemTargetRelationCache.clear();
@@ -15535,6 +15536,110 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         { hrid: "/items/prime_catalyst", shortZh: "至高 +25%", shortEn: "Prime +25%", color: "#d2a8ff", bg: "rgba(188,140,255,0.16)", border: "rgba(188,140,255,0.45)" },
     ];
 
+    const ATTACHED_ESSENCE_YIELD_STORAGE_KEY = "ICTime_IncludeAttachedEssenceYield_v1";
+    let _attachedEssenceYieldCached = null;
+    const _attachedEssenceYieldMemo = new Map();
+
+    function isAttachedEssenceYieldEnabled() {
+        if (_attachedEssenceYieldCached !== null) return _attachedEssenceYieldCached;
+        try {
+            const raw = localStorage.getItem(ATTACHED_ESSENCE_YIELD_STORAGE_KEY);
+            _attachedEssenceYieldCached = raw === null ? true : (raw === "1" || raw === "true");
+        } catch (_e) {
+            _attachedEssenceYieldCached = true;
+        }
+        return _attachedEssenceYieldCached;
+    }
+
+    function setAttachedEssenceYieldEnabled(enabled) {
+        const next = Boolean(enabled);
+        _attachedEssenceYieldCached = next;
+        _attachedEssenceYieldMemo.clear();
+        if (typeof isTestServer === "undefined" || !isTestServer) {
+            try {
+                localStorage.setItem(ATTACHED_ESSENCE_YIELD_STORAGE_KEY, next ? "1" : "0");
+            } catch (_e) { /* ignore storage errors */ }
+        }
+        if (typeof clearCaches === "function") clearCaches();
+        if (typeof rerenderTimeCalculatorPanel === "function") rerenderTimeCalculatorPanel();
+        if (typeof hideIctimeDetailPanel === "function") hideIctimeDetailPanel();
+        if (typeof refreshOpenTooltips === "function") refreshOpenTooltips();
+        if (typeof updateBattleLootTimePanels === "function") updateBattleLootTimePanels();
+        if (typeof renderAlchemyTransmuteInference === "function") renderAlchemyTransmuteInference();
+        if (typeof renderEnhancingRecommendation === "function") renderEnhancingRecommendation();
+        return next;
+    }
+
+    function getActionEssenceFindFraction(action) {
+        if (!action?.type) return 0;
+        const skillId = action.type.replace("/action_types/", "");
+        const bonuses = typeof getNoncombatLoadoutBonuses === "function"
+            ? getNoncombatLoadoutBonuses(action.type)
+            : { totals: {}, talismanBuffs: [] };
+        const totals = bonuses?.totals || {};
+        const globalBuffs = typeof getGlobalActionBuffs === "function"
+            ? getGlobalActionBuffs(action.type, bonuses?.talismanBuffs || [])
+            : [];
+        const equipEss = Number(totals[`${skillId}EssenceFind`] || 0) + Number(totals.skillingEssenceFind || 0);
+        const buffEss = typeof sumBuffsByType === "function" ? sumBuffsByType(globalBuffs, "/buff_types/essence_find") : 0;
+        return Math.max(0, equipEss + buffEss);
+    }
+
+    function getDirectEssenceOutputCountPerAction(action, targetEssenceHrid, summary) {
+        if (!action || !targetEssenceHrid) return 0;
+        const drops = action.essenceDropTable;
+        if (!Array.isArray(drops) || drops.length === 0) return 0;
+        const efficiencyMultiplier = 1 + Math.max(0, Number(summary?.efficiencyFraction || 0));
+        const essenceFindMultiplier = Math.max(0, 1 + getActionEssenceFindFraction(action));
+        let total = 0;
+        for (const drop of drops) {
+            if (drop?.itemHrid !== targetEssenceHrid) continue;
+            total += typeof getExpectedDropCount === "function"
+                ? getExpectedDropCount(drop)
+                : clamp01(Number(drop.dropRate || 0)) * ((Number(drop.minCount || 0) + Number(drop.maxCount || 0)) / 2);
+        }
+        return total * efficiencyMultiplier * essenceFindMultiplier;
+    }
+
+    function getAttachedEssenceYieldPerItem(itemHrid, targetEssenceHrid, stack = new Set()) {
+        if (!itemHrid || !targetEssenceHrid) return 0;
+        const cacheKey = `${itemHrid}::${targetEssenceHrid}`;
+        if (_attachedEssenceYieldMemo.has(cacheKey)) {
+            return _attachedEssenceYieldMemo.get(cacheKey);
+        }
+        if (stack.has(cacheKey)) return 0;
+
+        const action = typeof findActionForItem === "function" ? findActionForItem(itemHrid) : null;
+        if (!action || typeof getActionSummary !== "function" || typeof getEffectiveOutputCountPerAction !== "function") {
+            _attachedEssenceYieldMemo.set(cacheKey, 0);
+            return 0;
+        }
+        const summary = getActionSummary(action);
+        const outputCount = getEffectiveOutputCountPerAction(action, itemHrid, summary);
+        if (!Number.isFinite(outputCount) || outputCount <= 0) {
+            _attachedEssenceYieldMemo.set(cacheKey, 0);
+            return 0;
+        }
+
+        stack.add(cacheKey);
+        let propagated = 0;
+        const inputs = typeof getAdjustedInputs === "function" ? getAdjustedInputs(action, summary) : (action.inputItems || []);
+        for (const input of inputs) {
+            if (!input?.itemHrid) continue;
+            const childYield = getAttachedEssenceYieldPerItem(input.itemHrid, targetEssenceHrid, stack);
+            if (Number.isFinite(childYield) && childYield > 0) {
+                propagated += Number(input.count || 0) * childYield;
+            }
+        }
+        stack.delete(cacheKey);
+
+        const direct = getDirectEssenceOutputCountPerAction(action, targetEssenceHrid, summary);
+        const result = (direct + propagated) / outputCount;
+        const safeResult = Number.isFinite(result) && result > 0 ? result : 0;
+        _attachedEssenceYieldMemo.set(cacheKey, safeResult);
+        return safeResult;
+    }
+
     const essencePanelUiState = {
         categoryId: "skilling", // "skilling" | "combat" | "dungeon"
         selectedEssenceByCat: {
@@ -15727,7 +15832,12 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         }
 
         // 3. Alchemy Decompose sources (for skilling essences, enhancing essence, or any gear yielding this essence)
+        const decomposeAction = state.actionDetailMap?.["/actions/alchemy/decompose"] || null;
         const actionSummary = getEssenceDecomposeActionSummary();
+        const includeAttachedEssence = isAttachedEssenceYieldEnabled();
+        const attachedFromDecompose = includeAttachedEssence && decomposeAction
+            ? getDirectEssenceOutputCountPerAction(decomposeAction, essenceHrid, actionSummary)
+            : 0;
         const conservation = 1 - clamp01(Number(actionSummary?.conservationFraction || 0));
         const teaPerAction = Number(actionSummary?.seconds || 20) / Math.max(Number(actionSummary?.teaBuffs?.durationSeconds || 300), 1);
         let teaSecPerAction = 0;
@@ -15778,13 +15888,18 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             const srcName = typeof getSafePanelItemName === "function" ? getSafePanelItemName(srcHrid) : (detail.name || srcHrid);
             const isValidSelectable = (essenceHrid === "/items/brewing_essence" && srcHrid.endsWith("_tea_leaf")) ||
                 (essenceHrid === "/items/tailoring_essence" && srcHrid.endsWith("_hide"));
+            const attachedFromSource = includeAttachedEssence
+                ? bulk * effMult * getAttachedEssenceYieldPerItem(srcHrid, essenceHrid)
+                : 0;
+            const attachedPerAction = attachedFromSource + attachedFromDecompose;
 
             for (const catOpt of DECOMPOSE_CATALYST_OPTIONS) {
                 const catInfo = catInfoMap.get(catOpt.hrid);
                 const successChance = typeof getAlchemyDecomposeSuccessChance === "function"
                     ? getAlchemyDecomposeSuccessChance(srcHrid, actionSummary, catOpt.hrid)
                     : clamp01(0.6 * (catOpt.hrid === "/items/prime_catalyst" ? 1.25 : (catOpt.hrid ? 1.15 : 1)));
-                const expPerAction = outputCount * successChance * effMult;
+                const directExpPerAction = outputCount * successChance * effMult;
+                const expPerAction = directExpPerAction + attachedPerAction;
                 if (!(expPerAction > 1e-12)) continue;
 
                 const actionsForQty = qty / expPerAction;
@@ -15805,7 +15920,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                     sourceKind: "decompose",
                     sourceHrid: srcHrid,
                     sourceName: srcName,
-                    subLabel: `${isZh ? "成功率" : "Succ"} ${(successChance * 100).toFixed(1)}% · ${isZh ? "每次期望" : "Avg"} ${fmtRcNum(expPerAction, 2)}${bulk > 1 ? ` · ×${bulk}` : ""}`,
+                    subLabel: `${isZh ? "成功率" : "Succ"} ${(successChance * 100).toFixed(1)}% · ${isZh ? "每次期望" : "Avg"} ${fmtRcNum(expPerAction, 2)}${attachedPerAction > 1e-6 ? (isZh ? `（含附带 +${fmtRcNum(attachedPerAction, 3)}）` : ` (+${fmtRcNum(attachedPerAction, 3)} attached)`) : ""}${bulk > 1 ? ` · ×${bulk}` : ""}`,
                     catalystHrid: catOpt.hrid,
                     catalystOpt: catOpt,
                     rateLabel: `${(successChance * 100).toFixed(1)}%`,
@@ -15816,6 +15931,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                     catalystSeconds: catSec,
                     sourceMaterialSeconds: srcMatSec,
                     sideOffsetTotal,
+                    attachedPerAction,
                     unitTotalSeconds,
                     totalSeconds: totalSec,
                     isPriced: Number.isFinite(unitTotalSeconds) && unitTotalSeconds > 0,
@@ -15895,7 +16011,22 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         catBar.appendChild(catSeg);
 
         // Category-specific controls on the right of category bar
-        if (activeCat.id === "combat") {
+        if (activeCat.id === "skilling") {
+            const attEssLbl = document.createElement("label");
+            attEssLbl.style.cssText = "display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:11px;color:#e6edf3;padding:3px 8px;border-radius:5px;background:rgba(63,185,80,0.10);border:1px solid rgba(63,185,80,0.32);";
+            attEssLbl.title = isZh
+                ? "计入采集/制作原料（以及分解动作本身）由 essenceDropTable 顺带产出的同类精华，并同步影响全局生活精华工时"
+                : "Include attached essence drops from gathering/crafting inputs (and decompose action) in both this table and global essence pricing";
+            const attCb = document.createElement("input");
+            attCb.type = "checkbox";
+            attCb.dataset.ictimeIncludeAttachedEssence = "true";
+            attCb.checked = isAttachedEssenceYieldEnabled();
+            attCb.addEventListener("change", () => {
+                setAttachedEssenceYieldEnabled(attCb.checked);
+            });
+            attEssLbl.append(attCb, document.createTextNode(isZh ? "计入生产附带精华" : "Include attached essence drops"));
+            catBar.appendChild(attEssLbl);
+        } else if (activeCat.id === "combat") {
             const combatToggleLbl = document.createElement("label");
             combatToggleLbl.style.cssText = "display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:11px;color:#e6edf3;padding:3px 8px;border-radius:5px;background:rgba(88,166,255,0.10);border:1px solid rgba(88,166,255,0.32);";
             const cb = document.createElement("input");
@@ -20244,7 +20375,14 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             const successChance = getAlchemyDecomposeSuccessChance(sourceItemHrid, actionSummary);
             const efficiencyFraction = getAlchemyDecomposeEfficiencyFraction(sourceItemHrid, actionSummary);
             const efficiencyMultiplier = 1 + efficiencyFraction;
-            const expectedOutputCount = outputCount * successChance * efficiencyMultiplier;
+            const directExpectedOutputCount = outputCount * successChance * efficiencyMultiplier;
+            const attachedFromSource = (typeof isAttachedEssenceYieldEnabled === "function" && isAttachedEssenceYieldEnabled() && typeof getAttachedEssenceYieldPerItem === "function")
+                ? bulkMultiplier * efficiencyMultiplier * getAttachedEssenceYieldPerItem(sourceItemHrid, itemHrid)
+                : 0;
+            const attachedFromDecompose = (typeof isAttachedEssenceYieldEnabled === "function" && isAttachedEssenceYieldEnabled() && typeof getDirectEssenceOutputCountPerAction === "function")
+                ? getDirectEssenceOutputCountPerAction(decomposeAction, itemHrid, actionSummary)
+                : 0;
+            const expectedOutputCount = directExpectedOutputCount + attachedFromSource + attachedFromDecompose;
             if (!expectedOutputCount) {
                 failureReason = isZh ? "分解期望无效，已截断" : "Truncated: invalid decompose expectation";
                 continue;
@@ -28732,6 +28870,9 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         setCombatEssenceEphPricingEnabled,
         buildEssenceSourceRows,
         isRareDropSourceItem,
+        isAttachedEssenceYieldEnabled,
+        setAttachedEssenceYieldEnabled,
+        getAttachedEssenceYieldPerItem,
         getItemSecondsLinearRelationToTarget,
         getSkillingScrollTimeSavings,
         getItemScrollValueEntries,
