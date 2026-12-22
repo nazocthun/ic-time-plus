@@ -24,7 +24,7 @@ function getCurrentGitBranch() {
     }
 }
 const isBetaVerify = cliArgs.has("--beta") || (!cliArgs.has("--release") && getCurrentGitBranch() !== "main");
-const expectedVersion = isBetaVerify ? "1.0.56-mod.19-beta.2" : "1.0.56-mod.19";
+const expectedVersion = isBetaVerify ? "1.0.56-mod.20-beta.1" : "1.0.56-mod.20";
 const bundleFileName = isBetaVerify ? "ICTime.beta.user.js" : "ICTime.user.js";
 const bundlePath = path.join(__dirname, "..", "dist", bundleFileName);
 const src = fs.readFileSync(bundlePath, "utf8");

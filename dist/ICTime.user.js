@@ -3,7 +3,7 @@
 // @name:en      ICTime Plus
 // @name:zh-CN   ICTime Plus 铁牛时间与稀有链计算
 // @namespace    https://github.com/nazocthun/ic-time-plus
-// @version      1.0.56-mod.19
+// @version      1.0.56-mod.20
 // @description  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:en  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:zh-CN  在 Milky Way Idle 中显示物品时间成本、稀有转化链规划与铁牛辅助信息（MIT 重构增强版）。
@@ -1198,7 +1198,7 @@
         return;
     }
 
-    window.__ICTIME_VERSION__ = "1.0.56-mod.19";
+    window.__ICTIME_VERSION__ = "1.0.56-mod.20";
     const previousController = window.__ICTIME_CONTROLLER__;
     if (previousController && typeof previousController.shutdown === "function") {
         previousController.shutdown();
@@ -4012,7 +4012,12 @@
             const watchBattle = handlers.has("battleLoot");
             const watchTask = handlers.has("taskTime");
             const watchTooltip = handlers.has("tooltips");
-            const watchTimeCalc = handlers.has("timeCalcUi") && !state.timeCalculatorTabButton?.isConnected;
+            const isTabButtonVisible = Boolean(
+                state.timeCalculatorTabButton?.isConnected &&
+                typeof isTimeCalculatorRootVisible === "function" &&
+                isTimeCalculatorRootVisible(state.timeCalculatorTabButton)
+            );
+            const watchTimeCalc = handlers.has("timeCalcUi") && !isTabButtonVisible;
 
             for (let i = 0; i < mutations.length; i += 1) {
                 const mutation = mutations[i];
@@ -29149,6 +29154,20 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             };
             window.addEventListener("resize", state.timeCalculatorResizeHandler, { passive: true });
         }
+        if (!state.timeCalculatorNavClickHandler && typeof document !== "undefined" && typeof document.addEventListener === "function") {
+            state.timeCalculatorNavClickHandler = () => {
+                if (state.isShutDown) return;
+                if (state.timeCalculatorTabButton?.isConnected && isTimeCalculatorRootVisible(state.timeCalculatorTabButton)) {
+                    return;
+                }
+                requestAnimationFrame(() => {
+                    if (!state.isShutDown) {
+                        queueTimeCalculatorRefresh();
+                    }
+                });
+            };
+            document.addEventListener("click", state.timeCalculatorNavClickHandler, { passive: true, capture: true });
+        }
     }
 
     function shutdownInstance() {
@@ -29156,6 +29175,10 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         if (state.timeCalculatorResizeHandler && typeof window !== "undefined" && typeof window.removeEventListener === "function") {
             window.removeEventListener("resize", state.timeCalculatorResizeHandler);
             state.timeCalculatorResizeHandler = null;
+        }
+        if (state.timeCalculatorNavClickHandler && typeof document !== "undefined" && typeof document.removeEventListener === "function") {
+            document.removeEventListener("click", state.timeCalculatorNavClickHandler, true);
+            state.timeCalculatorNavClickHandler = null;
         }
         domMutationHub.disconnectAll();
         destroyCombatSimWorkerPool("ICTime instance shutdown");
