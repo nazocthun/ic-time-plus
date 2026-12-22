@@ -21,7 +21,12 @@
             const watchBattle = handlers.has("battleLoot");
             const watchTask = handlers.has("taskTime");
             const watchTooltip = handlers.has("tooltips");
-            const watchTimeCalc = handlers.has("timeCalcUi") && !state.timeCalculatorTabButton?.isConnected;
+            const isTabButtonVisible = Boolean(
+                state.timeCalculatorTabButton?.isConnected &&
+                typeof isTimeCalculatorRootVisible === "function" &&
+                isTimeCalculatorRootVisible(state.timeCalculatorTabButton)
+            );
+            const watchTimeCalc = handlers.has("timeCalcUi") && !isTabButtonVisible;
 
             for (let i = 0; i < mutations.length; i += 1) {
                 const mutation = mutations[i];
