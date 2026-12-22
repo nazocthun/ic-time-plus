@@ -59,7 +59,7 @@ code = replaceExact(
 // @name:en      ICTime Plus
 // @name:zh-CN   ICTime Plus 铁牛时间与稀有链计算
 // @namespace    https://github.com/nazocthun/ic-time-plus
-// @version      1.0.56-mod.17
+// @version      1.0.56-mod.18
 // @description  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:en  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:zh-CN  在 Milky Way Idle 中显示物品时间成本、稀有转化链规划与铁牛辅助信息（MIT 重构增强版）。
@@ -70,7 +70,7 @@ code = replaceExact(
 code = replaceExact(
     code,
     `    window.__ICTIME_VERSION__ = "1.0.56";`,
-    `    window.__ICTIME_VERSION__ = "1.0.56-mod.17";`,
+    `    window.__ICTIME_VERSION__ = "1.0.56-mod.18";`,
     "runtime-version"
 );
 
@@ -219,13 +219,14 @@ code = replaceExact(
             return 0;
         }
         let added = 0;
-        const spriteRegex = /["'](\\/static\\/media\\/(combat_monsters|actions|items|skills|misc)_sprite\\.[a-zA-Z0-9_-]+\\.svg)["']/g;
+        const spriteRegex = /(?:^|["'(\\s])(\\/?static\\/media\\/(combat_monsters|actions|items|skills|misc)_sprite\\.[a-zA-Z0-9_-]+\\.svg)/g;
         let sMatch;
         while ((sMatch = spriteRegex.exec(scriptText))) {
-            const relPath = sMatch[1];
+            const rawPath = sMatch[1];
             const spriteKey = sMatch[2];
-            if (spriteKey && relPath && !state.discoveredSpriteBaseMap.has(spriteKey)) {
-                state.discoveredSpriteBaseMap.set(spriteKey, \`\${location.origin}\${relPath}\`);
+            if (spriteKey && rawPath && !state.discoveredSpriteBaseMap.has(spriteKey)) {
+                const normPath = rawPath.startsWith("/") ? rawPath : \`/\${rawPath}\`;
+                state.discoveredSpriteBaseMap.set(spriteKey, \`\${location.origin}\${normPath}\`);
                 added += 1;
             }
         }

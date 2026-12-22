@@ -3,7 +3,7 @@
 // @name:en      ICTime Plus
 // @name:zh-CN   ICTime Plus 铁牛时间与稀有链计算
 // @namespace    https://github.com/nazocthun/ic-time-plus
-// @version      1.0.56-mod.17
+// @version      1.0.56-mod.18
 // @description  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:en  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:zh-CN  在 Milky Way Idle 中显示物品时间成本、稀有转化链规划与铁牛辅助信息（MIT 重构增强版）。
@@ -1198,7 +1198,7 @@
         return;
     }
 
-    window.__ICTIME_VERSION__ = "1.0.56-mod.17";
+    window.__ICTIME_VERSION__ = "1.0.56-mod.18";
     const previousController = window.__ICTIME_CONTROLLER__;
     if (previousController && typeof previousController.shutdown === "function") {
         previousController.shutdown();
@@ -2657,13 +2657,14 @@
             return 0;
         }
         let added = 0;
-        const spriteRegex = /["'](\/static\/media\/(combat_monsters|actions|items|skills|misc)_sprite\.[a-zA-Z0-9_-]+\.svg)["']/g;
+        const spriteRegex = /(?:^|["'(\s])(\/?static\/media\/(combat_monsters|actions|items|skills|misc)_sprite\.[a-zA-Z0-9_-]+\.svg)/g;
         let sMatch;
         while ((sMatch = spriteRegex.exec(scriptText))) {
-            const relPath = sMatch[1];
+            const rawPath = sMatch[1];
             const spriteKey = sMatch[2];
-            if (spriteKey && relPath && !state.discoveredSpriteBaseMap.has(spriteKey)) {
-                state.discoveredSpriteBaseMap.set(spriteKey, `${location.origin}${relPath}`);
+            if (spriteKey && rawPath && !state.discoveredSpriteBaseMap.has(spriteKey)) {
+                const normPath = rawPath.startsWith("/") ? rawPath : `/${rawPath}`;
+                state.discoveredSpriteBaseMap.set(spriteKey, `${location.origin}${normPath}`);
                 added += 1;
             }
         }
@@ -8506,13 +8507,25 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
 
         if (!_spriteDiscoveryInFlight && typeof fetch === "function" && typeof document !== "undefined") {
             _spriteDiscoveryInFlight = true;
-            const scriptUrls = Array.from(document.querySelectorAll("script[src]"))
-                .map((node) => node.src)
-                .filter((src) => src && src.startsWith(location.origin) && src.endsWith(".js"));
+            const urlSet = new Set();
+            for (const node of document.querySelectorAll("script[src]")) {
+                if (node.src && node.src.startsWith(location.origin) && node.src.endsWith(".js")) {
+                    urlSet.add(node.src);
+                }
+            }
+            if (typeof performance !== "undefined" && typeof performance.getEntriesByType === "function") {
+                for (const entry of performance.getEntriesByType("resource") || []) {
+                    const u = String(entry?.name || "");
+                    if (u.startsWith(location.origin) && u.includes("/static/js/") && u.endsWith(".js")) {
+                        urlSet.add(u);
+                    }
+                }
+            }
+            const scriptUrls = Array.from(urlSet);
             (async () => {
                 let foundAny = false;
                 try {
-                    const spriteRegex = /["'](\/static\/media\/(combat_monsters|actions|items|skills|misc)_sprite\.[a-zA-Z0-9_-]+\.svg)["']/g;
+                    const spriteRegex = /(?:^|["'`(\s])(\/?static\/media\/(combat_monsters|actions|items|skills|misc)_sprite\.[a-zA-Z0-9_-]+\.svg)/g;
                     for (const src of scriptUrls) {
                         if (state.discoveredSpriteBaseMap?.has("combat_monsters") && state.discoveredSpriteBaseMap?.has("actions")) break;
                         try {
@@ -8520,10 +8533,14 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                             if (!res.ok) continue;
                             const text = await res.text();
                             if (!text.includes("_sprite.")) continue;
+                            spriteRegex.lastIndex = 0;
                             let m;
                             while ((m = spriteRegex.exec(text))) {
-                                if (m[2] && m[1] && !state.discoveredSpriteBaseMap?.has(m[2])) {
-                                    state.discoveredSpriteBaseMap?.set(m[2], `${location.origin}${m[1]}`);
+                                const rawPath = m[1];
+                                const spriteKey = m[2];
+                                if (spriteKey && rawPath && !state.discoveredSpriteBaseMap?.has(spriteKey)) {
+                                    const normPath = rawPath.startsWith("/") ? rawPath : `/${rawPath}`;
+                                    state.discoveredSpriteBaseMap?.set(spriteKey, `${location.origin}${normPath}`);
                                     foundAny = true;
                                 }
                             }
@@ -8583,7 +8600,6 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
 
         if (isSingleMonster) {
             if (monsterSprite && primaryMonsterId) return `${monsterSprite}#${primaryMonsterId}`;
-            if (actionsSprite && zoneId) return `${actionsSprite}#${zoneId}`;
         } else {
             if (actionsSprite && zoneId) return `${actionsSprite}#${zoneId}`;
             if (monsterSprite && primaryMonsterId) return `${monsterSprite}#${primaryMonsterId}`;

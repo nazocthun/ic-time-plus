@@ -1436,8 +1436,8 @@ for (const marker of [
     console.log("  [PASS CHECK] Unconfigured combat/special materials priced as infinite (null / ∞) & exempt items preserved");
 
     // 22. Verify upstream ICTime v1.0.56 rebase + multiplicative catalyst & infinite-time protections
-    if (!src.includes("// @version      1.0.56-mod.17") || !src.includes('window.__ICTIME_VERSION__ = "1.0.56-mod.17"')) {
-        throw new Error("Expected version 1.0.56-mod.17 metadata in dist/ICTime.user.js");
+    if (!src.includes("// @version      1.0.56-mod.18") || !src.includes('window.__ICTIME_VERSION__ = "1.0.56-mod.18"')) {
+        throw new Error("Expected version 1.0.56-mod.18 metadata in dist/ICTime.user.js");
     }
     for (const staleSym of ["FLAT_DUNGEON_CHEST_HRID_SET", "TIME_CALCULATOR_ITEM_HRIDS", "getItemHridFromHoveredSource", "taskTimeRefreshFrame", "LABYRINTH_SHOE_ZERO_ENHANCEMENT_MATERIAL_ITEM_HRIDS"]) {
         if (new RegExp(`\\b${staleSym}\\b`).test(src)) {

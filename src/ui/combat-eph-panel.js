@@ -333,13 +333,25 @@
 
         if (!_spriteDiscoveryInFlight && typeof fetch === "function" && typeof document !== "undefined") {
             _spriteDiscoveryInFlight = true;
-            const scriptUrls = Array.from(document.querySelectorAll("script[src]"))
-                .map((node) => node.src)
-                .filter((src) => src && src.startsWith(location.origin) && src.endsWith(".js"));
+            const urlSet = new Set();
+            for (const node of document.querySelectorAll("script[src]")) {
+                if (node.src && node.src.startsWith(location.origin) && node.src.endsWith(".js")) {
+                    urlSet.add(node.src);
+                }
+            }
+            if (typeof performance !== "undefined" && typeof performance.getEntriesByType === "function") {
+                for (const entry of performance.getEntriesByType("resource") || []) {
+                    const u = String(entry?.name || "");
+                    if (u.startsWith(location.origin) && u.includes("/static/js/") && u.endsWith(".js")) {
+                        urlSet.add(u);
+                    }
+                }
+            }
+            const scriptUrls = Array.from(urlSet);
             (async () => {
                 let foundAny = false;
                 try {
-                    const spriteRegex = /["'](\/static\/media\/(combat_monsters|actions|items|skills|misc)_sprite\.[a-zA-Z0-9_-]+\.svg)["']/g;
+                    const spriteRegex = /(?:^|["'`(\s])(\/?static\/media\/(combat_monsters|actions|items|skills|misc)_sprite\.[a-zA-Z0-9_-]+\.svg)/g;
                     for (const src of scriptUrls) {
                         if (state.discoveredSpriteBaseMap?.has("combat_monsters") && state.discoveredSpriteBaseMap?.has("actions")) break;
                         try {
@@ -347,10 +359,14 @@
                             if (!res.ok) continue;
                             const text = await res.text();
                             if (!text.includes("_sprite.")) continue;
+                            spriteRegex.lastIndex = 0;
                             let m;
                             while ((m = spriteRegex.exec(text))) {
-                                if (m[2] && m[1] && !state.discoveredSpriteBaseMap?.has(m[2])) {
-                                    state.discoveredSpriteBaseMap?.set(m[2], `${location.origin}${m[1]}`);
+                                const rawPath = m[1];
+                                const spriteKey = m[2];
+                                if (spriteKey && rawPath && !state.discoveredSpriteBaseMap?.has(spriteKey)) {
+                                    const normPath = rawPath.startsWith("/") ? rawPath : `/${rawPath}`;
+                                    state.discoveredSpriteBaseMap?.set(spriteKey, `${location.origin}${normPath}`);
                                     foundAny = true;
                                 }
                             }
@@ -410,7 +426,6 @@
 
         if (isSingleMonster) {
             if (monsterSprite && primaryMonsterId) return `${monsterSprite}#${primaryMonsterId}`;
-            if (actionsSprite && zoneId) return `${actionsSprite}#${zoneId}`;
         } else {
             if (actionsSprite && zoneId) return `${actionsSprite}#${zoneId}`;
             if (monsterSprite && primaryMonsterId) return `${monsterSprite}#${primaryMonsterId}`;
