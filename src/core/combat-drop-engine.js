@@ -323,6 +323,65 @@
         if (typeof refreshOpenTooltips === "function") refreshOpenTooltips();
     }
 
+    function serializeCombatEphConfigForJson() {
+        loadCombatEphConfig();
+        return {
+            combatDropRatePct: combatEphState.combatDropRatePct,
+            combatDropQtyPct: combatEphState.combatDropQtyPct,
+            combatRareFindPct: combatEphState.combatRareFindPct,
+            globalConsumables: (combatEphState.globalConsumables || []).map((c) => ({
+                itemHrid: c.itemHrid,
+                perHour: c.perHour,
+            })),
+            zones: JSON.parse(JSON.stringify(combatEphState.zones || {})),
+            simHours: combatEphState.simHours,
+            simOptMode: combatEphState.simOptMode,
+            simMaxDeathsPerHour: combatEphState.simMaxDeathsPerHour,
+            simSelectedSources: Array.isArray(combatEphState.simSelectedSources) && combatEphState.simSelectedSources.length > 0
+                ? combatEphState.simSelectedSources.map(String)
+                : ["__equipped__"],
+        };
+    }
+
+    function importCombatEphConfigFromObject(rawConfig) {
+        if (!rawConfig || typeof rawConfig !== "object" || Array.isArray(rawConfig)) {
+            return {
+                ok: false,
+                zoneCount: 0,
+                message: isZh ? "战斗 EPH 数据格式无效" : "Invalid Combat EPH data",
+            };
+        }
+        loadCombatEphConfig();
+        combatEphState.combatDropRatePct = Math.max(0, Number(rawConfig.combatDropRatePct || 0));
+        combatEphState.combatDropQtyPct = Math.max(0, Number(rawConfig.combatDropQtyPct || 0));
+        combatEphState.combatRareFindPct = Math.max(0, Number(rawConfig.combatRareFindPct || 0));
+        combatEphState.globalConsumables = normalizeConsumableList(rawConfig.globalConsumables);
+        const normalizedZones = {};
+        if (rawConfig.zones && typeof rawConfig.zones === "object") {
+            for (const [zHrid, zRaw] of Object.entries(rawConfig.zones)) {
+                if (!zHrid) continue;
+                const normZ = normalizeCombatZoneEntry(zRaw, 3);
+                if (!isNormalizedZoneEntryEmpty(normZ)) {
+                    normalizedZones[zHrid] = normZ;
+                }
+            }
+        }
+        combatEphState.zones = normalizedZones;
+        combatEphState.simHours = Math.max(1, Math.min(168, Number(rawConfig.simHours || 24)));
+        combatEphState.simOptMode = rawConfig.simOptMode === "eph" ? "eph" : "ironcow_time";
+        combatEphState.simMaxDeathsPerHour = Number(rawConfig.simMaxDeathsPerHour ?? 0) > 0 ? 1 : 0;
+        combatEphState.simSelectedSources = Array.isArray(rawConfig.simSelectedSources) && rawConfig.simSelectedSources.length > 0
+            ? rawConfig.simSelectedSources.map(String)
+            : ["__equipped__"];
+        saveCombatEphConfig();
+        const zoneCount = Object.keys(normalizedZones).length;
+        return {
+            ok: true,
+            zoneCount,
+            message: isZh ? `已导入 ${zoneCount} 张战斗地图 EPH 配置` : `Imported ${zoneCount} combat zone EPH configs`,
+        };
+    }
+
     function getCombatZoneDisplayName(zoneAction) {
         if (!zoneAction) return "";
         if (isZh) {

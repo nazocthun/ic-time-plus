@@ -1436,8 +1436,8 @@ for (const marker of [
     console.log("  [PASS CHECK] Unconfigured combat/special materials priced as infinite (null / ∞) & exempt items preserved");
 
     // 22. Verify upstream ICTime v1.0.56 rebase + multiplicative catalyst & infinite-time protections
-    if (!src.includes("// @version      1.0.56-mod.7") || !src.includes('window.__ICTIME_VERSION__ = "1.0.56-mod.7"')) {
-        throw new Error("Expected version 1.0.56-mod.7 metadata in dist/ICTime.user.js");
+    if (!src.includes("// @version      1.0.56-mod.8") || !src.includes('window.__ICTIME_VERSION__ = "1.0.56-mod.8"')) {
+        throw new Error("Expected version 1.0.56-mod.8 metadata in dist/ICTime.user.js");
     }
     for (const staleSym of ["FLAT_DUNGEON_CHEST_HRID_SET", "TIME_CALCULATOR_ITEM_HRIDS", "getItemHridFromHoveredSource", "taskTimeRefreshFrame", "LABYRINTH_SHOE_ZERO_ENHANCEMENT_MATERIAL_ITEM_HRIDS"]) {
         if (new RegExp(`\\b${staleSym}\\b`).test(src)) {
@@ -2388,6 +2388,110 @@ for (const marker of [
         }
     }
     console.log(`  [PASS CHECK] Comparison table (+8 best: prot +${pricedComp.bestRow.protectAt}, ${(pricedComp.bestRow.totalSeconds / 3600).toFixed(2)}h), overrides, Infinity, conservation, includeBaseItem, and +1..+20 ladder`);
+}
+
+// Test 31: Unified Settings JSON Import/Export (Dungeon + Combat EPH) & Dungeon tab cleanup
+{
+    console.log("\n=== Test 31: Settings Unified JSON Import/Export (Dungeon + Combat EPH) ===");
+    const dungeonPanelBlock = extract("function renderTimeCalcDungeonSubPanelInner(host)", "function renderTimeCalcSettingsSubPanel(host)");
+    if (dungeonPanelBlock.includes("导出 JSON") || dungeonPanelBlock.includes("导入 JSON")) {
+        throw new Error("Dungeon sub-panel should not contain JSON import/export buttons anymore");
+    }
+    const settingsPanelBlock = extract("function renderTimeCalcSettingsSubPanelInner(host)", "// =========================================================================\n    // [ICTime-Mod] IronCow Enhancing Calculator Engine");
+    if (!settingsPanelBlock.includes("数据导入与导出") || !settingsPanelBlock.includes("exportIctimePlusDataToJson")) {
+        throw new Error("Settings sub-panel should contain unified Dungeon & Combat EPH JSON import/export UI");
+    }
+
+    const storage = new Map();
+    const simSandbox = {
+        console, Math, Date, JSON, Array, Object, Map, Set, Number, String, Boolean, RegExp, Error, TypeError, RangeError, Promise,
+        parseInt, parseFloat, isNaN, isFinite, encodeURIComponent, decodeURIComponent,
+        setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
+        requestAnimationFrame: () => 0, cancelAnimationFrame: () => {},
+        AbortController, URL, URLSearchParams, Blob,
+        location: { hostname: "www.milkywayidle.com", origin: "https://www.milkywayidle.com", href: "https://www.milkywayidle.com/", search: "" },
+        navigator: { language: "zh-CN", languages: ["zh-CN"] },
+        localStorage: { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, String(v)), removeItem: (k) => storage.delete(k) },
+        document: { body: null, documentElement: { lang: "zh-CN" }, getElementById: () => null, querySelector: () => null, querySelectorAll: () => [], addEventListener: () => {}, createElement: () => ({ style: {}, dataset: {}, classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } }, appendChild() {}, append() {}, addEventListener() {}, setAttribute() {} }) },
+        GM_getValue: (k, d) => (storage.has(k) ? storage.get(k) : d),
+        GM_setValue: (k, v) => storage.set(k, v),
+        GM_addValueChangeListener: () => 0, GM_removeValueChangeListener: () => {},
+        MutationObserver: class { observe() {} disconnect() {} },
+        Element: class {}, HTMLElement: class {}, Node: { TEXT_NODE: 3 }, WebSocket: class { constructor() {} },
+        addEventListener: () => {}, removeEventListener: () => {},
+    };
+    simSandbox.window = simSandbox;
+    simSandbox.globalThis = simSandbox;
+    simSandbox.unsafeWindow = simSandbox;
+    simSandbox.self = simSandbox;
+    vm.runInNewContext(src, simSandbox);
+    const dbg = simSandbox.__ICTIME_DEBUG__;
+    const st = dbg.state;
+
+    // Seed Dungeon + Combat EPH data via unified import
+    const seedBundle = {
+        version: 1,
+        type: "ICTimePlus_ConfigExport",
+        dungeonEntries: [
+            { itemHrid: "/items/chimerical_chest", dungeonTier: 0, partyCount: 5, runMinutes: 18.5, foods: [], drinks: [] },
+        ],
+        combatEph: {
+            combatDropRatePct: 15,
+            combatDropQtyPct: 20,
+            combatRareFindPct: 5,
+            globalConsumables: [{ itemHrid: "/items/lucky_coffee", perHour: 12 }],
+            zones: {
+                "/actions/combat/twilight_zone": {
+                    parties: { "1": { activeTier: 0, tiers: { "0": { eph: 420, consumables: null, simMeta: null } } } },
+                },
+            },
+            simHours: 12,
+            simOptMode: "eph",
+            simMaxDeathsPerHour: 1,
+            simSelectedSources: ["__equipped__"],
+        },
+    };
+    const imp1 = dbg.importIctimePlusDataFromJson(JSON.stringify(seedBundle));
+    if (!imp1.ok || imp1.dungeonCount !== 1 || imp1.combatZoneCount !== 1) {
+        throw new Error(`Unified import failed: ${JSON.stringify(imp1)}`);
+    }
+
+    // Export both and verify round-trip
+    const exportedBoth = JSON.parse(dbg.exportIctimePlusDataToJson({ includeDungeon: true, includeCombatEph: true }));
+    if (exportedBoth.type !== "ICTimePlus_ConfigExport") throw new Error("Unexpected export type");
+    if (exportedBoth.dungeonEntries?.length !== 1 || exportedBoth.dungeonEntries[0].runMinutes !== 18.5) {
+        throw new Error(`Dungeon export mismatch: ${JSON.stringify(exportedBoth.dungeonEntries)}`);
+    }
+    if (exportedBoth.combatEph?.zones?.["/actions/combat/twilight_zone"]?.parties?.["1"]?.tiers?.["0"]?.eph !== 420) {
+        throw new Error(`Combat EPH export mismatch: ${JSON.stringify(exportedBoth.combatEph)}`);
+    }
+
+    // Legacy dungeon-only import must update dungeon WITHOUT wiping Combat EPH
+    const legacyDungeon = [{ itemHrid: "/items/sinister_chest", dungeonTier: 0, partyCount: 5, runMinutes: 22, foods: [], drinks: [] }];
+    const imp2 = dbg.importIctimePlusDataFromJson(JSON.stringify(legacyDungeon));
+    if (!imp2.ok || imp2.dungeonCount !== 1 || imp2.combatZoneCount !== 0) {
+        throw new Error(`Legacy dungeon import failed: ${JSON.stringify(imp2)}`);
+    }
+    const afterLegacy = JSON.parse(dbg.exportIctimePlusDataToJson({ includeDungeon: true, includeCombatEph: true }));
+    if (afterLegacy.dungeonEntries[0].itemHrid !== "/items/sinister_chest") {
+        throw new Error("Legacy dungeon import did not update dungeonEntries");
+    }
+    if (afterLegacy.combatEph?.zones?.["/actions/combat/twilight_zone"]?.parties?.["1"]?.tiers?.["0"]?.eph !== 420) {
+        throw new Error("Legacy dungeon import must not wipe existing Combat EPH");
+    }
+
+    // Combat-only export/import must not wipe Dungeon
+    const combatOnlyJson = dbg.exportIctimePlusDataToJson({ includeDungeon: false, includeCombatEph: true });
+    const combatOnlyObj = JSON.parse(combatOnlyJson);
+    if ("dungeonEntries" in combatOnlyObj) throw new Error("Combat-only export should omit dungeonEntries");
+    combatOnlyObj.combatEph.zones["/actions/combat/golem_cave"] = {
+        parties: { "1": { activeTier: 0, tiers: { "0": { eph: 510, consumables: null, simMeta: null } } } },
+    };
+    const imp3 = dbg.importIctimePlusDataFromJson(JSON.stringify(combatOnlyObj));
+    if (!imp3.ok || imp3.combatZoneCount !== 2 || st.timeCalculatorEntries.length !== 1) {
+        throw new Error(`Combat-only import failed or wiped dungeon: ${JSON.stringify(imp3)}, dungeonLen=${st.timeCalculatorEntries.length}`);
+    }
+    console.log("  [PASS CHECK] Unified Settings JSON import/export (Dungeon + Combat EPH, legacy compat, partial update isolation)");
 }
 
 console.log("\nALL REFACTORED ICTIME-MOD VERIFICATION TESTS PASSED!");

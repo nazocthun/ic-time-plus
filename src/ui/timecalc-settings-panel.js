@@ -7,6 +7,114 @@
         expandedConsumableItemHrid: "", // chest itemHrid currently editing consumables inline
     };
 
+    const settingsIoUiState = {
+        exportIncludeDungeon: true,
+        exportIncludeCombatEph: true,
+    };
+
+    function exportIctimePlusDataToJson({ includeDungeon = true, includeCombatEph = true } = {}) {
+        const payload = {
+            version: 1,
+            type: "ICTimePlus_ConfigExport",
+            exportedAt: new Date().toISOString(),
+        };
+        if (includeDungeon) {
+            const chestSet = getFlatDungeonChestHridSet();
+            const serialized = typeof serializeTimeCalculatorEntriesForJson === "function"
+                ? serializeTimeCalculatorEntriesForJson()
+                : { entries: [] };
+            const rawEntries = Array.isArray(serialized) ? serialized : (serialized?.entries || []);
+            payload.dungeonEntries = rawEntries.filter((e) => chestSet.has(e?.itemHrid));
+        }
+        if (includeCombatEph && typeof serializeCombatEphConfigForJson === "function") {
+            payload.combatEph = serializeCombatEphConfigForJson();
+        }
+        return JSON.stringify(payload, null, 2);
+    }
+
+    function importIctimePlusDataFromJson(rawJson) {
+        let parsed = null;
+        try {
+            parsed = JSON.parse(String(rawJson || ""));
+        } catch (_err) {
+            return {
+                ok: false,
+                dungeonCount: 0,
+                combatZoneCount: 0,
+                message: isZh ? "JSON 解析失败，请检查格式是否正确。" : "Failed to parse JSON.",
+            };
+        }
+
+        let importedDungeon = false;
+        let importedCombat = false;
+        let dungeonCount = 0;
+        let combatZoneCount = 0;
+
+        // 1. Unified ICTimePlus bundle (may contain dungeonEntries and/or combatEph)
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed) &&
+            (Object.prototype.hasOwnProperty.call(parsed, "dungeonEntries") || Object.prototype.hasOwnProperty.call(parsed, "combatEph"))) {
+            if (Array.isArray(parsed.dungeonEntries) && typeof importTimeCalculatorEntriesFromJson === "function") {
+                const res = importTimeCalculatorEntriesFromJson(JSON.stringify(parsed.dungeonEntries));
+                if (res?.ok) {
+                    importedDungeon = true;
+                    dungeonCount = Number(res.count || 0);
+                }
+            }
+            if (parsed.combatEph && typeof parsed.combatEph === "object" && typeof importCombatEphConfigFromObject === "function") {
+                const res = importCombatEphConfigFromObject(parsed.combatEph);
+                if (res?.ok) {
+                    importedCombat = true;
+                    combatZoneCount = Number(res.zoneCount || 0);
+                }
+            }
+        } else if (Array.isArray(parsed) || (parsed && typeof parsed === "object" && Array.isArray(parsed.entries))) {
+            // 2. Legacy ICTime dungeon-only JSON
+            if (typeof importTimeCalculatorEntriesFromJson === "function") {
+                const res = importTimeCalculatorEntriesFromJson(rawJson);
+                if (!res?.ok) {
+                    return { ok: false, dungeonCount: 0, combatZoneCount: 0, message: res?.message || (isZh ? "地牢配置导入失败" : "Dungeon import failed") };
+                }
+                importedDungeon = true;
+                dungeonCount = Number(res.count || 0);
+            }
+        } else if (parsed && typeof parsed === "object" && parsed.zones && typeof parsed.zones === "object") {
+            // 3. Standalone Combat EPH JSON
+            if (typeof importCombatEphConfigFromObject === "function") {
+                const res = importCombatEphConfigFromObject(parsed);
+                if (!res?.ok) {
+                    return { ok: false, dungeonCount: 0, combatZoneCount: 0, message: res?.message || (isZh ? "战斗 EPH 导入失败" : "Combat EPH import failed") };
+                }
+                importedCombat = true;
+                combatZoneCount = Number(res.zoneCount || 0);
+            }
+        }
+
+        if (!importedDungeon && !importedCombat) {
+            return {
+                ok: false,
+                dungeonCount: 0,
+                combatZoneCount: 0,
+                message: isZh ? "未识别到有效的地牢配置或战斗 EPH 数据。" : "No valid Dungeon or Combat EPH data found.",
+            };
+        }
+
+        if (typeof clearCaches === "function") clearCaches();
+        if (typeof rerenderTimeCalculatorPanel === "function") rerenderTimeCalculatorPanel();
+        if (typeof refreshOpenTooltips === "function") refreshOpenTooltips();
+        if (typeof renderAlchemyTransmuteInference === "function") renderAlchemyTransmuteInference();
+        if (typeof renderEnhancingRecommendation === "function") renderEnhancingRecommendation();
+
+        const parts = [];
+        if (importedDungeon) parts.push(isZh ? `地牢配置 ${dungeonCount} 项` : `${dungeonCount} dungeon entries`);
+        if (importedCombat) parts.push(isZh ? `战斗 EPH ${combatZoneCount} 张地图` : `${combatZoneCount} combat zones`);
+        return {
+            ok: true,
+            dungeonCount,
+            combatZoneCount,
+            message: isZh ? `导入成功：已更新${parts.join("、")}。` : `Imported: ${parts.join(", ")}.`,
+        };
+    }
+
     const FLAT_DUNGEON_GROUPS = [
         {
             id: "chimerical",
@@ -765,65 +873,9 @@
                 : (isZh ? "模拟器导入失败，请确认模拟器已运行、已有模拟结果，且角色一致。" : "Simulator import failed."));
         });
 
-        const exportJsonBtn = makeActionBtn(
-            isZh ? "📤 导出 JSON" : "Export JSON",
-            "rgba(88,166,255,0.4)", "rgba(88,166,255,0.12)", "#79b8ff"
-        );
-        exportJsonBtn.addEventListener("click", async () => {
-            const chestSet = getFlatDungeonChestHridSet();
-            const filteredEntries = serializeTimeCalculatorEntriesForJson().filter((e) => chestSet.has(e?.itemHrid));
-            const json = JSON.stringify(filteredEntries, null, 2);
-            try {
-                await navigator.clipboard.writeText(json);
-                alert(isZh ? "地牢配置 JSON 已复制到剪贴板。" : "Dungeon JSON copied to clipboard.");
-            } catch (_error) {
-                state.timeCalculatorJsonPanelOpen = true;
-                rerenderTimeCalculatorPanel();
-                requestAnimationFrame(() => {
-                    const textarea = state.timeCalculatorContainer?.querySelector("[data-ictime-time-calc-json-input]");
-                    if (textarea instanceof HTMLTextAreaElement) {
-                        textarea.value = json;
-                        textarea.focus();
-                        textarea.select();
-                    }
-                });
-            }
-        });
-
-        const toggleJsonBtn = makeActionBtn(
-            state.timeCalculatorJsonPanelOpen ? (isZh ? "收起 JSON ▴" : "Hide JSON ▴") : (isZh ? "📋 导入 JSON" : "Import JSON"),
-            "rgba(188,140,255,0.4)", "rgba(188,140,255,0.12)", "#d2a8ff"
-        );
-        toggleJsonBtn.addEventListener("click", () => {
-            state.timeCalculatorJsonPanelOpen = !state.timeCalculatorJsonPanelOpen;
-            rerenderTimeCalculatorPanel();
-        });
-
-        cmdBtns.append(importSimBtn, exportJsonBtn, toggleJsonBtn);
+        cmdBtns.append(importSimBtn);
         cmdTop.append(cmdTitle, cmdBtns);
         cmdCard.appendChild(cmdTop);
-
-        if (state.timeCalculatorJsonPanelOpen) {
-            const jsonBox = document.createElement("div");
-            jsonBox.style.cssText = "display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:6px;background:#10131f;border:1px solid rgba(188,140,255,0.3);";
-            const jsonInput = document.createElement("textarea");
-            jsonInput.dataset.ictimeTimeCalcJsonInput = "true";
-            jsonInput.placeholder = isZh
-                ? "粘贴时间面板 JSON。导入会更新地牢宝箱与精炼箱子配置。"
-                : "Paste time calculator JSON.";
-            jsonInput.style.cssText = "width:100%;box-sizing:border-box;min-height:84px;resize:vertical;padding:6px 8px;border-radius:4px;border:1px solid rgba(255,255,255,0.16);background:#0d1117;color:#e6edf3;font-size:11px;font-family:monospace;";
-            const confirmImportBtn = makeActionBtn(
-                isZh ? "✓ 确认导入并更新" : "Confirm Import",
-                "rgba(188,140,255,0.5)", "rgba(188,140,255,0.2)", "#d2a8ff"
-            );
-            confirmImportBtn.style.alignSelf = "flex-end";
-            confirmImportBtn.addEventListener("click", () => {
-                const result = importTimeCalculatorEntriesFromJson(jsonInput.value);
-                alert(result.message);
-            });
-            jsonBox.append(jsonInput, confirmImportBtn);
-            cmdCard.appendChild(jsonBox);
-        }
         host.appendChild(cmdCard);
 
         // 2. Flat Dungeon Cards (classic 4 + any dynamically discovered dungeon from game data)
@@ -1153,4 +1205,173 @@
         grid.appendChild(mirrorCard);
 
         host.appendChild(grid);
+
+        // Card 5: Unified Data Import & Export (Dungeon + Combat EPH)
+        const ioCard = makeSettingsCard(isZh ? "📦 数据导入与导出（地牢配置 & 战斗 EPH）" : "📦 Data Import & Export (Dungeon & Combat EPH)");
+
+        const chestHridSet = getFlatDungeonChestHridSet();
+        const configuredDungeonCount = (state.timeCalculatorEntries || []).filter(
+            (e) => e && chestHridSet.has(e.itemHrid) && parseNonNegativeDecimal(e.runMinutes) > 0
+        ).length;
+        if (typeof loadCombatEphConfig === "function") loadCombatEphConfig();
+        const configuredCombatZoneCount = Object.keys(combatEphState?.zones || {}).length;
+
+        const ioDesc = document.createElement("div");
+        ioDesc.style.cssText = "font-size:11px;color:#8b949e;line-height:1.45;";
+        ioDesc.textContent = isZh
+            ? "支持统一或单独导出/导入地牢配置与战斗 EPH 数据（导入自动识别内容，并兼容旧版地牢 JSON；未包含的模块不会被清空）。"
+            : "Export or import Dungeon and Combat EPH configs together or individually (auto-detects included sections and legacy Dungeon JSON).";
+        ioCard.appendChild(ioDesc);
+
+        const exportBar = document.createElement("div");
+        exportBar.style.cssText = "display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:7px 9px;border-radius:6px;background:#10131f;border:1px solid rgba(255,255,255,0.08);";
+
+        const scopeWrap = document.createElement("div");
+        scopeWrap.style.cssText = "display:flex;flex-wrap:wrap;align-items:center;gap:12px;";
+        const makeScopeCb = (labelText, checked, onChange) => {
+            const lbl = document.createElement("label");
+            lbl.style.cssText = "display:inline-flex;align-items:center;gap:5px;cursor:pointer;font-size:11px;color:#e6edf3;";
+            const cb = document.createElement("input");
+            cb.type = "checkbox";
+            cb.checked = checked;
+            cb.addEventListener("change", () => onChange(cb.checked));
+            lbl.append(cb, document.createTextNode(labelText));
+            return lbl;
+        };
+        scopeWrap.append(
+            makeScopeCb(
+                isZh ? `地牢配置（已配 ${configuredDungeonCount} 项）` : `Dungeon (${configuredDungeonCount})`,
+                settingsIoUiState.exportIncludeDungeon,
+                (v) => { settingsIoUiState.exportIncludeDungeon = v; }
+            ),
+            makeScopeCb(
+                isZh ? `战斗 EPH（已配 ${configuredCombatZoneCount} 张图）` : `Combat EPH (${configuredCombatZoneCount} zones)`,
+                settingsIoUiState.exportIncludeCombatEph,
+                (v) => { settingsIoUiState.exportIncludeCombatEph = v; }
+            )
+        );
+
+        const ioBtnWrap = document.createElement("div");
+        ioBtnWrap.style.cssText = "display:flex;flex-wrap:wrap;align-items:center;gap:6px;";
+        const makeIoBtn = (text, border, bg, color) => {
+            const b = document.createElement("button");
+            b.type = "button";
+            b.textContent = text;
+            b.style.cssText = `padding:4px 10px;border-radius:5px;cursor:pointer;font-size:11px;font-weight:600;border:1px solid ${border};background:${bg};color:${color};white-space:nowrap;`;
+            return b;
+        };
+
+        const statusLine = document.createElement("div");
+        statusLine.style.cssText = "font-size:11px;display:none;padding:5px 8px;border-radius:5px;";
+        const showStatus = (ok, msg) => {
+            statusLine.textContent = msg;
+            statusLine.style.display = "block";
+            statusLine.style.color = ok ? "#3fb950" : "#ff7b72";
+            statusLine.style.background = ok ? "rgba(63,185,80,0.10)" : "rgba(248,81,73,0.10)";
+            statusLine.style.border = ok ? "1px solid rgba(63,185,80,0.32)" : "1px solid rgba(248,81,73,0.35)";
+        };
+
+        const jsonTextarea = document.createElement("textarea");
+        jsonTextarea.dataset.ictimeSettingsJsonInput = "true";
+        jsonTextarea.placeholder = isZh
+            ? "在此粘贴导出的 JSON 数据，或点击上方「导出」查看内容..."
+            : "Paste exported JSON here, or click Export above...";
+        jsonTextarea.style.cssText = "width:100%;box-sizing:border-box;min-height:96px;resize:vertical;padding:7px 9px;border-radius:5px;border:1px solid rgba(255,255,255,0.16);background:#0d1117;color:#e6edf3;font-size:11px;font-family:monospace;";
+
+        const copyExportBtn = makeIoBtn(
+            isZh ? "📤 复制导出 JSON" : "📤 Copy Export JSON",
+            "rgba(88,166,255,0.45)", "rgba(88,166,255,0.14)", "#79b8ff"
+        );
+        copyExportBtn.addEventListener("click", async () => {
+            if (!settingsIoUiState.exportIncludeDungeon && !settingsIoUiState.exportIncludeCombatEph) {
+                showStatus(false, isZh ? "请至少勾选一项要导出的数据。" : "Select at least one data section to export.");
+                return;
+            }
+            const json = exportIctimePlusDataToJson({
+                includeDungeon: settingsIoUiState.exportIncludeDungeon,
+                includeCombatEph: settingsIoUiState.exportIncludeCombatEph,
+            });
+            jsonTextarea.value = json;
+            try {
+                await navigator.clipboard.writeText(json);
+                showStatus(true, isZh ? "导出 JSON 已复制到剪贴板，并已填入下方文本框。" : "Exported JSON copied to clipboard.");
+            } catch (_err) {
+                jsonTextarea.focus();
+                jsonTextarea.select();
+                showStatus(true, isZh ? "已生成导出 JSON 并选中下方文本框，请按 Ctrl/Cmd+C 复制。" : "Exported JSON placed in textarea below.");
+            }
+        });
+
+        const downloadBtn = makeIoBtn(
+            isZh ? "💾 下载 JSON 文件" : "💾 Download .json",
+            "rgba(63,185,80,0.45)", "rgba(63,185,80,0.14)", "#aff5b4"
+        );
+        downloadBtn.addEventListener("click", () => {
+            if (!settingsIoUiState.exportIncludeDungeon && !settingsIoUiState.exportIncludeCombatEph) {
+                showStatus(false, isZh ? "请至少勾选一项要导出的数据。" : "Select at least one data section to export.");
+                return;
+            }
+            const json = exportIctimePlusDataToJson({
+                includeDungeon: settingsIoUiState.exportIncludeDungeon,
+                includeCombatEph: settingsIoUiState.exportIncludeCombatEph,
+            });
+            const blob = new Blob([json], { type: "application/json;charset=utf-8" });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement("a");
+            const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+            a.href = url;
+            a.download = `ictime-plus-config-${stamp}.json`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            showStatus(true, isZh ? `已触发下载 ictime-plus-config-${stamp}.json` : `Downloaded ictime-plus-config-${stamp}.json`);
+        });
+
+        ioBtnWrap.append(copyExportBtn, downloadBtn);
+        exportBar.append(scopeWrap, ioBtnWrap);
+        ioCard.appendChild(exportBar);
+        ioCard.appendChild(jsonTextarea);
+
+        const importBar = document.createElement("div");
+        importBar.style.cssText = "display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;";
+
+        const fileInput = document.createElement("input");
+        fileInput.type = "file";
+        fileInput.accept = ".json,application/json";
+        fileInput.style.display = "none";
+        fileInput.addEventListener("change", () => {
+            const file = fileInput.files?.[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = () => {
+                const text = String(reader.result || "");
+                jsonTextarea.value = text;
+                const res = importIctimePlusDataFromJson(text);
+                showStatus(res.ok, res.message);
+                alert(res.message);
+            };
+            reader.readAsText(file);
+            fileInput.value = "";
+        });
+
+        const importFileBtn = makeIoBtn(
+            isZh ? "📂 选择 JSON 文件导入" : "📂 Import from File",
+            "rgba(188,140,255,0.4)", "rgba(188,140,255,0.12)", "#d2a8ff"
+        );
+        importFileBtn.addEventListener("click", () => fileInput.click());
+
+        const confirmImportBtn = makeIoBtn(
+            isZh ? "✓ 确认导入并更新" : "✓ Confirm Import",
+            "rgba(188,140,255,0.55)", "rgba(188,140,255,0.22)", "#e2c6ff"
+        );
+        confirmImportBtn.addEventListener("click", () => {
+            const res = importIctimePlusDataFromJson(jsonTextarea.value);
+            showStatus(res.ok, res.message);
+            alert(res.message);
+        });
+
+        importBar.append(fileInput, importFileBtn, confirmImportBtn);
+        ioCard.append(importBar, statusLine);
+        host.appendChild(ioCard);
     }
