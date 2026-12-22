@@ -7,9 +7,33 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const cliArgs = new Set(process.argv.slice(2));
+
+function getCurrentGitBranch() {
+    try {
+        return execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], {
+            cwd: __dirname,
+            encoding: "utf8",
+            stdio: ["ignore", "pipe", "ignore"],
+        }).trim();
+    } catch {
+        return "main";
+    }
+}
+
+const CURRENT_BRANCH = getCurrentGitBranch();
+const IS_BETA_BUILD = cliArgs.has("--beta") || (!cliArgs.has("--release") && CURRENT_BRANCH !== "main");
+const BASE_VERSION = "1.0.56-mod.18";
+const BETA_VERSION = "1.0.56-mod.18-beta.1";
+const BUILD_VERSION = IS_BETA_BUILD ? BETA_VERSION : BASE_VERSION;
+const NAME_SUFFIX = IS_BETA_BUILD ? " (Beta)" : "";
+const NAMESPACE_URI = IS_BETA_BUILD
+    ? "https://github.com/nazocthun/ic-time-plus#beta"
+    : "https://github.com/nazocthun/ic-time-plus";
 
 function read(rel) {
     return fs.readFileSync(path.join(__dirname, rel), "utf8");
@@ -55,11 +79,11 @@ code = replaceExact(
 // @description:en  Show item time cost and related helper info in Milky Way Idle.
 // @description:zh-CN  在 Milky Way Idle 中显示物品时间成本及相关辅助信息。
 // @author       dakonglong`,
-    `// @name         ICTime Plus
-// @name:en      ICTime Plus
-// @name:zh-CN   ICTime Plus 铁牛时间与稀有链计算
-// @namespace    https://github.com/nazocthun/ic-time-plus
-// @version      1.0.56-mod.18
+    `// @name         ICTime Plus${NAME_SUFFIX}
+// @name:en      ICTime Plus${NAME_SUFFIX}
+// @name:zh-CN   ICTime Plus 铁牛时间与稀有链计算${NAME_SUFFIX}
+// @namespace    ${NAMESPACE_URI}
+// @version      ${BUILD_VERSION}
 // @description  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:en  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:zh-CN  在 Milky Way Idle 中显示物品时间成本、稀有转化链规划与铁牛辅助信息（MIT 重构增强版）。
@@ -70,7 +94,7 @@ code = replaceExact(
 code = replaceExact(
     code,
     `    window.__ICTIME_VERSION__ = "1.0.56";`,
-    `    window.__ICTIME_VERSION__ = "1.0.56-mod.18";`,
+    `    window.__ICTIME_VERSION__ = "${BUILD_VERSION}";`,
     "runtime-version"
 );
 
@@ -1803,7 +1827,10 @@ code = replaceExact(
 
 const distDir = path.join(__dirname, "dist");
 fs.mkdirSync(distDir, { recursive: true });
-const distOut = path.join(distDir, "ICTime.user.js");
+const outFileName = IS_BETA_BUILD ? "ICTime.beta.user.js" : "ICTime.user.js";
+const distOut = path.join(distDir, outFileName);
 fs.writeFileSync(distOut, code, "utf8");
 
-console.log(`Built ${distOut} (${(code.length / 1024).toFixed(1)} KB, ${code.split("\n").length} lines)`);
+console.log(
+    `Built ${distOut} [${IS_BETA_BUILD ? "BETA" : "RELEASE"} | branch=${CURRENT_BRANCH} | v${BUILD_VERSION}] (${(code.length / 1024).toFixed(1)} KB, ${code.split("\n").length} lines)`
+);

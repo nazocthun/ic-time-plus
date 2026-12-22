@@ -7,10 +7,26 @@
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
+import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const bundlePath = path.join(__dirname, "..", "dist", "ICTime.user.js");
+const cliArgs = new Set(process.argv.slice(2));
+function getCurrentGitBranch() {
+    try {
+        return execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], {
+            cwd: path.join(__dirname, ".."),
+            encoding: "utf8",
+            stdio: ["ignore", "pipe", "ignore"],
+        }).trim();
+    } catch {
+        return "main";
+    }
+}
+const isBetaVerify = cliArgs.has("--beta") || (!cliArgs.has("--release") && getCurrentGitBranch() !== "main");
+const expectedVersion = isBetaVerify ? "1.0.56-mod.18-beta.1" : "1.0.56-mod.18";
+const bundleFileName = isBetaVerify ? "ICTime.beta.user.js" : "ICTime.user.js";
+const bundlePath = path.join(__dirname, "..", "dist", bundleFileName);
 const src = fs.readFileSync(bundlePath, "utf8");
 
 // Load real MWI itemDetailMap & openableLootDropMap converted from bundled game-data.json
@@ -1436,8 +1452,8 @@ for (const marker of [
     console.log("  [PASS CHECK] Unconfigured combat/special materials priced as infinite (null / ∞) & exempt items preserved");
 
     // 22. Verify upstream ICTime v1.0.56 rebase + multiplicative catalyst & infinite-time protections
-    if (!src.includes("// @version      1.0.56-mod.18") || !src.includes('window.__ICTIME_VERSION__ = "1.0.56-mod.18"')) {
-        throw new Error("Expected version 1.0.56-mod.18 metadata in dist/ICTime.user.js");
+    if (!src.includes(`// @version      ${expectedVersion}`) || !src.includes(`window.__ICTIME_VERSION__ = "${expectedVersion}"`)) {
+        throw new Error(`Expected version ${expectedVersion} metadata in dist/${bundleFileName}`);
     }
     for (const staleSym of ["FLAT_DUNGEON_CHEST_HRID_SET", "TIME_CALCULATOR_ITEM_HRIDS", "getItemHridFromHoveredSource", "taskTimeRefreshFrame", "LABYRINTH_SHOE_ZERO_ENHANCEMENT_MATERIAL_ITEM_HRIDS"]) {
         if (new RegExp(`\\b${staleSym}\\b`).test(src)) {
