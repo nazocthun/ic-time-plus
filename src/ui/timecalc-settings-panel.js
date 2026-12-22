@@ -1099,6 +1099,23 @@
             }
         ));
 
+        materialCard.appendChild(makeToggleRow(
+            isZh ? "战斗精华按「战斗配置」EPH 计价" : "Price combat essences via Combat EPH",
+            typeof isCombatEssenceEphPricingEnabled === "function" ? isCombatEssenceEphPricingEnabled() : false,
+            "ictimeCombatEssenceEphPricing",
+            (checked) => {
+                if (typeof setCombatEssenceEphPricingEnabled === "function") {
+                    setCombatEssenceEphPricingEnabled(checked);
+                }
+            }
+        ));
+        const essenceHint = document.createElement("div");
+        essenceHint.style.cssText = "font-size:10px;color:#8b949e;line-height:1.4;margin-top:-4px;padding-left:20px;";
+        essenceHint.textContent = isZh
+            ? "开启后，沼泽精华等 10 种星球战斗精华将按已配置的战斗 EPH 折算工时；对应星球未配 EPH（及 4 种地牢精华）时自动回退为零工时（0s）。关闭时全部按零工时处理。"
+            : "When enabled, planet combat essences use configured Combat EPH; unconfigured planets (and dungeon essences) fall back to 0s.";
+        materialCard.appendChild(essenceHint);
+
         for (const cfg of [
             { essenceHrid: "/items/brewing_essence", label: isZh ? "冲泡精华分解茶叶" : "Brewing essence leaf" },
             { essenceHrid: "/items/tailoring_essence", label: isZh ? "裁缝精华分解皮" : "Tailoring essence hide" },

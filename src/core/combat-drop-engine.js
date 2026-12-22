@@ -5,6 +5,38 @@
     // - Full consumable time accounting (global default + per-zone override)
     // =========================================================================
     const COMBAT_EPH_STORAGE_PREFIX = "ICTimePlus_CombatEph_v1";
+    const COMBAT_ESSENCE_EPH_PRICING_STORAGE_KEY = "ICTime_CombatEssenceEphPricing_v1";
+    let _combatEssenceEphPricingCached = null;
+
+    function isCombatEssenceEphPricingEnabled() {
+        if (_combatEssenceEphPricingCached !== null) return _combatEssenceEphPricingCached;
+        try {
+            const raw = localStorage.getItem(COMBAT_ESSENCE_EPH_PRICING_STORAGE_KEY);
+            _combatEssenceEphPricingCached = raw === "1" || raw === "true";
+        } catch (_e) {
+            _combatEssenceEphPricingCached = false;
+        }
+        return _combatEssenceEphPricingCached;
+    }
+
+    function setCombatEssenceEphPricingEnabled(enabled) {
+        const next = Boolean(enabled);
+        _combatEssenceEphPricingCached = next;
+        if (typeof isTestServer === "undefined" || !isTestServer) {
+            try {
+                localStorage.setItem(COMBAT_ESSENCE_EPH_PRICING_STORAGE_KEY, next ? "1" : "0");
+            } catch (_e) { /* ignore storage errors */ }
+        }
+        state.combatDropPlanMapCache = null;
+        if (typeof clearCaches === "function") clearCaches();
+        if (typeof rerenderTimeCalculatorPanel === "function") rerenderTimeCalculatorPanel();
+        if (typeof hideIctimeDetailPanel === "function") hideIctimeDetailPanel();
+        if (typeof refreshOpenTooltips === "function") refreshOpenTooltips();
+        if (typeof updateBattleLootTimePanels === "function") updateBattleLootTimePanels();
+        if (typeof renderAlchemyTransmuteInference === "function") renderAlchemyTransmuteInference();
+        if (typeof renderEnhancingRecommendation === "function") renderEnhancingRecommendation();
+        return next;
+    }
     const COMBAT_ZONE_ZH_NAMES = {
         "/actions/combat/smelly_planet": "臭臭星球",
         "/actions/combat/fly": "苍蝇",
@@ -1045,7 +1077,7 @@
 
     function getCombatZoneDropTimePlan(itemHrid) {
         if (!itemHrid) return null;
-        if (ZERO_TIME_COMBAT_ESSENCE_HRIDS.has(itemHrid)) return null;
+        if (ZERO_TIME_COMBAT_ESSENCE_HRIDS.has(itemHrid) && !isCombatEssenceEphPricingEnabled()) return null;
         if (SUNSTONE_EQUIVALENT_GEM_HRIDS.has(itemHrid) || itemHrid === SUNSTONE_HRID) return null;
         const map = getCombatDropTimeMap();
         return map.get(itemHrid) || null;

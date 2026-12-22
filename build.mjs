@@ -58,7 +58,7 @@ code = replaceExact(
 // @name:en      ICTime Plus
 // @name:zh-CN   ICTime Plus 铁牛时间与稀有链计算
 // @namespace    https://github.com/nazocthun/ic-time-plus
-// @version      1.0.56-mod.8
+// @version      1.0.56-mod.9
 // @description  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:en  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:zh-CN  在 Milky Way Idle 中显示物品时间成本、稀有转化链规划与铁牛辅助信息（MIT 重构增强版）。
@@ -69,7 +69,7 @@ code = replaceExact(
 code = replaceExact(
     code,
     `    window.__ICTIME_VERSION__ = "1.0.56";`,
-    `    window.__ICTIME_VERSION__ = "1.0.56-mod.8";`,
+    `    window.__ICTIME_VERSION__ = "1.0.56-mod.9";`,
     "runtime-version"
 );
 
@@ -753,6 +753,49 @@ code = replaceExact(
     "hook-calculateItemSeconds"
 );
 
+code = replaceExact(
+    code,
+    `        if (ZERO_TIME_COMBAT_ESSENCE_HRIDS.has(itemHrid)) {
+            state.itemFailureReasonCache.delete(itemHrid);
+            state.itemTimeCache.set(itemHrid, 0);
+            return 0;
+        }`,
+    `        if (ZERO_TIME_COMBAT_ESSENCE_HRIDS.has(itemHrid)) {
+            if (typeof isCombatEssenceEphPricingEnabled === "function" && isCombatEssenceEphPricingEnabled()) {
+                const essencePlan = typeof getCombatZoneDropTimePlan === "function" ? getCombatZoneDropTimePlan(itemHrid) : null;
+                if (essencePlan && Number.isFinite(essencePlan.secondsPerItem) && essencePlan.secondsPerItem > 0) {
+                    state.itemFailureReasonCache.delete(itemHrid);
+                    state.itemTimeCache.set(itemHrid, essencePlan.secondsPerItem);
+                    return essencePlan.secondsPerItem;
+                }
+            }
+            state.itemFailureReasonCache.delete(itemHrid);
+            state.itemTimeCache.set(itemHrid, 0);
+            return 0;
+        }`,
+    "hook-combat-essence-eph-calc"
+);
+
+code = replaceExact(
+    code,
+    `        if (ZERO_TIME_COMBAT_ESSENCE_HRIDS.has(itemHrid)) {
+            return isZh ? "战斗精华耗时按 0 计算" : "Combat essence time is treated as zero";
+        }`,
+    `        if (ZERO_TIME_COMBAT_ESSENCE_HRIDS.has(itemHrid)) {
+            if (typeof isCombatEssenceEphPricingEnabled === "function" && isCombatEssenceEphPricingEnabled()) {
+                const essencePlan = typeof getCombatZoneDropTimePlan === "function" ? getCombatZoneDropTimePlan(itemHrid) : null;
+                if (essencePlan && Number.isFinite(essencePlan.secondsPerItem) && essencePlan.secondsPerItem > 0) {
+                    return isZh
+                        ? \`战斗精华 · \${essencePlan.zoneName} \${essencePlan.partySize}P T\${essencePlan.tier}（\${formatNumber(essencePlan.dropsPerHour)}/时）\`
+                        : \`Combat essence · \${essencePlan.zoneName} \${essencePlan.partySize}P T\${essencePlan.tier} (\${formatNumber(essencePlan.dropsPerHour)}/h)\`;
+                }
+                return isZh ? "战斗精华（对应星球未配 EPH，回退按 0 计算）" : "Combat essence (zone EPH unconfigured, fallback 0s)";
+            }
+            return isZh ? "战斗精华耗时按 0 计算" : "Combat essence time is treated as zero";
+        }`,
+    "hook-combat-essence-eph-tooltip"
+);
+
 // 7b. Hook Combat Zone EPH drop-time into calculateItemSeconds, Tooltip breakdown, and Shift detail card
 code = replaceExact(
     code,
@@ -1431,7 +1474,9 @@ code = replaceExact(
         computeEnhancingTargetLadder,
         getEnhanceableEquipmentList,
         exportIctimePlusDataToJson,
-        importIctimePlusDataFromJson,`,
+        importIctimePlusDataFromJson,
+        isCombatEssenceEphPricingEnabled,
+        setCombatEssenceEphPricingEnabled,`,
     "hook-debug-exports-attached-rare"
 );
 

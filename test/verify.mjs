@@ -1436,8 +1436,8 @@ for (const marker of [
     console.log("  [PASS CHECK] Unconfigured combat/special materials priced as infinite (null / ∞) & exempt items preserved");
 
     // 22. Verify upstream ICTime v1.0.56 rebase + multiplicative catalyst & infinite-time protections
-    if (!src.includes("// @version      1.0.56-mod.8") || !src.includes('window.__ICTIME_VERSION__ = "1.0.56-mod.8"')) {
-        throw new Error("Expected version 1.0.56-mod.8 metadata in dist/ICTime.user.js");
+    if (!src.includes("// @version      1.0.56-mod.9") || !src.includes('window.__ICTIME_VERSION__ = "1.0.56-mod.9"')) {
+        throw new Error("Expected version 1.0.56-mod.9 metadata in dist/ICTime.user.js");
     }
     for (const staleSym of ["FLAT_DUNGEON_CHEST_HRID_SET", "TIME_CALCULATOR_ITEM_HRIDS", "getItemHridFromHoveredSource", "taskTimeRefreshFrame", "LABYRINTH_SHOE_ZERO_ENHANCEMENT_MATERIAL_ITEM_HRIDS"]) {
         if (new RegExp(`\\b${staleSym}\\b`).test(src)) {
@@ -2492,6 +2492,98 @@ for (const marker of [
         throw new Error(`Combat-only import failed or wiped dungeon: ${JSON.stringify(imp3)}, dungeonLen=${st.timeCalculatorEntries.length}`);
     }
     console.log("  [PASS CHECK] Unified Settings JSON import/export (Dungeon + Combat EPH, legacy compat, partial update isolation)");
+}
+
+// Test 32: Combat Essence EPH Pricing Switch + Unconfigured Fallback to 0s
+{
+    console.log("\n=== Test 32: Combat Essence EPH Pricing Toggle & 0s Fallback ===");
+    const storage = new Map();
+    const simSandbox = {
+        console, Math, Date, JSON, Array, Object, Map, Set, Number, String, Boolean, RegExp, Error, TypeError, RangeError, Promise,
+        parseInt, parseFloat, isNaN, isFinite, encodeURIComponent, decodeURIComponent,
+        setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
+        requestAnimationFrame: () => 0, cancelAnimationFrame: () => {},
+        AbortController, URL, URLSearchParams, Blob,
+        location: { hostname: "www.milkywayidle.com", origin: "https://www.milkywayidle.com", href: "https://www.milkywayidle.com/", search: "" },
+        navigator: { language: "zh-CN", languages: ["zh-CN"] },
+        localStorage: { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, String(v)), removeItem: (k) => storage.delete(k) },
+        document: { body: null, documentElement: { lang: "zh-CN" }, getElementById: () => null, querySelector: () => null, querySelectorAll: () => [], addEventListener: () => {}, createElement: () => ({ style: {}, dataset: {}, classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } }, appendChild() {}, append() {}, addEventListener() {}, setAttribute() {} }) },
+        GM_getValue: (k, d) => (storage.has(k) ? storage.get(k) : d),
+        GM_setValue: (k, v) => storage.set(k, v),
+        GM_addValueChangeListener: () => 0, GM_removeValueChangeListener: () => {},
+        MutationObserver: class { observe() {} disconnect() {} },
+        Element: class {}, HTMLElement: class {}, Node: { TEXT_NODE: 3 }, WebSocket: class { constructor() {} },
+        addEventListener: () => {}, removeEventListener: () => {},
+    };
+    simSandbox.window = simSandbox;
+    simSandbox.globalThis = simSandbox;
+    simSandbox.unsafeWindow = simSandbox;
+    simSandbox.self = simSandbox;
+    vm.runInNewContext(src, simSandbox);
+    const dbg = simSandbox.__ICTIME_DEBUG__;
+    const st = dbg.state;
+
+    const testActionMap = {
+        "/actions/combat/swamp_planet": {
+            hrid: "/actions/combat/swamp_planet",
+            name: "Swamp Planet",
+            type: "/action_types/combat",
+            maxPartySize: 3,
+            combatZoneInfo: {
+                fightInfo: {
+                    randomSpawnInfo: { maxSpawnCount: 1, maxTotalStrength: 10, spawns: [{ combatMonsterHrid: "/monsters/frog", rate: 1, strength: 1 }] },
+                },
+            },
+        },
+    };
+    const testMonsterMap = {
+        "/monsters/frog": {
+            hrid: "/monsters/frog",
+            name: "Frog",
+            dropTable: [
+                { itemHrid: "/items/swamp_essence", dropRate: 1, minCount: 2, maxCount: 2 },
+            ],
+            rareDropTable: [],
+        },
+    };
+    const testItemMap = {
+        "/items/swamp_essence": { hrid: "/items/swamp_essence", name: "Swamp Essence", itemLevel: 20 },
+        "/items/golem_essence": { hrid: "/items/golem_essence", name: "Golem Essence", itemLevel: 80 },
+        "/items/chimerical_essence": { hrid: "/items/chimerical_essence", name: "Chimerical Essence", itemLevel: 80 },
+    };
+    st.actionDetailMap = testActionMap;
+    st.itemDetailMap = testItemMap;
+    st.cachedInitClientData = { actionDetailMap: testActionMap, itemDetailMap: testItemMap, combatMonsterDetailMap: testMonsterMap };
+
+    // Configure swamp_planet 1P T0 EPH = 360 -> 720 swamp_essence/h -> 5.0s each
+    dbg.importIctimePlusDataFromJson(JSON.stringify({
+        version: 1,
+        type: "ICTimePlus_ConfigExport",
+        combatEph: {
+            zones: {
+                "/actions/combat/swamp_planet": {
+                    parties: { "1": { activeTier: 0, tiers: { "0": { eph: 360, consumables: null, simMeta: null } } } },
+                },
+            },
+        },
+    }));
+
+    // Default OFF -> swamp_essence is 0s
+    if (dbg.isCombatEssenceEphPricingEnabled() !== false) {
+        throw new Error("Expected combat essence EPH pricing switch to default to OFF");
+    }
+    assertClose("swamp_essence with switch OFF (s)", dbg.calculateItemSeconds("/items/swamp_essence"), 0, 1e-9);
+
+    // Turn switch ON -> swamp_essence = 3600 / 720 = 5s; unconfigured golem_essence & dungeon chimerical_essence fall back to 0s
+    dbg.setCombatEssenceEphPricingEnabled(true);
+    assertClose("swamp_essence with switch ON (s)", dbg.calculateItemSeconds("/items/swamp_essence"), 5, 1e-6);
+    assertClose("unconfigured golem_essence fallback (s)", dbg.calculateItemSeconds("/items/golem_essence"), 0, 1e-9);
+    assertClose("dungeon chimerical_essence fallback (s)", dbg.calculateItemSeconds("/items/chimerical_essence"), 0, 1e-9);
+
+    // Turn switch OFF again -> swamp_essence reverts to 0s
+    dbg.setCombatEssenceEphPricingEnabled(false);
+    assertClose("swamp_essence reverted to OFF (s)", dbg.calculateItemSeconds("/items/swamp_essence"), 0, 1e-9);
+    console.log("  [PASS CHECK] Combat essence EPH pricing switch (OFF=0s, ON=5.0s for Swamp, unconfigured/dungeon fallback=0s)");
 }
 
 console.log("\nALL REFACTORED ICTIME-MOD VERIFICATION TESTS PASSED!");

@@ -3,7 +3,7 @@
 // @name:en      ICTime Plus
 // @name:zh-CN   ICTime Plus 铁牛时间与稀有链计算
 // @namespace    https://github.com/nazocthun/ic-time-plus
-// @version      1.0.56-mod.8
+// @version      1.0.56-mod.9
 // @description  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:en  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:zh-CN  在 Milky Way Idle 中显示物品时间成本、稀有转化链规划与铁牛辅助信息（MIT 重构增强版）。
@@ -1198,7 +1198,7 @@
         return;
     }
 
-    window.__ICTIME_VERSION__ = "1.0.56-mod.8";
+    window.__ICTIME_VERSION__ = "1.0.56-mod.9";
     const previousController = window.__ICTIME_CONTROLLER__;
     if (previousController && typeof previousController.shutdown === "function") {
         previousController.shutdown();
@@ -4330,6 +4330,38 @@
     // - Full consumable time accounting (global default + per-zone override)
     // =========================================================================
     const COMBAT_EPH_STORAGE_PREFIX = "ICTimePlus_CombatEph_v1";
+    const COMBAT_ESSENCE_EPH_PRICING_STORAGE_KEY = "ICTime_CombatEssenceEphPricing_v1";
+    let _combatEssenceEphPricingCached = null;
+
+    function isCombatEssenceEphPricingEnabled() {
+        if (_combatEssenceEphPricingCached !== null) return _combatEssenceEphPricingCached;
+        try {
+            const raw = localStorage.getItem(COMBAT_ESSENCE_EPH_PRICING_STORAGE_KEY);
+            _combatEssenceEphPricingCached = raw === "1" || raw === "true";
+        } catch (_e) {
+            _combatEssenceEphPricingCached = false;
+        }
+        return _combatEssenceEphPricingCached;
+    }
+
+    function setCombatEssenceEphPricingEnabled(enabled) {
+        const next = Boolean(enabled);
+        _combatEssenceEphPricingCached = next;
+        if (typeof isTestServer === "undefined" || !isTestServer) {
+            try {
+                localStorage.setItem(COMBAT_ESSENCE_EPH_PRICING_STORAGE_KEY, next ? "1" : "0");
+            } catch (_e) { /* ignore storage errors */ }
+        }
+        state.combatDropPlanMapCache = null;
+        if (typeof clearCaches === "function") clearCaches();
+        if (typeof rerenderTimeCalculatorPanel === "function") rerenderTimeCalculatorPanel();
+        if (typeof hideIctimeDetailPanel === "function") hideIctimeDetailPanel();
+        if (typeof refreshOpenTooltips === "function") refreshOpenTooltips();
+        if (typeof updateBattleLootTimePanels === "function") updateBattleLootTimePanels();
+        if (typeof renderAlchemyTransmuteInference === "function") renderAlchemyTransmuteInference();
+        if (typeof renderEnhancingRecommendation === "function") renderEnhancingRecommendation();
+        return next;
+    }
     const COMBAT_ZONE_ZH_NAMES = {
         "/actions/combat/smelly_planet": "臭臭星球",
         "/actions/combat/fly": "苍蝇",
@@ -5370,7 +5402,7 @@
 
     function getCombatZoneDropTimePlan(itemHrid) {
         if (!itemHrid) return null;
-        if (ZERO_TIME_COMBAT_ESSENCE_HRIDS.has(itemHrid)) return null;
+        if (ZERO_TIME_COMBAT_ESSENCE_HRIDS.has(itemHrid) && !isCombatEssenceEphPricingEnabled()) return null;
         if (SUNSTONE_EQUIVALENT_GEM_HRIDS.has(itemHrid) || itemHrid === SUNSTONE_HRID) return null;
         const map = getCombatDropTimeMap();
         return map.get(itemHrid) || null;
@@ -12708,6 +12740,23 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             }
         ));
 
+        materialCard.appendChild(makeToggleRow(
+            isZh ? "战斗精华按「战斗配置」EPH 计价" : "Price combat essences via Combat EPH",
+            typeof isCombatEssenceEphPricingEnabled === "function" ? isCombatEssenceEphPricingEnabled() : false,
+            "ictimeCombatEssenceEphPricing",
+            (checked) => {
+                if (typeof setCombatEssenceEphPricingEnabled === "function") {
+                    setCombatEssenceEphPricingEnabled(checked);
+                }
+            }
+        ));
+        const essenceHint = document.createElement("div");
+        essenceHint.style.cssText = "font-size:10px;color:#8b949e;line-height:1.4;margin-top:-4px;padding-left:20px;";
+        essenceHint.textContent = isZh
+            ? "开启后，沼泽精华等 10 种星球战斗精华将按已配置的战斗 EPH 折算工时；对应星球未配 EPH（及 4 种地牢精华）时自动回退为零工时（0s）。关闭时全部按零工时处理。"
+            : "When enabled, planet combat essences use configured Combat EPH; unconfigured planets (and dungeon essences) fall back to 0s.";
+        materialCard.appendChild(essenceHint);
+
         for (const cfg of [
             { essenceHrid: "/items/brewing_essence", label: isZh ? "冲泡精华分解茶叶" : "Brewing essence leaf" },
             { essenceHrid: "/items/tailoring_essence", label: isZh ? "裁缝精华分解皮" : "Tailoring essence hide" },
@@ -16311,6 +16360,14 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             return state.itemTimeCache.get(itemHrid);
         }
         if (ZERO_TIME_COMBAT_ESSENCE_HRIDS.has(itemHrid)) {
+            if (typeof isCombatEssenceEphPricingEnabled === "function" && isCombatEssenceEphPricingEnabled()) {
+                const essencePlan = typeof getCombatZoneDropTimePlan === "function" ? getCombatZoneDropTimePlan(itemHrid) : null;
+                if (essencePlan && Number.isFinite(essencePlan.secondsPerItem) && essencePlan.secondsPerItem > 0) {
+                    state.itemFailureReasonCache.delete(itemHrid);
+                    state.itemTimeCache.set(itemHrid, essencePlan.secondsPerItem);
+                    return essencePlan.secondsPerItem;
+                }
+            }
             state.itemFailureReasonCache.delete(itemHrid);
             state.itemTimeCache.set(itemHrid, 0);
             return 0;
@@ -19545,6 +19602,15 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             ensureRuntimeStateFresh();
         }
         if (ZERO_TIME_COMBAT_ESSENCE_HRIDS.has(itemHrid)) {
+            if (typeof isCombatEssenceEphPricingEnabled === "function" && isCombatEssenceEphPricingEnabled()) {
+                const essencePlan = typeof getCombatZoneDropTimePlan === "function" ? getCombatZoneDropTimePlan(itemHrid) : null;
+                if (essencePlan && Number.isFinite(essencePlan.secondsPerItem) && essencePlan.secondsPerItem > 0) {
+                    return isZh
+                        ? `战斗精华 · ${essencePlan.zoneName} ${essencePlan.partySize}P T${essencePlan.tier}（${formatNumber(essencePlan.dropsPerHour)}/时）`
+                        : `Combat essence · ${essencePlan.zoneName} ${essencePlan.partySize}P T${essencePlan.tier} (${formatNumber(essencePlan.dropsPerHour)}/h)`;
+                }
+                return isZh ? "战斗精华（对应星球未配 EPH，回退按 0 计算）" : "Combat essence (zone EPH unconfigured, fallback 0s)";
+            }
             return isZh ? "战斗精华耗时按 0 计算" : "Combat essence time is treated as zero";
         }
         const timeCalculatorEntry = getConfiguredTimeCalculatorEntry(itemHrid);
@@ -27911,6 +27977,8 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         getEnhanceableEquipmentList,
         exportIctimePlusDataToJson,
         importIctimePlusDataFromJson,
+        isCombatEssenceEphPricingEnabled,
+        setCombatEssenceEphPricingEnabled,
         getItemSecondsLinearRelationToTarget,
         getSkillingScrollTimeSavings,
         getItemScrollValueEntries,
