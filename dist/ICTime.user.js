@@ -3,7 +3,7 @@
 // @name:en      ICTime Plus
 // @name:zh-CN   ICTime Plus 铁牛时间与稀有链计算
 // @namespace    https://github.com/nazocthun/ic-time-plus
-// @version      1.0.56-mod.13
+// @version      1.0.56-mod.14
 // @description  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:en  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:zh-CN  在 Milky Way Idle 中显示物品时间成本、稀有转化链规划与铁牛辅助信息（MIT 重构增强版）。
@@ -1198,7 +1198,7 @@
         return;
     }
 
-    window.__ICTIME_VERSION__ = "1.0.56-mod.13";
+    window.__ICTIME_VERSION__ = "1.0.56-mod.14";
     const previousController = window.__ICTIME_CONTROLLER__;
     if (previousController && typeof previousController.shutdown === "function") {
         previousController.shutdown();
@@ -15783,6 +15783,8 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     let _rareDropSetActionRef = null;
     let _rareDropSetMonsterRef = null;
     let _rareDropItemHridSet = null;
+    let _pureCombatRareHridSet = null;
+    const _usesCombatRareMemo = new Map();
 
     function getRareDropItemHridSet() {
         const actionMap = state.actionDetailMap || null;
@@ -15792,6 +15794,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         }
         const normalSet = new Set();
         const rareSet = new Set();
+        const combatRareSet = new Set();
 
         for (const action of Object.values(actionMap || {})) {
             if (!action) continue;
@@ -15811,7 +15814,10 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                 if (drop?.itemHrid) normalSet.add(drop.itemHrid);
             }
             for (const rdrop of monster.rareDropTable || []) {
-                if (rdrop?.itemHrid) rareSet.add(rdrop.itemHrid);
+                if (rdrop?.itemHrid) {
+                    rareSet.add(rdrop.itemHrid);
+                    combatRareSet.add(rdrop.itemHrid);
+                }
             }
         }
         if (typeof SPECIAL_GATHERING_BYPRODUCTS !== "undefined") {
@@ -15822,6 +15828,10 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         const result = new Set();
         for (const hrid of rareSet) {
             if (!normalSet.has(hrid)) result.add(hrid);
+        }
+        const pureCombatRare = new Set();
+        for (const hrid of combatRareSet) {
+            if (!normalSet.has(hrid)) pureCombatRare.add(hrid);
         }
         if (typeof LOOT_CONTAINER_HRIDS !== "undefined") {
             for (const hrid of LOOT_CONTAINER_HRIDS) {
@@ -15836,12 +15846,39 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         _rareDropSetActionRef = actionMap;
         _rareDropSetMonsterRef = monsterMap;
         _rareDropItemHridSet = result;
+        _pureCombatRareHridSet = pureCombatRare;
+        _usesCombatRareMemo.clear();
         return result;
+    }
+
+    function itemUsesCombatRareDrop(itemHrid, stack = new Set()) {
+        if (!itemHrid) return false;
+        getRareDropItemHridSet();
+        if (_pureCombatRareHridSet?.has(itemHrid)) return true;
+        if (_usesCombatRareMemo.has(itemHrid)) return _usesCombatRareMemo.get(itemHrid);
+        if (stack.has(itemHrid)) return false;
+
+        const action = typeof findActionForItem === "function" ? findActionForItem(itemHrid) : null;
+        if (!action || !Array.isArray(action.inputItems) || action.inputItems.length === 0) {
+            _usesCombatRareMemo.set(itemHrid, false);
+            return false;
+        }
+        stack.add(itemHrid);
+        let uses = false;
+        for (const inp of action.inputItems) {
+            if (inp?.itemHrid && itemUsesCombatRareDrop(inp.itemHrid, stack)) {
+                uses = true;
+                break;
+            }
+        }
+        stack.delete(itemHrid);
+        _usesCombatRareMemo.set(itemHrid, uses);
+        return uses;
     }
 
     function isRareDropSourceItem(itemHrid) {
         if (!itemHrid) return false;
-        return getRareDropItemHridSet().has(itemHrid);
+        return getRareDropItemHridSet().has(itemHrid) || itemUsesCombatRareDrop(itemHrid);
     }
 
     function getEssenceDecomposeActionSummary() {
@@ -16342,7 +16379,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
 
         const noRareLbl = document.createElement("label");
         noRareLbl.style.cssText = "display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#cbd5e1;cursor:pointer;";
-        noRareLbl.title = isZh ? "隐藏仅来自稀有掉落表（rareDropTable）或宝箱容器的分解原料" : "Hide sources that only come from rare drop tables or loot containers";
+        noRareLbl.title = isZh ? "隐藏来自战斗/采集稀有掉落（含需用战斗稀有掉落合成的装备）的分解路线" : "Hide decompose sources from combat/skilling rare drops (including gear crafted from combat rare drops)";
         const noRareCb = document.createElement("input");
         noRareCb.type = "checkbox";
         noRareCb.checked = essencePanelUiState.excludeRareDrops;

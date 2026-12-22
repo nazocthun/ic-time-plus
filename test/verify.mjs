@@ -1436,8 +1436,8 @@ for (const marker of [
     console.log("  [PASS CHECK] Unconfigured combat/special materials priced as infinite (null / ∞) & exempt items preserved");
 
     // 22. Verify upstream ICTime v1.0.56 rebase + multiplicative catalyst & infinite-time protections
-    if (!src.includes("// @version      1.0.56-mod.13") || !src.includes('window.__ICTIME_VERSION__ = "1.0.56-mod.13"')) {
-        throw new Error("Expected version 1.0.56-mod.13 metadata in dist/ICTime.user.js");
+    if (!src.includes("// @version      1.0.56-mod.14") || !src.includes('window.__ICTIME_VERSION__ = "1.0.56-mod.14"')) {
+        throw new Error("Expected version 1.0.56-mod.14 metadata in dist/ICTime.user.js");
     }
     for (const staleSym of ["FLAT_DUNGEON_CHEST_HRID_SET", "TIME_CALCULATOR_ITEM_HRIDS", "getItemHridFromHoveredSource", "taskTimeRefreshFrame", "LABYRINTH_SHOE_ZERO_ENHANCEMENT_MATERIAL_ITEM_HRIDS"]) {
         if (new RegExp(`\\b${staleSym}\\b`).test(src)) {
@@ -2524,6 +2524,13 @@ for (const marker of [
     const st = dbg.state;
 
     const testActionMap = {
+        "/actions/crafting/vampiric_bow": {
+            hrid: "/actions/crafting/vampiric_bow",
+            type: "/action_types/crafting",
+            baseTimeCost: 20e9,
+            inputItems: [{ itemHrid: "/items/vampire_fang", count: 1 }],
+            outputItems: [{ itemHrid: "/items/vampiric_bow", count: 1 }],
+        },
         "/actions/combat/swamp_planet": {
             hrid: "/actions/combat/swamp_planet",
             name: "Swamp Planet",
@@ -2548,6 +2555,18 @@ for (const marker of [
     };
     const testItemMap = {
         "/items/swamp_essence": { hrid: "/items/swamp_essence", name: "Swamp Essence", itemLevel: 20 },
+        "/items/vampire_fang": {
+            hrid: "/items/vampire_fang",
+            name: "Vampire Fang",
+            itemLevel: 80,
+            alchemyDetail: { bulkMultiplier: 1, decomposeItems: [{ itemHrid: "/items/swamp_essence", count: 10 }] },
+        },
+        "/items/vampiric_bow": {
+            hrid: "/items/vampiric_bow",
+            name: "Vampiric Bow",
+            itemLevel: 80,
+            alchemyDetail: { bulkMultiplier: 1, decomposeItems: [{ itemHrid: "/items/swamp_essence", count: 25 }] },
+        },
         "/items/golem_essence": { hrid: "/items/golem_essence", name: "Golem Essence", itemLevel: 80 },
         "/items/chimerical_essence": { hrid: "/items/chimerical_essence", name: "Chimerical Essence", itemLevel: 80 },
     };
@@ -2561,7 +2580,14 @@ for (const marker of [
         type: "ICTimePlus_ConfigExport",
         combatEph: {
             zones: {
-                "/actions/combat/swamp_planet": {
+                "/actions/crafting/vampiric_bow": {
+            hrid: "/actions/crafting/vampiric_bow",
+            type: "/action_types/crafting",
+            baseTimeCost: 20e9,
+            inputItems: [{ itemHrid: "/items/vampire_fang", count: 1 }],
+            outputItems: [{ itemHrid: "/items/vampiric_bow", count: 1 }],
+        },
+        "/actions/combat/swamp_planet": {
                     parties: { "1": { activeTier: 0, tiers: { "0": { eph: 360, consumables: null, simMeta: null } } } },
                 },
             },
@@ -2646,6 +2672,13 @@ for (const marker of [
             dropTable: [{ itemHrid: "/items/green_tea_leaf", dropRate: 1, minCount: 1, maxCount: 1 }],
             rareDropTable: [{ itemHrid: "/items/rare_test_hat", dropRate: 0.001, minCount: 1, maxCount: 1 }],
         },
+        "/actions/crafting/vampiric_bow": {
+            hrid: "/actions/crafting/vampiric_bow",
+            type: "/action_types/crafting",
+            baseTimeCost: 20e9,
+            inputItems: [{ itemHrid: "/items/vampire_fang", count: 1 }],
+            outputItems: [{ itemHrid: "/items/vampiric_bow", count: 1 }],
+        },
         "/actions/combat/swamp_planet": {
             hrid: "/actions/combat/swamp_planet",
             name: "Swamp Planet",
@@ -2655,7 +2688,12 @@ for (const marker of [
         },
     };
     const testMonsterMap = {
-        "/monsters/frog": { hrid: "/monsters/frog", name: "Frog", dropTable: [{ itemHrid: "/items/swamp_essence", dropRate: 1, minCount: 2, maxCount: 2 }], rareDropTable: [] },
+        "/monsters/frog": {
+            hrid: "/monsters/frog",
+            name: "Frog",
+            dropTable: [{ itemHrid: "/items/swamp_essence", dropRate: 1, minCount: 2, maxCount: 2 }],
+            rareDropTable: [{ itemHrid: "/items/vampire_fang", dropRate: 0.01, minCount: 1, maxCount: 1 }],
+        },
     };
     const testItemMap = {
         "/items/brewing_essence": { hrid: "/items/brewing_essence", name: "Brewing Essence", itemLevel: 1 },
@@ -2672,6 +2710,18 @@ for (const marker of [
             alchemyDetail: { bulkMultiplier: 1, decomposeItems: [{ itemHrid: "/items/brewing_essence", count: 5 }] },
         },
         "/items/swamp_essence": { hrid: "/items/swamp_essence", name: "Swamp Essence", itemLevel: 20 },
+        "/items/vampire_fang": {
+            hrid: "/items/vampire_fang",
+            name: "Vampire Fang",
+            itemLevel: 80,
+            alchemyDetail: { bulkMultiplier: 1, decomposeItems: [{ itemHrid: "/items/swamp_essence", count: 10 }] },
+        },
+        "/items/vampiric_bow": {
+            hrid: "/items/vampiric_bow",
+            name: "Vampiric Bow",
+            itemLevel: 80,
+            alchemyDetail: { bulkMultiplier: 1, decomposeItems: [{ itemHrid: "/items/swamp_essence", count: 25 }] },
+        },
         "/items/chimerical_essence": { hrid: "/items/chimerical_essence", name: "Chimerical Essence", itemLevel: 80 },
         "/items/chimerical_chest": { hrid: "/items/chimerical_chest", name: "Chimerical Chest", itemLevel: 80 },
     };
@@ -2695,12 +2745,23 @@ for (const marker of [
     if (!brewRows.some((r) => r.sourceKind === "decompose" && r.sourceHrid === "/items/rare_test_hat" && r.isRareDrop)) {
         throw new Error("Expected rare_test_hat decompose row to be flagged isRareDrop=true");
     }
-    if (dbg.isRareDropSourceItem("/items/green_tea_leaf") !== false || dbg.isRareDropSourceItem("/items/rare_test_hat") !== true) {
+    if (
+        dbg.isRareDropSourceItem("/items/green_tea_leaf") !== false ||
+        dbg.isRareDropSourceItem("/items/rare_test_hat") !== true ||
+        dbg.isRareDropSourceItem("/items/vampire_fang") !== true ||
+        dbg.isRareDropSourceItem("/items/vampiric_bow") !== true
+    ) {
         throw new Error("isRareDropSourceItem classification mismatch");
     }
     const swampRows = dbg.buildEssenceSourceRows("/items/swamp_essence", 100);
     if (!swampRows.some((r) => r.sourceKind === "combat_eph" && r.sourceHrid === "/actions/combat/swamp_planet" && Math.abs(r.unitTotalSeconds - 5) < 1e-6)) {
         throw new Error(`Expected combat_eph route (5s/ea) for swamp_essence, got ${JSON.stringify(swampRows)}`);
+    }
+    if (!swampRows.some((r) => r.sourceKind === "decompose" && r.sourceHrid === "/items/vampire_fang" && r.isRareDrop)) {
+        throw new Error("Expected combat rare drop vampire_fang decompose row to be flagged isRareDrop=true");
+    }
+    if (!swampRows.some((r) => r.sourceKind === "decompose" && r.sourceHrid === "/items/vampiric_bow" && r.isRareDrop)) {
+        throw new Error("Expected combat-rare-crafted vampiric_bow decompose row to be flagged isRareDrop=true");
     }
     const chimRows = dbg.buildEssenceSourceRows("/items/chimerical_essence", 100);
     if (!chimRows.some((r) => r.sourceKind === "dungeon_chest" && r.sourceHrid === "/items/chimerical_chest" && r.isPriced)) {
