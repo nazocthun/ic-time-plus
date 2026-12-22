@@ -305,19 +305,77 @@
         (document.head || document.documentElement)?.appendChild(style);
     }
 
-    const PLANET_ICON_ITEM_HRID = {
-        "/actions/combat/smelly_planet": "/items/cheese",
-        "/actions/combat/swamp_planet": "/items/swamp_essence",
-        "/actions/combat/aqua_planet": "/items/aqua_essence",
-        "/actions/combat/jungle_planet": "/items/jungle_essence",
-        "/actions/combat/gobo_planet": "/items/gobo_essence",
-        "/actions/combat/planet_of_the_eyes": "/items/eyessence",
-        "/actions/combat/sorcerers_tower": "/items/sorcerer_essence",
-        "/actions/combat/bear_with_it": "/items/bear_essence",
-        "/actions/combat/golem_cave": "/items/golem_essence",
-        "/actions/combat/twilight_zone": "/items/twilight_essence",
-        "/actions/combat/infernal_abyss": "/items/abyssal_essence",
-    };
+    let _spriteDiscoveryInFlight = false;
+
+    function discoverSpriteBaseHref(spriteName) {
+        if (!spriteName) return "";
+        const cached = state.discoveredSpriteBaseMap?.get?.(spriteName);
+        if (cached) return cached;
+
+        if (typeof getSpriteBaseHref === "function") {
+            const domFound = getSpriteBaseHref(spriteName);
+            if (domFound && domFound.includes(`${spriteName}_sprite.`)) {
+                state.discoveredSpriteBaseMap?.set?.(spriteName, domFound);
+                return domFound;
+            }
+        }
+
+        if (typeof performance !== "undefined" && typeof performance.getEntriesByType === "function") {
+            const entries = performance.getEntriesByType("resource") || [];
+            for (let i = 0; i < entries.length; i += 1) {
+                const name = String(entries[i]?.name || "");
+                if (name.includes(`${spriteName}_sprite.`) && name.endsWith(".svg")) {
+                    state.discoveredSpriteBaseMap?.set?.(spriteName, name);
+                    return name;
+                }
+            }
+        }
+
+        if (!_spriteDiscoveryInFlight && typeof fetch === "function" && typeof document !== "undefined") {
+            _spriteDiscoveryInFlight = true;
+            const scriptUrls = Array.from(document.querySelectorAll("script[src]"))
+                .map((node) => node.src)
+                .filter((src) => src && src.startsWith(location.origin) && src.endsWith(".js"));
+            (async () => {
+                let foundAny = false;
+                try {
+                    const spriteRegex = /["'](\/static\/media\/(combat_monsters|actions|items|skills|misc)_sprite\.[a-zA-Z0-9_-]+\.svg)["']/g;
+                    for (const src of scriptUrls) {
+                        if (state.discoveredSpriteBaseMap?.has("combat_monsters") && state.discoveredSpriteBaseMap?.has("actions")) break;
+                        try {
+                            const res = await fetch(src, { credentials: "same-origin", cache: "force-cache" });
+                            if (!res.ok) continue;
+                            const text = await res.text();
+                            if (!text.includes("_sprite.")) continue;
+                            let m;
+                            while ((m = spriteRegex.exec(text))) {
+                                if (m[2] && m[1] && !state.discoveredSpriteBaseMap?.has(m[2])) {
+                                    state.discoveredSpriteBaseMap?.set(m[2], `${location.origin}${m[1]}`);
+                                    foundAny = true;
+                                }
+                            }
+                        } catch (_e) { /* ignore */ }
+                    }
+                } finally {
+                    _spriteDiscoveryInFlight = false;
+                    if (foundAny) {
+                        const cPanel = document.querySelector(".ictime-combat-eph-panel");
+                        if (cPanel?.isConnected && typeof renderCombatEphSubPanel === "function") renderCombatEphSubPanel(cPanel);
+                        const ePanel = document.querySelector(".ictime-essence-panel");
+                        if (ePanel?.parentElement?.isConnected && typeof renderEssenceSourceSubPanel === "function") renderEssenceSourceSubPanel(ePanel.parentElement);
+                        const rPanel = document.querySelector(".ictime-rare-chain-panel");
+                        if (rPanel?.isConnected && typeof renderRareChainSubPanel === "function") renderRareChainSubPanel(rPanel);
+                    }
+                }
+            })();
+        }
+
+        if (typeof getSpriteBaseHref === "function") {
+            const fallback = getSpriteBaseHref(spriteName);
+            if (fallback) return fallback;
+        }
+        return "";
+    }
 
     function makeGameIconHtml(href, size = 14) {
         if (!href) return "";
@@ -336,30 +394,26 @@
     }
 
     function getCombatZoneIconHref(zoneHrid, zoneAction = null) {
-        if (zoneHrid && PLANET_ICON_ITEM_HRID[zoneHrid] && typeof getIconHrefByItemHrid === "function") {
-            return getIconHrefByItemHrid(PLANET_ICON_ITEM_HRID[zoneHrid]);
-        }
         const act = zoneAction || state.actionDetailMap?.[zoneHrid] || null;
+        const zoneId = String(zoneHrid || act?.hrid || "").split("/").pop();
         const fi = act?.combatZoneInfo?.fightInfo;
-        const spawns = fi?.randomSpawnInfo?.spawns;
-        const singleMonsterHrid = (Array.isArray(spawns) && spawns.length === 1 && !(fi?.bossSpawns?.length))
+        const spawns = Array.isArray(fi?.randomSpawnInfo?.spawns) ? fi.randomSpawnInfo.spawns : [];
+        const bosses = Array.isArray(fi?.bossSpawns) ? fi.bossSpawns : [];
+        const isSingleMonster = spawns.length === 1 && bosses.length === 0;
+        const primaryMonsterHrid = isSingleMonster
             ? spawns[0]?.combatMonsterHrid
-            : "";
-        if (singleMonsterHrid && typeof getSpriteBaseHref === "function") {
-            const monsterSpriteBase = getSpriteBaseHref("combat_monsters");
-            if (monsterSpriteBase && monsterSpriteBase.includes("combat_monsters_sprite")) {
-                const monsterId = singleMonsterHrid.split("/").pop();
-                if (monsterId) return `${monsterSpriteBase}#${monsterId}`;
-            }
-        }
-        if (act && typeof getZoneSignatureDropNames === "function" && typeof getIconHrefByItemHrid === "function") {
-            const sig = getZoneSignatureDropNames(act);
-            if (sig.length > 0) return getIconHrefByItemHrid(sig[0]);
-        }
-        if (singleMonsterHrid && typeof getIconHrefByItemHrid === "function") {
-            const m = state.cachedInitClientData?.combatMonsterDetailMap?.[singleMonsterHrid];
-            const firstDrop = (m?.dropTable || []).find((d) => d?.itemHrid && d.itemHrid !== "/items/coin")?.itemHrid;
-            if (firstDrop) return getIconHrefByItemHrid(firstDrop);
+            : (bosses[0]?.combatMonsterHrid || spawns[spawns.length - 1]?.combatMonsterHrid || spawns[0]?.combatMonsterHrid || "");
+        const primaryMonsterId = String(primaryMonsterHrid || "").split("/").pop();
+
+        const monsterSprite = discoverSpriteBaseHref("combat_monsters");
+        const actionsSprite = discoverSpriteBaseHref("actions");
+
+        if (isSingleMonster) {
+            if (monsterSprite && primaryMonsterId) return `${monsterSprite}#${primaryMonsterId}`;
+            if (actionsSprite && zoneId) return `${actionsSprite}#${zoneId}`;
+        } else {
+            if (actionsSprite && zoneId) return `${actionsSprite}#${zoneId}`;
+            if (monsterSprite && primaryMonsterId) return `${monsterSprite}#${primaryMonsterId}`;
         }
         return typeof getIconHrefByTimeShareSkill === "function" ? getIconHrefByTimeShareSkill("combat") : "";
     }
@@ -1888,7 +1942,7 @@
                     const loadoutHtml = p.loadoutName
                         ? ` <span style="color:#6e7681;font-size:10px;">· ${escapeRcHtml(p.loadoutName)}</span>`
                         : "";
-                    tr.innerHTML = `<td style="padding:5px;font-weight:600;color:#e6edf3;">${escapeRcHtml(getSafePanelItemName(p.itemHrid))}</td><td style="padding:5px;color:#9aa4bf;">${escapeRcHtml(p.zoneName)} <span style="color:#c9d1d9;">T${p.tier}</span> <span style="padding:0 5px;border-radius:3px;font-size:10px;font-weight:700;${pStyle}">${p.partySize}P</span> <span style="color:#8b949e;">${p.eph} EPH</span>${loadoutHtml}</td><td style="text-align:right;padding:5px;color:#f0b429;">${fmtRcNum(p.dropsPerHour, 2)}/h</td><td class="ict-col-wide" style="text-align:right;padding:5px;">${formatAutoDuration(p.combatSecondsPerItem)}</td><td class="ict-col-wide" style="text-align:right;padding:5px;color:#bc8cff;">${p.consumableSecondsPerItem > 0 ? formatAutoDuration(p.consumableSecondsPerItem) : "0"}</td><td style="text-align:right;padding:5px;color:#3fb950;font-weight:700;">${formatAutoDuration(p.secondsPerItem)}</td>`;
+                    tr.innerHTML = `<td style="padding:5px;font-weight:600;color:#e6edf3;"><div style="display:flex;align-items:center;gap:5px;">${itemIconHtml(p.itemHrid, 16)}<span>${escapeRcHtml(getSafePanelItemName(p.itemHrid))}</span></div></td><td style="padding:5px;color:#9aa4bf;"><div style="display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap;">${getCombatZoneIconHtml(p.zoneHrid, null, 15)}<span>${escapeRcHtml(p.zoneName)}</span> <span style="color:#c9d1d9;">T${p.tier}</span> <span style="padding:0 5px;border-radius:3px;font-size:10px;font-weight:700;${pStyle}">${p.partySize}P</span> <span style="color:#8b949e;">${p.eph} EPH</span>${loadoutHtml}</div></td><td style="text-align:right;padding:5px;color:#f0b429;">${fmtRcNum(p.dropsPerHour, 2)}/h</td><td class="ict-col-wide" style="text-align:right;padding:5px;">${formatAutoDuration(p.combatSecondsPerItem)}</td><td class="ict-col-wide" style="text-align:right;padding:5px;color:#bc8cff;">${p.consumableSecondsPerItem > 0 ? formatAutoDuration(p.consumableSecondsPerItem) : "0"}</td><td style="text-align:right;padding:5px;color:#3fb950;font-weight:700;">${formatAutoDuration(p.secondsPerItem)}</td>`;
                     sBody.appendChild(tr);
                 }
                 sTable.appendChild(sBody);

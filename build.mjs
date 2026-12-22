@@ -59,7 +59,7 @@ code = replaceExact(
 // @name:en      ICTime Plus
 // @name:zh-CN   ICTime Plus 铁牛时间与稀有链计算
 // @namespace    https://github.com/nazocthun/ic-time-plus
-// @version      1.0.56-mod.15
+// @version      1.0.56-mod.16
 // @description  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:en  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:zh-CN  在 Milky Way Idle 中显示物品时间成本、稀有转化链规划与铁牛辅助信息（MIT 重构增强版）。
@@ -70,7 +70,7 @@ code = replaceExact(
 code = replaceExact(
     code,
     `    window.__ICTIME_VERSION__ = "1.0.56";`,
-    `    window.__ICTIME_VERSION__ = "1.0.56-mod.15";`,
+    `    window.__ICTIME_VERSION__ = "1.0.56-mod.16";`,
     "runtime-version"
 );
 
@@ -148,7 +148,8 @@ code = replaceExact(
     `        localizedItemNameMap: new Map(),`,
     `        localizedItemNameMap: new Map(),
         localizedActionNameMap: new Map(),
-        localizedMonsterNameMap: new Map(),`,
+        localizedMonsterNameMap: new Map(),
+        discoveredSpriteBaseMap: new Map(),`,
     "state-localized-maps"
 );
 
@@ -213,11 +214,21 @@ code = replaceExact(
     `    function parseLocalizedItemNamesFromScript(scriptText) {
         if (
             typeof scriptText !== "string"
-            || (!scriptText.includes('"/items/') && !scriptText.includes('"/actions/combat/') && !scriptText.includes('"/monsters/'))
+            || (!scriptText.includes('"/items/') && !scriptText.includes('"/actions/combat/') && !scriptText.includes('"/monsters/') && !scriptText.includes("_sprite."))
         ) {
             return 0;
         }
         let added = 0;
+        const spriteRegex = /["'](\\/static\\/media\\/(combat_monsters|actions|items|skills|misc)_sprite\\.[a-zA-Z0-9_-]+\\.svg)["']/g;
+        let sMatch;
+        while ((sMatch = spriteRegex.exec(scriptText))) {
+            const relPath = sMatch[1];
+            const spriteKey = sMatch[2];
+            if (spriteKey && relPath && !state.discoveredSpriteBaseMap.has(spriteKey)) {
+                state.discoveredSpriteBaseMap.set(spriteKey, \`\${location.origin}\${relPath}\`);
+                added += 1;
+            }
+        }
         const regex = /"((?:\\\\\\/|\\/)items\\/[^"]+)":\\s*"((?:\\\\.|[^"\\\\])*)"/g;
         let match;
         while ((match = regex.exec(scriptText))) {

@@ -924,7 +924,10 @@
             const btn = document.createElement("button");
             const active = item.id === def.id;
             btn.type = "button";
-            const targetIcon = item.targets?.[0] ? itemIconHtml(item.targets[0], 15) : skillIconHtml("alchemy", 14);
+            const pillTargetHrid = item.id === "custom"
+                ? rareChainUiState.customTargetHrid
+                : (item.targetHrids?.[0] || "");
+            const targetIcon = pillTargetHrid ? itemIconHtml(pillTargetHrid, 15) : skillIconHtml("alchemy", 14);
             btn.innerHTML = `${targetIcon}<span>${escapeRcHtml(isZh ? item.labelZh : item.labelEn)}</span>`;
             btn.style.cssText = `display:inline-flex;align-items:center;gap:4px;padding:4px 9px;border-radius:999px;cursor:pointer;font-size:12px;border:1px solid ${active ? "#58a6ff" : "rgba(255,255,255,0.16)"};background:${active ? "rgba(88,166,255,0.22)" : "#1c2033"};color:${active ? "#fff" : "#c9d1d9"};font-weight:${active ? "700" : "400"};`;
             btn.addEventListener("click", () => {
