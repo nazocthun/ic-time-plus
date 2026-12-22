@@ -1436,8 +1436,8 @@ for (const marker of [
     console.log("  [PASS CHECK] Unconfigured combat/special materials priced as infinite (null / ∞) & exempt items preserved");
 
     // 22. Verify upstream ICTime v1.0.56 rebase + multiplicative catalyst & infinite-time protections
-    if (!src.includes("// @version      1.0.56-mod.9") || !src.includes('window.__ICTIME_VERSION__ = "1.0.56-mod.9"')) {
-        throw new Error("Expected version 1.0.56-mod.9 metadata in dist/ICTime.user.js");
+    if (!src.includes("// @version      1.0.56-mod.10") || !src.includes('window.__ICTIME_VERSION__ = "1.0.56-mod.10"')) {
+        throw new Error("Expected version 1.0.56-mod.10 metadata in dist/ICTime.user.js");
     }
     for (const staleSym of ["FLAT_DUNGEON_CHEST_HRID_SET", "TIME_CALCULATOR_ITEM_HRIDS", "getItemHridFromHoveredSource", "taskTimeRefreshFrame", "LABYRINTH_SHOE_ZERO_ENHANCEMENT_MATERIAL_ITEM_HRIDS"]) {
         if (new RegExp(`\\b${staleSym}\\b`).test(src)) {
@@ -2584,6 +2584,111 @@ for (const marker of [
     dbg.setCombatEssenceEphPricingEnabled(false);
     assertClose("swamp_essence reverted to OFF (s)", dbg.calculateItemSeconds("/items/swamp_essence"), 0, 1e-9);
     console.log("  [PASS CHECK] Combat essence EPH pricing switch (OFF=0s, ON=5.0s for Swamp, unconfigured/dungeon fallback=0s)");
+}
+
+// Test 33: Dedicated Essence Source Tab, Settings Cleanup & Card Order
+{
+    console.log("\n=== Test 33: Essence Source Tab, Settings Cleanup & IO Card 2nd Position ===");
+    const settingsBlock = extract("function renderTimeCalcSettingsSubPanelInner(host)", "// =========================================================================\n    // [ICTime-Mod] IronCow Enhancing Calculator Engine");
+    if (settingsBlock.includes("材料来源与分解") || settingsBlock.includes("专精之线按光辉袍服")) {
+        throw new Error("Settings sub-panel must not contain removed Material Sources card or radiantFabricThreadSource toggle");
+    }
+    const syncIdx = settingsBlock.indexOf("数据同步与重算");
+    const ioIdx = settingsBlock.indexOf("数据导入与导出");
+    const dispIdx = settingsBlock.indexOf("显示与悬浮窗");
+    if (!(syncIdx >= 0 && ioIdx > syncIdx && dispIdx > ioIdx)) {
+        throw new Error(`Expected Settings order Sync -> IO -> Display, got indices ${syncIdx}, ${ioIdx}, ${dispIdx}`);
+    }
+
+    const topBarBlock = extract("function renderTimeCalcTopBar(container)", "function createModernTimeCalcSearchControl(");
+    const expectedTabs = ["地牢配置", "战斗配置", "炼金配置", "精华来源", "强化计算", "设置"];
+    let lastPos = -1;
+    for (const label of expectedTabs) {
+        const pos = topBarBlock.indexOf(label);
+        if (pos <= lastPos) {
+            throw new Error(`Top bar missing or misordered tab: ${label}`);
+        }
+        lastPos = pos;
+    }
+
+    const storage = new Map();
+    const simSandbox = {
+        console, Math, Date, JSON, Array, Object, Map, Set, Number, String, Boolean, RegExp, Error, TypeError, RangeError, Promise,
+        parseInt, parseFloat, isNaN, isFinite, encodeURIComponent, decodeURIComponent,
+        setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
+        requestAnimationFrame: () => 0, cancelAnimationFrame: () => {},
+        AbortController, URL, URLSearchParams, Blob,
+        location: { hostname: "www.milkywayidle.com", origin: "https://www.milkywayidle.com", href: "https://www.milkywayidle.com/", search: "" },
+        navigator: { language: "zh-CN", languages: ["zh-CN"] },
+        localStorage: { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, String(v)), removeItem: (k) => storage.delete(k) },
+        document: { body: null, documentElement: { lang: "zh-CN" }, getElementById: () => null, querySelector: () => null, querySelectorAll: () => [], addEventListener: () => {}, createElement: () => ({ style: {}, dataset: {}, classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } }, appendChild() {}, append() {}, addEventListener() {}, setAttribute() {} }) },
+        GM_getValue: (k, d) => (storage.has(k) ? storage.get(k) : d),
+        GM_setValue: (k, v) => storage.set(k, v),
+        GM_addValueChangeListener: () => 0, GM_removeValueChangeListener: () => {},
+        MutationObserver: class { observe() {} disconnect() {} },
+        Element: class {}, HTMLElement: class {}, Node: { TEXT_NODE: 3 }, WebSocket: class { constructor() {} },
+        addEventListener: () => {}, removeEventListener: () => {},
+    };
+    simSandbox.window = simSandbox;
+    simSandbox.globalThis = simSandbox;
+    simSandbox.unsafeWindow = simSandbox;
+    simSandbox.self = simSandbox;
+    vm.runInNewContext(src, simSandbox);
+    const dbg = simSandbox.__ICTIME_DEBUG__;
+    const st = dbg.state;
+
+    const testActionMap = {
+        "/actions/alchemy/decompose": { hrid: "/actions/alchemy/decompose", type: "/action_types/alchemy", baseTimeCost: 20e9 },
+        "/actions/foraging/green_tea": { hrid: "/actions/foraging/green_tea", type: "/action_types/foraging", baseTimeCost: 10e9, dropTable: [{ itemHrid: "/items/green_tea_leaf", dropRate: 1, minCount: 1, maxCount: 1 }] },
+        "/actions/combat/swamp_planet": {
+            hrid: "/actions/combat/swamp_planet",
+            name: "Swamp Planet",
+            type: "/action_types/combat",
+            maxPartySize: 3,
+            combatZoneInfo: { fightInfo: { randomSpawnInfo: { maxSpawnCount: 1, maxTotalStrength: 10, spawns: [{ combatMonsterHrid: "/monsters/frog", rate: 1, strength: 1 }] } } },
+        },
+    };
+    const testMonsterMap = {
+        "/monsters/frog": { hrid: "/monsters/frog", name: "Frog", dropTable: [{ itemHrid: "/items/swamp_essence", dropRate: 1, minCount: 2, maxCount: 2 }], rareDropTable: [] },
+    };
+    const testItemMap = {
+        "/items/brewing_essence": { hrid: "/items/brewing_essence", name: "Brewing Essence", itemLevel: 1 },
+        "/items/green_tea_leaf": {
+            hrid: "/items/green_tea_leaf",
+            name: "Green Tea Leaf",
+            itemLevel: 10,
+            alchemyDetail: { bulkMultiplier: 1, decomposeItems: [{ itemHrid: "/items/brewing_essence", count: 2 }] },
+        },
+        "/items/swamp_essence": { hrid: "/items/swamp_essence", name: "Swamp Essence", itemLevel: 20 },
+        "/items/chimerical_essence": { hrid: "/items/chimerical_essence", name: "Chimerical Essence", itemLevel: 80 },
+        "/items/chimerical_chest": { hrid: "/items/chimerical_chest", name: "Chimerical Chest", itemLevel: 80 },
+    };
+    st.actionDetailMap = testActionMap;
+    st.itemDetailMap = testItemMap;
+    st.cachedInitClientData = { actionDetailMap: testActionMap, itemDetailMap: testItemMap, combatMonsterDetailMap: testMonsterMap };
+    st.characterSkillMap = { "/skills/alchemy": { skillHrid: "/skills/alchemy", level: 100 }, "/skills/foraging": { skillHrid: "/skills/foraging", level: 100 } };
+    st.characterSkills = Object.values(st.characterSkillMap);
+
+    dbg.importIctimePlusDataFromJson(JSON.stringify({
+        version: 1,
+        type: "ICTimePlus_ConfigExport",
+        dungeonEntries: [{ itemHrid: "/items/chimerical_chest", dungeonTier: 0, partyCount: 5, runMinutes: 15, foods: [], drinks: [] }],
+        combatEph: { zones: { "/actions/combat/swamp_planet": { parties: { "1": { activeTier: 0, tiers: { "0": { eph: 360, consumables: null, simMeta: null } } } } } } },
+    }));
+
+    const brewRows = dbg.buildEssenceSourceRows("/items/brewing_essence", 100);
+    if (!brewRows.some((r) => r.sourceKind === "decompose" && r.sourceHrid === "/items/green_tea_leaf" && r.isPriced)) {
+        throw new Error(`Expected priced decompose route for brewing_essence from green_tea_leaf, got ${JSON.stringify(brewRows)}`);
+    }
+    const swampRows = dbg.buildEssenceSourceRows("/items/swamp_essence", 100);
+    if (!swampRows.some((r) => r.sourceKind === "combat_eph" && r.sourceHrid === "/actions/combat/swamp_planet" && Math.abs(r.unitTotalSeconds - 5) < 1e-6)) {
+        throw new Error(`Expected combat_eph route (5s/ea) for swamp_essence, got ${JSON.stringify(swampRows)}`);
+    }
+    const chimRows = dbg.buildEssenceSourceRows("/items/chimerical_essence", 100);
+    if (!chimRows.some((r) => r.sourceKind === "dungeon_chest" && r.sourceHrid === "/items/chimerical_chest" && r.isPriced)) {
+        throw new Error(`Expected priced dungeon_chest route for chimerical_essence, got ${JSON.stringify(chimRows)}`);
+    }
+    console.log("  [PASS CHECK] Essence Source tab (skilling/combat/dungeon rows), 6-tab order, Settings cleanup & IO 2nd position");
 }
 
 console.log("\nALL REFACTORED ICTIME-MOD VERIFICATION TESTS PASSED!");

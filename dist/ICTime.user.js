@@ -3,7 +3,7 @@
 // @name:en      ICTime Plus
 // @name:zh-CN   ICTime Plus 铁牛时间与稀有链计算
 // @namespace    https://github.com/nazocthun/ic-time-plus
-// @version      1.0.56-mod.9
+// @version      1.0.56-mod.10
 // @description  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:en  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:zh-CN  在 Milky Way Idle 中显示物品时间成本、稀有转化链规划与铁牛辅助信息（MIT 重构增强版）。
@@ -1198,7 +1198,7 @@
         return;
     }
 
-    window.__ICTIME_VERSION__ = "1.0.56-mod.9";
+    window.__ICTIME_VERSION__ = "1.0.56-mod.10";
     const previousController = window.__ICTIME_CONTROLLER__;
     if (previousController && typeof previousController.shutdown === "function") {
         previousController.shutdown();
@@ -8186,7 +8186,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         const style = document.createElement("style");
         style.id = "ictime-mod-ui-styles";
         style.textContent = `
-            .ictime-combat-eph-panel, .ictime-rare-chain-panel, .ictime-timecalc-panel, .ictime-settings-panel, .ictime-enhancing-calc-panel {
+            .ictime-combat-eph-panel, .ictime-rare-chain-panel, .ictime-timecalc-panel, .ictime-settings-panel, .ictime-enhancing-calc-panel, .ictime-essence-panel {
                 font-variant-numeric: tabular-nums;
             }
             .ictime-combat-eph-panel input:focus,
@@ -8199,7 +8199,9 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             .ictime-settings-panel input:focus,
             .ictime-settings-panel select:focus,
             .ictime-enhancing-calc-panel input:focus,
-            .ictime-enhancing-calc-panel select:focus {
+            .ictime-enhancing-calc-panel select:focus,
+            .ictime-essence-panel input:focus,
+            .ictime-essence-panel select:focus {
                 outline: none;
                 border-color: #58a6ff !important;
                 box-shadow: 0 0 0 2px rgba(88, 166, 255, 0.16);
@@ -11929,6 +11931,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             ["timecalc", isZh ? `地牢配置${configuredDungeonCount > 0 ? ` (${configuredDungeonCount}/${totalDungeonSlots})` : ""}` : `Dungeon${configuredDungeonCount > 0 ? ` (${configuredDungeonCount}/${totalDungeonSlots})` : ""}`],
             ["combateph", isZh ? "战斗配置" : "Combat"],
             ["rarechain", isZh ? "炼金配置" : "Alchemy"],
+            ["essences", isZh ? "精华来源" : "Essences"],
             ["enhancing", isZh ? "强化计算" : "Enhancing"],
             ["settings", isZh ? "设置" : "Settings"],
         ];
@@ -12643,9 +12646,6 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         syncCard.append(syncInfo, refreshAllBtn);
         host.appendChild(syncCard);
 
-        const grid = document.createElement("div");
-        grid.style.cssText = "display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:8px;";
-
         const makeSettingsCard = (title) => {
             const card = document.createElement("div");
             card.className = "ict-card";
@@ -12657,214 +12657,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             return card;
         };
 
-        const makeToggleRow = (labelText, checked, dataAttrKey, onChange) => {
-            const row = document.createElement("label");
-            row.style.cssText = "display:flex;align-items:center;gap:8px;cursor:pointer;font-size:11px;color:#c9d1d9;line-height:1.4;";
-            const input = document.createElement("input");
-            input.type = "checkbox";
-            input.checked = Boolean(checked);
-            if (dataAttrKey) input.dataset[dataAttrKey] = "true";
-            input.addEventListener("change", () => onChange(input.checked));
-            const txt = document.createElement("span");
-            txt.textContent = labelText;
-            row.append(input, txt);
-            return row;
-        };
-
-        // Card 1: Display & Panel
-        const displayCard = makeSettingsCard(isZh ? "🖥️ 显示与悬浮窗" : "🖥️ Display & Panel");
-        displayCard.appendChild(makeToggleRow(
-            isZh ? "鼠标悬停自动显示详情面板" : "Automatically show detail panel",
-            isAutoShowTimePanelEnabled(),
-            "ictimeAutoShowTimePanel",
-            (val) => setAutoShowTimePanelEnabled(val)
-        ));
-
-        const scaleRow = document.createElement("label");
-        scaleRow.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;color:#c9d1d9;";
-        const scaleTxt = document.createElement("span");
-        scaleTxt.textContent = isZh ? "详情面板缩放" : "Panel scale";
-        const scaleSel = document.createElement("select");
-        scaleSel.dataset.ictimeDetailPanelScale = "true";
-        scaleSel.style.cssText = "min-width:92px;padding:3px 7px;border-radius:4px;border:1px solid rgba(255,255,255,0.18);background:#10131f;color:#fff;font-size:11px;";
-        for (let percent = 50; percent <= 150; percent += 10) {
-            const opt = document.createElement("option");
-            opt.value = String(percent);
-            opt.textContent = `${percent}%`;
-            scaleSel.appendChild(opt);
-        }
-        scaleSel.value = String(getDetailPanelScalePercent());
-        scaleSel.addEventListener("change", () => setDetailPanelScalePercent(scaleSel.value));
-        scaleRow.append(scaleTxt, scaleSel);
-        displayCard.appendChild(scaleRow);
-        grid.appendChild(displayCard);
-
-        // Card 2: Scrolls & Tasks
-        const bonusCard = makeSettingsCard(isZh ? "📜 卷轴与任务加成" : "📜 Scrolls & Tasks");
-        bonusCard.appendChild(makeToggleRow(
-            isZh ? "美食卷轴常驻" : "Keep Gourmet Scroll active",
-            isGourmetScrollPermanentEnabled(),
-            "ictimeGourmetScrollPermanent",
-            (val) => setGourmetScrollPermanentEnabled(val)
-        ));
-        for (const [settingKey, labelText] of [
-            ["newGatheringRareScrollCoverage", isZh ? "稀有卷轴常驻：永恒神圣奶牛、远古奥秘树、蜃景星云" : "Rare Scroll: Eternal Holy Cow, Ancient Arcane Tree & Mirage Nebula"],
-            ["newGatheringTaskCoverage", isZh ? "任务加成覆盖：永恒神圣奶牛、远古奥秘树、蜃景星云" : "Task bonuses: Eternal Holy Cow, Ancient Arcane Tree & Mirage Nebula"],
-        ]) {
-            bonusCard.appendChild(makeToggleRow(labelText, state[settingKey], "", (checked) => {
-                state[settingKey] = checked;
-                saveTimeCalculatorData();
-                rerenderTimeCalculatorPanel();
-                hideIctimeDetailPanel();
-                refreshOpenTooltips();
-                updateBattleLootTimePanels();
-                renderAlchemyTransmuteInference();
-            }));
-        }
-        grid.appendChild(bonusCard);
-
-        // Card 3: Material Sources & Essence Decompose
-        const materialCard = makeSettingsCard(isZh ? "🧪 材料来源与分解" : "🧪 Material Sources");
-        materialCard.appendChild(makeToggleRow(
-            isZh ? "专精之线按光辉袍服转化计算" : "Thread of Expertise from Radiant Robe Top",
-            state.radiantFabricThreadSource,
-            "",
-            (checked) => {
-                state.radiantFabricThreadSource = checked;
-                saveTimeCalculatorData();
-                rerenderTimeCalculatorPanel();
-                hideIctimeDetailPanel();
-                refreshOpenTooltips();
-                updateBattleLootTimePanels();
-                renderAlchemyTransmuteInference();
-            }
-        ));
-
-        materialCard.appendChild(makeToggleRow(
-            isZh ? "战斗精华按「战斗配置」EPH 计价" : "Price combat essences via Combat EPH",
-            typeof isCombatEssenceEphPricingEnabled === "function" ? isCombatEssenceEphPricingEnabled() : false,
-            "ictimeCombatEssenceEphPricing",
-            (checked) => {
-                if (typeof setCombatEssenceEphPricingEnabled === "function") {
-                    setCombatEssenceEphPricingEnabled(checked);
-                }
-            }
-        ));
-        const essenceHint = document.createElement("div");
-        essenceHint.style.cssText = "font-size:10px;color:#8b949e;line-height:1.4;margin-top:-4px;padding-left:20px;";
-        essenceHint.textContent = isZh
-            ? "开启后，沼泽精华等 10 种星球战斗精华将按已配置的战斗 EPH 折算工时；对应星球未配 EPH（及 4 种地牢精华）时自动回退为零工时（0s）。关闭时全部按零工时处理。"
-            : "When enabled, planet combat essences use configured Combat EPH; unconfigured planets (and dungeon essences) fall back to 0s.";
-        materialCard.appendChild(essenceHint);
-
-        for (const cfg of [
-            { essenceHrid: "/items/brewing_essence", label: isZh ? "冲泡精华分解茶叶" : "Brewing essence leaf" },
-            { essenceHrid: "/items/tailoring_essence", label: isZh ? "裁缝精华分解皮" : "Tailoring essence hide" },
-        ]) {
-            const row = document.createElement("label");
-            row.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;color:#c9d1d9;";
-            const lbl = document.createElement("span");
-            lbl.textContent = cfg.label;
-            const sel = document.createElement("select");
-            sel.dataset.ictimeTimeCalcEssenceSource = cfg.essenceHrid;
-            sel.style.cssText = "flex:1;max-width:190px;padding:3px 7px;border-radius:4px;border:1px solid rgba(255,255,255,0.18);background:#10131f;color:#fff;font-size:11px;";
-
-            const options = getTimeCalculatorEssenceSourceOptions(cfg.essenceHrid);
-            const selectedHrid = getConfiguredEssenceDecomposeSourceItemHrid(cfg.essenceHrid);
-            const optionMap = new Map(options.map((o) => [o.itemHrid, o]));
-            if (selectedHrid && !optionMap.has(selectedHrid)) {
-                optionMap.set(selectedHrid, {
-                    itemHrid: selectedHrid,
-                    itemName: getLocalizedItemName(selectedHrid, state.itemDetailMap?.[selectedHrid]?.name || selectedHrid),
-                });
-            }
-            for (const o of Array.from(optionMap.values())) {
-                const optEl = document.createElement("option");
-                optEl.value = o.itemHrid;
-                optEl.textContent = o.itemName;
-                sel.appendChild(optEl);
-            }
-            sel.value = selectedHrid;
-            sel.addEventListener("change", () => {
-                setTimeCalculatorEssenceSourceItemHrid(cfg.essenceHrid, sel.value);
-            });
-            row.append(lbl, sel);
-            materialCard.appendChild(row);
-        }
-        grid.appendChild(materialCard);
-
-        // Card 4: Labyrinth & Mirror of Protection (with Live Philosopher's Stone Route)
-        const mirrorCard = makeSettingsCard(isZh ? "🌀 迷宫与保护之镜" : "🌀 Labyrinth & Mirror of Protection");
-        const mirrorSettings = getMirrorTimeSettings();
-
-        mirrorCard.appendChild(makeToggleRow(
-            isZh ? "启用迷宫路线获取贤者之石（不开启时默认按转化来源计价）" : "Use Labyrinth route for Philosopher's Stone (default: transmute source)",
-            mirrorSettings.useLabyrinthPhiloRoute,
-            "ictimeMirrorUseLabyrinthPhilo",
-            (checked) => {
-                setMirrorTimeSettings({ ...getMirrorTimeSettings(), useLabyrinthPhiloRoute: checked });
-            }
-        ));
-
-        const labGrid = document.createElement("div");
-        labGrid.style.cssText = "display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;";
-        const makeLabInput = (labelText, value, dataAttr, step, focusKey) => {
-            const lbl = document.createElement("label");
-            lbl.style.cssText = "display:flex;flex-direction:column;gap:4px;font-size:11px;color:#9aa4bf;";
-            lbl.textContent = labelText;
-            const inp = document.createElement("input");
-            inp.type = "number";
-            inp.min = "0";
-            inp.step = step;
-            inp.value = String(value || 0);
-            inp.dataset[dataAttr] = "true";
-            inp.dataset.ictimeFocusKey = focusKey;
-            inp.style.cssText = "width:100%;box-sizing:border-box;padding:4px 7px;border-radius:4px;border:1px solid rgba(255,255,255,0.18);background:#0d1117;color:#f0b429;font-weight:700;font-size:11px;";
-            lbl.appendChild(inp);
-            return { lbl, inp };
-        };
-        const hoursField = makeLabInput(isZh ? "迷宫总耗时（小时）" : "Labyrinth time (hours)", mirrorSettings.labyrinthHours, "ictimeMirrorLabyrinthHours", "0.01", "set-lab-hours");
-        const floorField = makeLabInput(isZh ? "到达层数（≥7 通F7）" : "Reached floor", mirrorSettings.labyrinthFloor, "ictimeMirrorLabyrinthFloor", "1", "set-lab-floor");
-        hoursField.inp.addEventListener("change", () => {
-            setMirrorTimeSettings({ ...getMirrorTimeSettings(), labyrinthHours: hoursField.inp.value });
-        });
-        floorField.inp.addEventListener("change", () => {
-            setMirrorTimeSettings({ ...getMirrorTimeSettings(), labyrinthFloor: floorField.inp.value });
-        });
-        labGrid.append(hoursField.lbl, floorField.lbl);
-        mirrorCard.appendChild(labGrid);
-
-        const philoRouteHint = document.createElement("div");
-        philoRouteHint.style.cssText = "padding:7px 9px;border-radius:6px;background:rgba(88,166,255,0.08);border:1px solid rgba(88,166,255,0.22);font-size:11px;line-height:1.45;color:#cbd5e1;";
-        const activePhiloPlan = typeof getFixedTransmutePlan === "function" ? getFixedTransmutePlan("/items/philosophers_stone") : null;
-        if (activePhiloPlan?.routeKind === "labyrinth") {
-            const runsHtml = Number.isFinite(activePhiloPlan.labyrinthRunsPerStone) && activePhiloPlan.labyrinthRunsPerStone > 0
-                ? (isZh
-                    ? ` · 需 <b style="color:#f0b429;">${fmtRcNum(activePhiloPlan.labyrinthRunsPerStone, 2)} 趟</b>迷宫`
-                    : ` · <b style="color:#f0b429;">${fmtRcNum(activePhiloPlan.labyrinthRunsPerStone, 2)}</b> runs`)
-                : "";
-            philoRouteHint.innerHTML = isZh
-                ? `<b style="color:#58a6ff;">🔮 贤者之石来路（路线 1 · 迷宫）</b>：${escapeRcHtml(activePhiloPlan.itemName)} 转化 · 约 <b style="color:#3fb950;">${formatAutoDuration(activePhiloPlan.totalSeconds)}</b>/个${runsHtml}（关闭开关或层数 &lt; 7 / 耗时设 0 将切到转化来源）`
-                : `<b style="color:#58a6ff;">🔮 Philosopher's Stone (Route 1 · Labyrinth)</b>: ${escapeRcHtml(activePhiloPlan.itemName)} · <b style="color:#3fb950;">${formatAutoDuration(activePhiloPlan.totalSeconds)}</b>/ea${runsHtml}`;
-        } else if (activePhiloPlan?.routeKind === "transmute_fallback") {
-            const catLabel = activePhiloPlan.catalystItemHrid ? ` + ${getSafePanelItemName(activePhiloPlan.catalystItemHrid)}` : "";
-            const reasonSuffix = !mirrorSettings.useLabyrinthPhiloRoute
-                ? (isZh ? "（默认按转化来源；开启上方开关可切换为迷宫路线）" : " (default transmute source; toggle above for Labyrinth)")
-                : (isZh ? "（迷宫层数需 ≥ 7 且耗时 &gt; 0 才生效）" : " (Labyrinth requires floor ≥ 7 & hours > 0)");
-            philoRouteHint.innerHTML = isZh
-                ? `<b style="color:#f5b74a;">🔮 贤者之石来路（路线 2 · 转化来源）</b>：${escapeRcHtml(activePhiloPlan.itemName)}${escapeRcHtml(catLabel)} 转化 · 约 <b style="color:#3fb950;">${formatAutoDuration(activePhiloPlan.totalSeconds)}</b>/个${reasonSuffix}`
-                : `<b style="color:#f5b74a;">🔮 Philosopher's Stone (Route 2 · Transmute Source)</b>: ${escapeRcHtml(activePhiloPlan.itemName)}${escapeRcHtml(catLabel)} · <b style="color:#3fb950;">${formatAutoDuration(activePhiloPlan.totalSeconds)}</b>/ea${reasonSuffix}`;
-        } else {
-            philoRouteHint.textContent = isZh
-                ? "🔮 贤者之石当前暂无可用路径（请检查迷宫配置或生活/炼金数据）"
-                : "🔮 Philosopher's Stone route currently unavailable";
-        }
-        mirrorCard.appendChild(philoRouteHint);
-        grid.appendChild(mirrorCard);
-
-        host.appendChild(grid);
-
-        // Card 5: Unified Data Import & Export (Dungeon + Combat EPH)
+        // 2nd Card: Unified Data Import & Export (Dungeon + Combat EPH)
         const ioCard = makeSettingsCard(isZh ? "📦 数据导入与导出（地牢配置 & 战斗 EPH）" : "📦 Data Import & Export (Dungeon & Combat EPH)");
 
         const chestHridSet = getFlatDungeonChestHridSet();
@@ -13032,6 +12825,146 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         importBar.append(fileInput, importFileBtn, confirmImportBtn);
         ioCard.append(importBar, statusLine);
         host.appendChild(ioCard);
+
+        const grid = document.createElement("div");
+        grid.style.cssText = "display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:8px;";
+
+        const makeToggleRow = (labelText, checked, dataAttrKey, onChange) => {
+            const row = document.createElement("label");
+            row.style.cssText = "display:flex;align-items:center;gap:8px;cursor:pointer;font-size:11px;color:#c9d1d9;line-height:1.4;";
+            const input = document.createElement("input");
+            input.type = "checkbox";
+            input.checked = Boolean(checked);
+            if (dataAttrKey) input.dataset[dataAttrKey] = "true";
+            input.addEventListener("change", () => onChange(input.checked));
+            const txt = document.createElement("span");
+            txt.textContent = labelText;
+            row.append(input, txt);
+            return row;
+        };
+
+        // Card 1: Display & Panel
+        const displayCard = makeSettingsCard(isZh ? "🖥️ 显示与悬浮窗" : "🖥️ Display & Panel");
+        displayCard.appendChild(makeToggleRow(
+            isZh ? "鼠标悬停自动显示详情面板" : "Automatically show detail panel",
+            isAutoShowTimePanelEnabled(),
+            "ictimeAutoShowTimePanel",
+            (val) => setAutoShowTimePanelEnabled(val)
+        ));
+
+        const scaleRow = document.createElement("label");
+        scaleRow.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;color:#c9d1d9;";
+        const scaleTxt = document.createElement("span");
+        scaleTxt.textContent = isZh ? "详情面板缩放" : "Panel scale";
+        const scaleSel = document.createElement("select");
+        scaleSel.dataset.ictimeDetailPanelScale = "true";
+        scaleSel.style.cssText = "min-width:92px;padding:3px 7px;border-radius:4px;border:1px solid rgba(255,255,255,0.18);background:#10131f;color:#fff;font-size:11px;";
+        for (let percent = 50; percent <= 150; percent += 10) {
+            const opt = document.createElement("option");
+            opt.value = String(percent);
+            opt.textContent = `${percent}%`;
+            scaleSel.appendChild(opt);
+        }
+        scaleSel.value = String(getDetailPanelScalePercent());
+        scaleSel.addEventListener("change", () => setDetailPanelScalePercent(scaleSel.value));
+        scaleRow.append(scaleTxt, scaleSel);
+        displayCard.appendChild(scaleRow);
+        grid.appendChild(displayCard);
+
+        // Card 2: Scrolls & Tasks
+        const bonusCard = makeSettingsCard(isZh ? "📜 卷轴与任务加成" : "📜 Scrolls & Tasks");
+        bonusCard.appendChild(makeToggleRow(
+            isZh ? "美食卷轴常驻" : "Keep Gourmet Scroll active",
+            isGourmetScrollPermanentEnabled(),
+            "ictimeGourmetScrollPermanent",
+            (val) => setGourmetScrollPermanentEnabled(val)
+        ));
+        for (const [settingKey, labelText] of [
+            ["newGatheringRareScrollCoverage", isZh ? "稀有卷轴常驻：永恒神圣奶牛、远古奥秘树、蜃景星云" : "Rare Scroll: Eternal Holy Cow, Ancient Arcane Tree & Mirage Nebula"],
+            ["newGatheringTaskCoverage", isZh ? "任务加成覆盖：永恒神圣奶牛、远古奥秘树、蜃景星云" : "Task bonuses: Eternal Holy Cow, Ancient Arcane Tree & Mirage Nebula"],
+        ]) {
+            bonusCard.appendChild(makeToggleRow(labelText, state[settingKey], "", (checked) => {
+                state[settingKey] = checked;
+                saveTimeCalculatorData();
+                rerenderTimeCalculatorPanel();
+                hideIctimeDetailPanel();
+                refreshOpenTooltips();
+                updateBattleLootTimePanels();
+                renderAlchemyTransmuteInference();
+            }));
+        }
+        grid.appendChild(bonusCard);
+
+        // Card 3: Labyrinth & Mirror of Protection (with Live Philosopher's Stone Route)
+        const mirrorCard = makeSettingsCard(isZh ? "🌀 迷宫与保护之镜" : "🌀 Labyrinth & Mirror of Protection");
+        const mirrorSettings = getMirrorTimeSettings();
+
+        mirrorCard.appendChild(makeToggleRow(
+            isZh ? "启用迷宫路线获取贤者之石（不开启时默认按转化来源计价）" : "Use Labyrinth route for Philosopher's Stone (default: transmute source)",
+            mirrorSettings.useLabyrinthPhiloRoute,
+            "ictimeMirrorUseLabyrinthPhilo",
+            (checked) => {
+                setMirrorTimeSettings({ ...getMirrorTimeSettings(), useLabyrinthPhiloRoute: checked });
+            }
+        ));
+
+        const labGrid = document.createElement("div");
+        labGrid.style.cssText = "display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;";
+        const makeLabInput = (labelText, value, dataAttr, step, focusKey) => {
+            const lbl = document.createElement("label");
+            lbl.style.cssText = "display:flex;flex-direction:column;gap:4px;font-size:11px;color:#9aa4bf;";
+            lbl.textContent = labelText;
+            const inp = document.createElement("input");
+            inp.type = "number";
+            inp.min = "0";
+            inp.step = step;
+            inp.value = String(value || 0);
+            inp.dataset[dataAttr] = "true";
+            inp.dataset.ictimeFocusKey = focusKey;
+            inp.style.cssText = "width:100%;box-sizing:border-box;padding:4px 7px;border-radius:4px;border:1px solid rgba(255,255,255,0.18);background:#0d1117;color:#f0b429;font-weight:700;font-size:11px;";
+            lbl.appendChild(inp);
+            return { lbl, inp };
+        };
+        const hoursField = makeLabInput(isZh ? "迷宫总耗时（小时）" : "Labyrinth time (hours)", mirrorSettings.labyrinthHours, "ictimeMirrorLabyrinthHours", "0.01", "set-lab-hours");
+        const floorField = makeLabInput(isZh ? "到达层数（≥7 通F7）" : "Reached floor", mirrorSettings.labyrinthFloor, "ictimeMirrorLabyrinthFloor", "1", "set-lab-floor");
+        hoursField.inp.addEventListener("change", () => {
+            setMirrorTimeSettings({ ...getMirrorTimeSettings(), labyrinthHours: hoursField.inp.value });
+        });
+        floorField.inp.addEventListener("change", () => {
+            setMirrorTimeSettings({ ...getMirrorTimeSettings(), labyrinthFloor: floorField.inp.value });
+        });
+        labGrid.append(hoursField.lbl, floorField.lbl);
+        mirrorCard.appendChild(labGrid);
+
+        const philoRouteHint = document.createElement("div");
+        philoRouteHint.style.cssText = "padding:7px 9px;border-radius:6px;background:rgba(88,166,255,0.08);border:1px solid rgba(88,166,255,0.22);font-size:11px;line-height:1.45;color:#cbd5e1;";
+        const activePhiloPlan = typeof getFixedTransmutePlan === "function" ? getFixedTransmutePlan("/items/philosophers_stone") : null;
+        if (activePhiloPlan?.routeKind === "labyrinth") {
+            const runsHtml = Number.isFinite(activePhiloPlan.labyrinthRunsPerStone) && activePhiloPlan.labyrinthRunsPerStone > 0
+                ? (isZh
+                    ? ` · 需 <b style="color:#f0b429;">${fmtRcNum(activePhiloPlan.labyrinthRunsPerStone, 2)} 趟</b>迷宫`
+                    : ` · <b style="color:#f0b429;">${fmtRcNum(activePhiloPlan.labyrinthRunsPerStone, 2)}</b> runs`)
+                : "";
+            philoRouteHint.innerHTML = isZh
+                ? `<b style="color:#58a6ff;">🔮 贤者之石来路（路线 1 · 迷宫）</b>：${escapeRcHtml(activePhiloPlan.itemName)} 转化 · 约 <b style="color:#3fb950;">${formatAutoDuration(activePhiloPlan.totalSeconds)}</b>/个${runsHtml}（关闭开关或层数 &lt; 7 / 耗时设 0 将切到转化来源）`
+                : `<b style="color:#58a6ff;">🔮 Philosopher's Stone (Route 1 · Labyrinth)</b>: ${escapeRcHtml(activePhiloPlan.itemName)} · <b style="color:#3fb950;">${formatAutoDuration(activePhiloPlan.totalSeconds)}</b>/ea${runsHtml}`;
+        } else if (activePhiloPlan?.routeKind === "transmute_fallback") {
+            const catLabel = activePhiloPlan.catalystItemHrid ? ` + ${getSafePanelItemName(activePhiloPlan.catalystItemHrid)}` : "";
+            const reasonSuffix = !mirrorSettings.useLabyrinthPhiloRoute
+                ? (isZh ? "（默认按转化来源；开启上方开关可切换为迷宫路线）" : " (default transmute source; toggle above for Labyrinth)")
+                : (isZh ? "（迷宫层数需 ≥ 7 且耗时 &gt; 0 才生效）" : " (Labyrinth requires floor ≥ 7 & hours > 0)");
+            philoRouteHint.innerHTML = isZh
+                ? `<b style="color:#f5b74a;">🔮 贤者之石来路（路线 2 · 转化来源）</b>：${escapeRcHtml(activePhiloPlan.itemName)}${escapeRcHtml(catLabel)} 转化 · 约 <b style="color:#3fb950;">${formatAutoDuration(activePhiloPlan.totalSeconds)}</b>/个${reasonSuffix}`
+                : `<b style="color:#f5b74a;">🔮 Philosopher's Stone (Route 2 · Transmute Source)</b>: ${escapeRcHtml(activePhiloPlan.itemName)}${escapeRcHtml(catLabel)} · <b style="color:#3fb950;">${formatAutoDuration(activePhiloPlan.totalSeconds)}</b>/ea${reasonSuffix}`;
+        } else {
+            philoRouteHint.textContent = isZh
+                ? "🔮 贤者之石当前暂无可用路径（请检查迷宫配置或生活/炼金数据）"
+                : "🔮 Philosopher's Stone route currently unavailable";
+        }
+        mirrorCard.appendChild(philoRouteHint);
+        grid.appendChild(mirrorCard);
+
+        host.appendChild(grid);
     }
 
 
@@ -15525,6 +15458,726 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
 
         resCard.appendChild(tableWrap);
         root.appendChild(resCard);
+    }
+
+
+    // =========================================================================
+    // [ICTime-Mod] Essence Source Planner Panel UI
+    // Categorized multi-source comparison for Skilling, Combat, and Dungeon
+    // (including Labyrinth) Essences, matching the Alchemy panel UX.
+    // =========================================================================
+
+    const ESSENCE_CATEGORY_DEFS = [
+        {
+            id: "skilling",
+            nameZh: "生活精华",
+            nameEn: "Skilling Essences",
+            hrids: [
+                "/items/milking_essence",
+                "/items/foraging_essence",
+                "/items/woodcutting_essence",
+                "/items/cheesesmithing_essence",
+                "/items/crafting_essence",
+                "/items/tailoring_essence",
+                "/items/cooking_essence",
+                "/items/brewing_essence",
+                "/items/alchemy_essence",
+                "/items/enhancing_essence",
+            ],
+        },
+        {
+            id: "combat",
+            nameZh: "战斗精华",
+            nameEn: "Combat Essences",
+            hrids: [
+                "/items/swamp_essence",
+                "/items/aqua_essence",
+                "/items/jungle_essence",
+                "/items/gobo_essence",
+                "/items/eyessence",
+                "/items/sorcerer_essence",
+                "/items/bear_essence",
+                "/items/golem_essence",
+                "/items/twilight_essence",
+                "/items/abyssal_essence",
+            ],
+        },
+        {
+            id: "dungeon",
+            nameZh: "地牢精华（含迷宫）",
+            nameEn: "Dungeon & Labyrinth Essences",
+            hrids: [
+                "/items/chimerical_essence",
+                "/items/sinister_essence",
+                "/items/enchanted_essence",
+                "/items/pirate_essence",
+                "/items/labyrinth_essence",
+            ],
+        },
+    ];
+
+    const DECOMPOSE_CATALYST_OPTIONS = [
+        { hrid: "", shortZh: "无", shortEn: "None", color: "#8b949e", bg: "rgba(255,255,255,0.06)", border: "rgba(255,255,255,0.14)" },
+        { hrid: "/items/catalyst_of_decomposition", shortZh: "分解 +15%", shortEn: "Decomp +15%", color: "#79b8ff", bg: "rgba(88,166,255,0.14)", border: "rgba(88,166,255,0.4)" },
+        { hrid: "/items/prime_catalyst", shortZh: "至高 +25%", shortEn: "Prime +25%", color: "#d2a8ff", bg: "rgba(188,140,255,0.16)", border: "rgba(188,140,255,0.45)" },
+    ];
+
+    const essencePanelUiState = {
+        categoryId: "skilling", // "skilling" | "combat" | "dungeon"
+        selectedEssenceByCat: {
+            skilling: "/items/milking_essence",
+            combat: "/items/swamp_essence",
+            dungeon: "/items/chimerical_essence",
+        },
+        targetQty: 1000,
+        searchQuery: "",
+        onlyPriced: false,
+        showAllRows: false,
+    };
+
+    function getEssenceDecomposeActionSummary() {
+        const decomposeAction = state.actionDetailMap?.["/actions/alchemy/decompose"];
+        if (decomposeAction && typeof getActionSummary === "function") {
+            return getActionSummary(decomposeAction);
+        }
+        return {
+            seconds: 20,
+            effectiveLevel: typeof getSkillLevel === "function" ? getSkillLevel("/skills/alchemy") : 1,
+            alchemySuccessFraction: 0,
+            successRateFraction: 0,
+            efficiencyFraction: 0,
+            conservationFraction: 0,
+            teaBuffs: { activeTeas: [], durationSeconds: 300 },
+        };
+    }
+
+    function computeDecomposeCatalystUnitInfo(catHrid) {
+        if (!catHrid) return { known: true, seconds: 0 };
+        const sec = typeof calculateItemSeconds === "function" ? calculateItemSeconds(catHrid) : null;
+        if (sec != null && Number.isFinite(sec) && sec > 0) {
+            return { known: true, seconds: sec };
+        }
+        return { known: false, seconds: Infinity };
+    }
+
+    function buildEssenceSourceRows(essenceHrid, targetQty = 1000) {
+        const qty = Math.max(1, Math.floor(Number(targetQty || 1)));
+        const rows = [];
+        const itemMap = state.itemDetailMap || {};
+
+        // 1. Combat Zone EPH sources (if any configured zone drops this essence)
+        if (typeof getConfiguredCombatZoneHourlySnapshots === "function") {
+            const snaps = getConfiguredCombatZoneHourlySnapshots();
+            for (const snap of snaps) {
+                const dph = Number(snap.dropsPerHourMap?.get(essenceHrid) || 0);
+                if (!(dph > 0)) continue;
+                const combatSecPerItem = 3600 / dph;
+                const consSecPerItem = Number(snap.consumableSecondsPerHour || 0) / dph;
+                const unitTotalSeconds = Number(snap.effectiveHourSeconds || 3600) / dph;
+                const hoursNeeded = qty / dph;
+                rows.push({
+                    sourceKind: "combat_eph",
+                    sourceHrid: snap.zoneHrid,
+                    sourceName: snap.zoneName || snap.zoneHrid,
+                    subLabel: `${snap.partySize || 1}P T${snap.tier} · ${fmtRcNum(snap.eph, 0)} EPH${snap.loadoutName ? ` · ${snap.loadoutName}` : ""}`,
+                    catalystHrid: "",
+                    catalystOpt: DECOMPOSE_CATALYST_OPTIONS[0],
+                    rateLabel: `${fmtRcNum(dph, 1)}/${isZh ? "时" : "h"}`,
+                    neededLabel: `${fmtRcNum(hoursNeeded, 2)}${isZh ? "时" : "h"}`,
+                    neededCount: hoursNeeded,
+                    actionSeconds: hoursNeeded * 3600,
+                    teaSeconds: 0,
+                    catalystSeconds: 0,
+                    sourceMaterialSeconds: hoursNeeded * Number(snap.consumableSecondsPerHour || 0),
+                    unitTotalSeconds,
+                    totalSeconds: qty * unitTotalSeconds,
+                    isPriced: Number.isFinite(unitTotalSeconds) && unitTotalSeconds > 0,
+                    combatSnap: snap,
+                    dropsPerHour: dph,
+                });
+            }
+        }
+
+        // 2. Dungeon Chest sources (for the 4 dungeon essences)
+        const dungeonCatalog = typeof getDungeonTimeCatalog === "function" ? getDungeonTimeCatalog() : null;
+        const chestsMap = dungeonCatalog?.chests || (typeof DUNGEON_CHEST_CONFIG !== "undefined" ? DUNGEON_CHEST_CONFIG : {});
+        for (const [chestHrid, cfg] of Object.entries(chestsMap)) {
+            const drops = Array.isArray(cfg?.drops) ? cfg.drops : [];
+            let expPerChest = 0;
+            for (const d of drops) {
+                if (d?.itemHrid !== essenceHrid) continue;
+                const rate = Number(d.dropRate || 0);
+                const avg = (Number(d.minCount || 0) + Number(d.maxCount || 0)) / 2;
+                expPerChest += rate * avg;
+            }
+            if (!(expPerChest > 0)) continue;
+            const chestEntry = typeof getConfiguredTimeCalculatorEntry === "function"
+                ? getConfiguredTimeCalculatorEntry(chestHrid)
+                : null;
+            const chestSummary = chestEntry && typeof getTimeCalculatorEntrySummary === "function"
+                ? getTimeCalculatorEntrySummary(chestEntry)
+                : null;
+            const secPerChest = Number(chestSummary?.secondsPerChest || 0);
+            const openKeyHrid = cfg.keyItemHrid || "";
+            const keySec = openKeyHrid && typeof calculateItemSeconds === "function" ? Number(calculateItemSeconds(openKeyHrid) || 0) : 0;
+            const openCost = secPerChest > 0 && keySec > 0 && typeof getDungeonMaterialOpenCost === "function"
+                ? getDungeonMaterialOpenCost(chestHrid, secPerChest, openKeyHrid, keySec)
+                : null;
+            const grossChestSec = secPerChest > 0 ? (secPerChest + Number(openCost?.netKeySeconds || 0)) : Infinity;
+            const unitTotalSeconds = Number.isFinite(grossChestSec) ? grossChestSec / expPerChest : Infinity;
+            const chestsNeeded = qty / expPerChest;
+            rows.push({
+                sourceKind: "dungeon_chest",
+                sourceHrid: chestHrid,
+                sourceName: typeof getSafePanelItemName === "function" ? getSafePanelItemName(chestHrid) : chestHrid,
+                subLabel: secPerChest > 0
+                    ? (isZh ? `单箱期望 ${fmtRcNum(expPerChest, 1)} 个 · 单箱 ${formatAutoDuration(grossChestSec)}` : `${fmtRcNum(expPerChest, 1)}/chest · ${formatAutoDuration(grossChestSec)}/chest`)
+                    : (isZh ? `单箱期望 ${fmtRcNum(expPerChest, 1)} 个 · 请在「地牢配置」填写耗时` : `${fmtRcNum(expPerChest, 1)}/chest · Unconfigured in Dungeon`),
+                catalystHrid: "",
+                catalystOpt: DECOMPOSE_CATALYST_OPTIONS[0],
+                rateLabel: `${fmtRcNum(expPerChest, 1)}/${isZh ? "箱" : "chest"}`,
+                neededLabel: `${fmtRcNum(chestsNeeded, 2)}${isZh ? "箱" : " chests"}`,
+                neededCount: chestsNeeded,
+                actionSeconds: Number.isFinite(grossChestSec) ? chestsNeeded * grossChestSec : Infinity,
+                teaSeconds: 0,
+                catalystSeconds: 0,
+                sourceMaterialSeconds: 0,
+                unitTotalSeconds,
+                totalSeconds: Number.isFinite(unitTotalSeconds) ? qty * unitTotalSeconds : Infinity,
+                isPriced: Number.isFinite(unitTotalSeconds) && unitTotalSeconds > 0,
+            });
+        }
+
+        // 3. Alchemy Decompose sources (for skilling essences, enhancing essence, or any gear yielding this essence)
+        const actionSummary = getEssenceDecomposeActionSummary();
+        const conservation = 1 - clamp01(Number(actionSummary?.conservationFraction || 0));
+        const teaPerAction = Number(actionSummary?.seconds || 20) / Math.max(Number(actionSummary?.teaBuffs?.durationSeconds || 300), 1);
+        let teaSecPerAction = 0;
+        for (const teaHrid of actionSummary?.teaBuffs?.activeTeas || []) {
+            if (!teaHrid) continue;
+            const tSec = typeof calculateItemSeconds === "function" ? calculateItemSeconds(teaHrid, new Set([essenceHrid])) : null;
+            if (tSec != null && Number.isFinite(tSec) && tSec > 0) {
+                teaSecPerAction += teaPerAction * tSec;
+            }
+        }
+        const catInfoMap = new Map(DECOMPOSE_CATALYST_OPTIONS.map((opt) => [opt.hrid, computeDecomposeCatalystUnitInfo(opt.hrid)]));
+
+        const activeFixedSource = (essenceHrid === "/items/brewing_essence" || essenceHrid === "/items/tailoring_essence") && typeof getConfiguredEssenceDecomposeSourceItemHrid === "function"
+            ? getConfiguredEssenceDecomposeSourceItemHrid(essenceHrid)
+            : (typeof ESSENCE_DECOMPOSE_RULES !== "undefined" && ESSENCE_DECOMPOSE_RULES[essenceHrid]?.sourceItemHrid) ||
+              (typeof FIXED_DECOMPOSE_SOURCE_RULES !== "undefined" && FIXED_DECOMPOSE_SOURCE_RULES[essenceHrid]) ||
+              "";
+
+        for (const [srcHrid, detail] of Object.entries(itemMap)) {
+            if (!detail || srcHrid === essenceHrid) continue;
+            const decompList = detail?.alchemyDetail?.decomposeItems;
+            if (!Array.isArray(decompList) || decompList.length === 0) continue;
+            const match = decompList.find((e) => e?.itemHrid === essenceHrid);
+            if (!match || !(Number(match.count || 0) > 0)) continue;
+
+            const bulk = Math.max(1, Number(detail.alchemyDetail?.bulkMultiplier || 1));
+            const outputCount = Number(match.count || 0) * bulk;
+            const effFrac = typeof getAlchemyDecomposeEfficiencyFraction === "function"
+                ? getAlchemyDecomposeEfficiencyFraction(srcHrid, actionSummary)
+                : Number(actionSummary?.efficiencyFraction || 0);
+            const effMult = 1 + effFrac;
+
+            const srcUnitSec = typeof calculateItemSeconds === "function" ? calculateItemSeconds(srcHrid, new Set([essenceHrid])) : null;
+            const srcPriced = srcUnitSec != null && Number.isFinite(srcUnitSec) && (srcUnitSec > 0 || (srcUnitSec === 0 && isIntentionalZeroTimeItem(srcHrid)));
+
+            // Side outputs offset (excluding target essence and equipment)
+            let sideOffsetPerSuccess = 0;
+            for (const other of decompList) {
+                if (!other?.itemHrid || other.itemHrid === essenceHrid) continue;
+                const oDetail = itemMap[other.itemHrid];
+                if (oDetail?.categoryHrid === "/item_categories/equipment") continue;
+                const oSec = typeof calculateItemSeconds === "function" ? calculateItemSeconds(other.itemHrid, new Set([essenceHrid, srcHrid])) : null;
+                if (oSec != null && Number.isFinite(oSec) && oSec > 0) {
+                    sideOffsetPerSuccess += Number(other.count || 0) * bulk * oSec;
+                }
+            }
+
+            const srcName = typeof getSafePanelItemName === "function" ? getSafePanelItemName(srcHrid) : (detail.name || srcHrid);
+            const isValidSelectable = (essenceHrid === "/items/brewing_essence" && srcHrid.endsWith("_tea_leaf")) ||
+                (essenceHrid === "/items/tailoring_essence" && srcHrid.endsWith("_hide"));
+
+            for (const catOpt of DECOMPOSE_CATALYST_OPTIONS) {
+                const catInfo = catInfoMap.get(catOpt.hrid);
+                const successChance = typeof getAlchemyDecomposeSuccessChance === "function"
+                    ? getAlchemyDecomposeSuccessChance(srcHrid, actionSummary, catOpt.hrid)
+                    : clamp01(0.6 * (catOpt.hrid === "/items/prime_catalyst" ? 1.25 : (catOpt.hrid ? 1.15 : 1)));
+                const expPerAction = outputCount * successChance * effMult;
+                if (!(expPerAction > 1e-12)) continue;
+
+                const actionsForQty = qty / expPerAction;
+                const neededItems = actionsForQty * bulk * effMult;
+                const actSec = actionsForQty * Number(actionSummary?.seconds || 20);
+                const teaSec = actionsForQty * teaSecPerAction;
+                const catCount = catOpt.hrid ? actionsForQty * successChance * conservation : 0;
+                const catSec = catOpt.hrid ? (catInfo.known ? catCount * catInfo.seconds : Infinity) : 0;
+                const srcMatSec = srcPriced ? neededItems * srcUnitSec : Infinity;
+                const sideOffsetTotal = actionsForQty * successChance * effMult * sideOffsetPerSuccess;
+
+                const totalSec = (Number.isFinite(srcMatSec) && Number.isFinite(catSec))
+                    ? Math.max(0, actSec + teaSec + catSec + srcMatSec - sideOffsetTotal)
+                    : Infinity;
+                const unitTotalSeconds = Number.isFinite(totalSec) ? totalSec / qty : Infinity;
+
+                rows.push({
+                    sourceKind: "decompose",
+                    sourceHrid: srcHrid,
+                    sourceName: srcName,
+                    subLabel: `${isZh ? "成功率" : "Succ"} ${(successChance * 100).toFixed(1)}% · ${isZh ? "每次期望" : "Avg"} ${fmtRcNum(expPerAction, 2)}${bulk > 1 ? ` · ×${bulk}` : ""}`,
+                    catalystHrid: catOpt.hrid,
+                    catalystOpt: catOpt,
+                    rateLabel: `${(successChance * 100).toFixed(1)}%`,
+                    neededLabel: fmtRcNum(neededItems, 1),
+                    neededCount: neededItems,
+                    actionSeconds: actSec,
+                    teaSeconds: teaSec,
+                    catalystSeconds: catSec,
+                    sourceMaterialSeconds: srcMatSec,
+                    sideOffsetTotal,
+                    unitTotalSeconds,
+                    totalSeconds: totalSec,
+                    isPriced: Number.isFinite(unitTotalSeconds) && unitTotalSeconds > 0,
+                    isActiveGlobalSource: srcHrid === activeFixedSource && (
+                        (essenceHrid === "/items/enhancing_essence" && catOpt.hrid === "/items/prime_catalyst") ||
+                        (essenceHrid !== "/items/enhancing_essence" && !catOpt.hrid)
+                    ),
+                    isSelectableForGlobal: isValidSelectable && !catOpt.hrid,
+                });
+            }
+        }
+
+        // Sort: priced ascending first, unpriced at bottom
+        rows.sort((a, b) => {
+            const af = Number.isFinite(a.unitTotalSeconds);
+            const bf = Number.isFinite(b.unitTotalSeconds);
+            if (af && !bf) return -1;
+            if (!af && bf) return 1;
+            if (af && bf && Math.abs(a.unitTotalSeconds - b.unitTotalSeconds) > 1e-9) {
+                return a.unitTotalSeconds - b.unitTotalSeconds;
+            }
+            return a.sourceName.localeCompare(b.sourceName);
+        });
+
+        return rows;
+    }
+
+    function renderEssenceSourceSubPanel(host) {
+        if (typeof ensureCombatPanelStyles === "function") ensureCombatPanelStyles();
+        if (typeof runWithPreservedScroll === "function") {
+            runWithPreservedScroll(host, () => renderEssenceSourceSubPanelInner(host));
+        } else {
+            renderEssenceSourceSubPanelInner(host);
+        }
+    }
+
+    function renderEssenceSourceSubPanelInner(host) {
+        host.replaceChildren();
+        const root = document.createElement("div");
+        root.className = "ictime-essence-panel";
+        root.style.cssText = "display:flex;flex-direction:column;gap:10px;color:#e6edf3;font-size:12px;";
+        host.appendChild(root);
+
+        const rerender = () => renderEssenceSourceSubPanel(host);
+        const activeCat = ESSENCE_CATEGORY_DEFS.find((c) => c.id === essencePanelUiState.categoryId) || ESSENCE_CATEGORY_DEFS[0];
+        let selectedHrid = essencePanelUiState.selectedEssenceByCat[activeCat.id] || activeCat.hrids[0];
+        if (!activeCat.hrids.includes(selectedHrid)) {
+            selectedHrid = activeCat.hrids[0];
+            essencePanelUiState.selectedEssenceByCat[activeCat.id] = selectedHrid;
+        }
+
+        // =====================================================================
+        // 1. Top Category Switch & Essence Selector Card
+        // =====================================================================
+        const topCard = document.createElement("div");
+        topCard.className = "ict-card";
+        topCard.style.cssText = "display:flex;flex-direction:column;gap:8px;";
+
+        const catBar = document.createElement("div");
+        catBar.style.cssText = "display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;";
+
+        const catSeg = document.createElement("div");
+        catSeg.className = "ict-seg";
+        for (const cat of ESSENCE_CATEGORY_DEFS) {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = `ict-seg-btn${cat.id === activeCat.id ? " is-active" : ""}`;
+            btn.textContent = isZh ? `${cat.nameZh} (${cat.hrids.length})` : `${cat.nameEn} (${cat.hrids.length})`;
+            btn.addEventListener("click", () => {
+                essencePanelUiState.categoryId = cat.id;
+                essencePanelUiState.showAllRows = false;
+                rerender();
+            });
+            catSeg.appendChild(btn);
+        }
+        catBar.appendChild(catSeg);
+
+        // Category-specific controls on the right of category bar
+        if (activeCat.id === "combat") {
+            const combatToggleLbl = document.createElement("label");
+            combatToggleLbl.style.cssText = "display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:11px;color:#e6edf3;padding:3px 8px;border-radius:5px;background:rgba(88,166,255,0.10);border:1px solid rgba(88,166,255,0.32);";
+            const cb = document.createElement("input");
+            cb.type = "checkbox";
+            cb.dataset.ictimeCombatEssenceEphPricing = "true";
+            cb.checked = typeof isCombatEssenceEphPricingEnabled === "function" ? isCombatEssenceEphPricingEnabled() : false;
+            cb.addEventListener("change", () => {
+                if (typeof setCombatEssenceEphPricingEnabled === "function") {
+                    setCombatEssenceEphPricingEnabled(cb.checked);
+                }
+            });
+            combatToggleLbl.append(cb, document.createTextNode(isZh ? "战斗精华按「战斗配置」EPH 计价（未配星球回退 0s）" : "Price combat essences via Combat EPH (0s fallback)"));
+            catBar.appendChild(combatToggleLbl);
+        } else if (activeCat.id === "dungeon") {
+            const noteBadge = document.createElement("span");
+            noteBadge.style.cssText = "font-size:11px;color:#9aa4bf;";
+            noteBadge.textContent = isZh
+                ? "地牢与迷宫精华在全局工时中按零工时（0s）副产物处理，下表提供宝箱分摊参考"
+                : "Dungeon & Labyrinth essences are treated as 0s byproducts globally; chest-allocated reference shown below";
+            catBar.appendChild(noteBadge);
+        }
+        topCard.appendChild(catBar);
+
+        // Special global decompose selectors for Brewing Essence & Tailoring Essence (in Skilling category)
+        if (activeCat.id === "skilling") {
+            const cfgRow = document.createElement("div");
+            cfgRow.style.cssText = "display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:6px 9px;border-radius:6px;background:#10131f;border:1px solid rgba(255,255,255,0.08);";
+            const cfgTitle = document.createElement("span");
+            cfgTitle.style.cssText = "font-size:11px;font-weight:700;color:#79b8ff;white-space:nowrap;";
+            cfgTitle.textContent = isZh ? "全局默认分解来源" : "Global Decompose Source";
+            cfgRow.appendChild(cfgTitle);
+
+            for (const cfg of [
+                { essenceHrid: "/items/brewing_essence", label: isZh ? "冲泡精华分解茶叶" : "Brewing essence leaf" },
+                { essenceHrid: "/items/tailoring_essence", label: isZh ? "裁缝精华分解皮" : "Tailoring essence hide" },
+            ]) {
+                const wrap = document.createElement("label");
+                wrap.style.cssText = "display:inline-flex;align-items:center;gap:6px;font-size:11px;color:#c9d1d9;";
+                const lbl = document.createElement("span");
+                lbl.textContent = cfg.label;
+                const sel = document.createElement("select");
+                sel.dataset.ictimeTimeCalcEssenceSource = cfg.essenceHrid;
+                sel.style.cssText = "padding:3px 7px;border-radius:4px;border:1px solid rgba(255,255,255,0.18);background:#0d1117;color:#fff;font-size:11px;";
+                const options = typeof getTimeCalculatorEssenceSourceOptions === "function"
+                    ? getTimeCalculatorEssenceSourceOptions(cfg.essenceHrid)
+                    : [];
+                const curSrc = typeof getConfiguredEssenceDecomposeSourceItemHrid === "function"
+                    ? getConfiguredEssenceDecomposeSourceItemHrid(cfg.essenceHrid)
+                    : "";
+                const optMap = new Map(options.map((o) => [o.itemHrid, o]));
+                if (curSrc && !optMap.has(curSrc)) {
+                    optMap.set(curSrc, {
+                        itemHrid: curSrc,
+                        itemName: typeof getSafePanelItemName === "function" ? getSafePanelItemName(curSrc) : curSrc,
+                    });
+                }
+                for (const o of optMap.values()) {
+                    const optEl = document.createElement("option");
+                    optEl.value = o.itemHrid;
+                    optEl.textContent = o.itemName;
+                    sel.appendChild(optEl);
+                }
+                sel.value = curSrc;
+                sel.addEventListener("change", () => {
+                    if (typeof setTimeCalculatorEssenceSourceItemHrid === "function") {
+                        setTimeCalculatorEssenceSourceItemHrid(cfg.essenceHrid, sel.value);
+                    }
+                    rerender();
+                });
+                wrap.append(lbl, sel);
+                cfgRow.appendChild(wrap);
+            }
+            topCard.appendChild(cfgRow);
+        }
+
+        // Essence Pill Selector
+        const pillWrap = document.createElement("div");
+        pillWrap.style.cssText = "display:flex;flex-wrap:wrap;gap:6px;";
+        for (const hrid of activeCat.hrids) {
+            const isSel = hrid === selectedHrid;
+            const unitSec = typeof calculateItemSeconds === "function" ? calculateItemSeconds(hrid) : null;
+            const pill = document.createElement("button");
+            pill.type = "button";
+            pill.style.cssText = isSel
+                ? "display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border-radius:999px;cursor:pointer;font-size:11px;font-weight:700;border:1px solid rgba(88,166,255,0.72);background:rgba(88,166,255,0.20);color:#fff;"
+                : "display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border-radius:999px;cursor:pointer;font-size:11px;border:1px solid rgba(255,255,255,0.12);background:#10131f;color:#cbd5e1;";
+            const ic = typeof makeEnhIconEl === "function" ? makeEnhIconEl(hrid, 15) : null;
+            if (ic) pill.appendChild(ic);
+            const nm = typeof getSafePanelItemName === "function" ? getSafePanelItemName(hrid) : hrid;
+            pill.appendChild(document.createTextNode(nm));
+            const priceTag = document.createElement("span");
+            priceTag.style.cssText = `font-size:10px;color:${Number.isFinite(unitSec) && unitSec > 0 ? "#3fb950" : "#8b949e"};`;
+            priceTag.textContent = Number.isFinite(unitSec) && unitSec > 0 ? formatAutoDuration(unitSec) : "0s";
+            pill.appendChild(priceTag);
+            pill.addEventListener("click", () => {
+                essencePanelUiState.selectedEssenceByCat[activeCat.id] = hrid;
+                essencePanelUiState.showAllRows = false;
+                rerender();
+            });
+            pillWrap.appendChild(pill);
+        }
+        topCard.appendChild(pillWrap);
+        root.appendChild(topCard);
+
+        // =====================================================================
+        // 2. Selected Essence Global Pricing Summary + Filter Bar
+        // =====================================================================
+        const selName = typeof getSafePanelItemName === "function" ? getSafePanelItemName(selectedHrid) : selectedHrid;
+        const globalUnitSec = typeof calculateItemSeconds === "function" ? calculateItemSeconds(selectedHrid) : null;
+        const allRows = buildEssenceSourceRows(selectedHrid, essencePanelUiState.targetQty);
+        const pricedRows = allRows.filter((r) => r.isPriced);
+        const bestRow = pricedRows[0] || null;
+
+        const ctrlCard = document.createElement("div");
+        ctrlCard.className = "ict-card";
+        ctrlCard.style.cssText = "display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;";
+
+        const sumLeft = document.createElement("div");
+        sumLeft.style.cssText = "display:flex;align-items:center;gap:8px;flex-wrap:wrap;";
+        const selIc = typeof makeEnhIconEl === "function" ? makeEnhIconEl(selectedHrid, 22) : null;
+        if (selIc) sumLeft.appendChild(selIc);
+        const sumText = document.createElement("div");
+        const globalLabel = Number.isFinite(globalUnitSec) && globalUnitSec > 0
+            ? formatAutoDuration(globalUnitSec)
+            : (globalUnitSec === 0 ? "0s" : "∞");
+        const bestHint = bestRow
+            ? (isZh ? ` · 最优来源：${bestRow.sourceName}${bestRow.catalystHrid ? ` (${bestRow.catalystOpt.shortZh})` : ""} ${formatAutoDuration(bestRow.unitTotalSeconds)}/个` : ` · Best: ${bestRow.sourceName} ${formatAutoDuration(bestRow.unitTotalSeconds)}/ea`)
+            : "";
+        sumText.innerHTML = `<div style="font-weight:700;font-size:13px;color:#fff;">${escapeRcHtml(selName)} <span style="color:${Number.isFinite(globalUnitSec) && globalUnitSec > 0 ? "#3fb950" : "#9aa4bf"};font-size:12px;">${isZh ? "当前全局单价" : "Global"}: ${globalLabel}</span></div><div style="font-size:11px;color:#9aa4bf;margin-top:1px;">${isZh ? `共 ${allRows.length} 条来源方案（已计价 ${pricedRows.length} 条）` : `${allRows.length} routes (${pricedRows.length} priced)`}${escapeRcHtml(bestHint)}</div>`;
+        sumLeft.appendChild(sumText);
+
+        const filterRight = document.createElement("div");
+        filterRight.style.cssText = "display:flex;flex-wrap:wrap;align-items:center;gap:8px;";
+
+        const qtyWrap = document.createElement("label");
+        qtyWrap.style.cssText = "display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#9aa4bf;";
+        qtyWrap.textContent = isZh ? "目标数量" : "Target Qty";
+        const qtyInp = document.createElement("input");
+        qtyInp.type = "number";
+        qtyInp.min = "1";
+        qtyInp.step = "100";
+        qtyInp.value = String(essencePanelUiState.targetQty);
+        qtyInp.style.cssText = "width:76px;padding:3px 6px;border-radius:4px;border:1px solid rgba(88,166,255,0.4);background:#0d1117;color:#79b8ff;font-weight:700;font-size:11px;text-align:right;";
+        qtyInp.addEventListener("change", () => {
+            essencePanelUiState.targetQty = Math.max(1, Math.floor(Number(qtyInp.value || 1)));
+            rerender();
+        });
+        qtyWrap.appendChild(qtyInp);
+
+        const searchInp = document.createElement("input");
+        searchInp.type = "text";
+        searchInp.placeholder = isZh ? "筛选来源名称..." : "Filter source...";
+        searchInp.value = essencePanelUiState.searchQuery;
+        searchInp.style.cssText = "width:140px;padding:3px 7px;border-radius:4px;border:1px solid rgba(255,255,255,0.16);background:#0d1117;color:#e6edf3;font-size:11px;";
+        const debounced = typeof bindImeDebouncedInput === "function"
+            ? bindImeDebouncedInput(searchInp, (val) => {
+                essencePanelUiState.searchQuery = val;
+                rerender();
+            }, 220)
+            : null;
+        if (!debounced) {
+            searchInp.addEventListener("input", () => {
+                essencePanelUiState.searchQuery = searchInp.value;
+                rerender();
+            });
+        }
+        const searchWrap = typeof wrapClearableSearchInput === "function"
+            ? wrapClearableSearchInput(searchInp, {
+                debouncedHandle: debounced,
+                onClear: () => {
+                    essencePanelUiState.searchQuery = "";
+                    rerender();
+                },
+            })
+            : searchInp;
+
+        const onlyPricedLbl = document.createElement("label");
+        onlyPricedLbl.style.cssText = "display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#cbd5e1;cursor:pointer;";
+        const onlyPricedCb = document.createElement("input");
+        onlyPricedCb.type = "checkbox";
+        onlyPricedCb.checked = essencePanelUiState.onlyPriced;
+        onlyPricedCb.addEventListener("change", () => {
+            essencePanelUiState.onlyPriced = onlyPricedCb.checked;
+            rerender();
+        });
+        onlyPricedLbl.append(onlyPricedCb, document.createTextNode(isZh ? "仅已计价" : "Priced only"));
+
+        filterRight.append(qtyWrap, searchWrap, onlyPricedLbl);
+        ctrlCard.append(sumLeft, filterRight);
+        root.appendChild(ctrlCard);
+
+        // =====================================================================
+        // 3. Multi-Source Comparison Table
+        // =====================================================================
+        const q = essencePanelUiState.searchQuery.trim().toLowerCase();
+        const filtered = allRows.filter((r) => {
+            if (essencePanelUiState.onlyPriced && !r.isPriced) return false;
+            if (!q) return true;
+            return r.sourceName.toLowerCase().includes(q) || r.sourceHrid.toLowerCase().includes(q) || r.subLabel.toLowerCase().includes(q);
+        });
+
+        const tableCard = document.createElement("div");
+        tableCard.className = "ict-card";
+        tableCard.style.cssText = "display:flex;flex-direction:column;gap:8px;";
+
+        if (filtered.length === 0) {
+            const empty = document.createElement("div");
+            empty.style.cssText = "padding:18px;text-align:center;color:#9aa4bf;font-size:12px;";
+            if (selectedHrid === "/items/labyrinth_essence") {
+                const ms = typeof getMirrorTimeSettings === "function" ? getMirrorTimeSettings() : { labyrinthHours: 0, labyrinthFloor: 0 };
+                empty.textContent = isZh
+                    ? `迷宫精华产自迷宫探索（当前设置：${ms.labyrinthHours || 0} 小时 · F${ms.labyrinthFloor || 0}），在工时计算中按零工时（0s）副产物处理。`
+                    : "Labyrinth Essence comes from Labyrinth runs and is treated as 0s byproduct.";
+            } else if (activeCat.id === "combat") {
+                empty.textContent = isZh
+                    ? `暂无「${selName}」的已配置战斗掉落来源，请前往「战斗配置」模拟或填写对应星球 EPH（未配星球时自动回退为 0s）。`
+                    : `No configured combat EPH source for ${selName}. Configure the corresponding planet in Combat tab (falls back to 0s).`;
+            } else {
+                empty.textContent = isZh ? "当前筛选条件下无匹配来源。" : "No matching sources.";
+            }
+            tableCard.appendChild(empty);
+            root.appendChild(tableCard);
+            return;
+        }
+
+        const tblWrap = document.createElement("div");
+        tblWrap.style.cssText = "width:100%;overflow-x:auto;";
+        const tbl = document.createElement("table");
+        tbl.className = "ict-table";
+        tbl.innerHTML = isZh
+            ? `<thead><tr>
+                <th style="text-align:left;">来源</th>
+                <th style="text-align:center;">方式 / 催化剂</th>
+                <th style="text-align:right;">产出效率</th>
+                <th style="text-align:right;">需投入（${essencePanelUiState.targetQty.toLocaleString()}个）</th>
+                <th style="text-align:right;">动作+茶</th>
+                <th style="text-align:right;">单颗工时</th>
+                <th style="text-align:right;">总工时</th>
+            </tr></thead>`
+            : `<thead><tr>
+                <th style="text-align:left;">Source</th>
+                <th style="text-align:center;">Method / Catalyst</th>
+                <th style="text-align:right;">Yield</th>
+                <th style="text-align:right;">Needed (${essencePanelUiState.targetQty.toLocaleString()})</th>
+                <th style="text-align:right;">Action+Tea</th>
+                <th style="text-align:right;">Unit Time</th>
+                <th style="text-align:right;">Total Time</th>
+            </tr></thead>`;
+        const tbody = document.createElement("tbody");
+
+        const displayRows = essencePanelUiState.showAllRows ? filtered : filtered.slice(0, 40);
+        for (let idx = 0; idx < displayRows.length; idx += 1) {
+            const r = displayRows[idx];
+            const isBest = idx === 0 && r.isPriced;
+            const tr = document.createElement("tr");
+            if (isBest) tr.style.background = "rgba(63,185,80,0.08)";
+            else if (r.isActiveGlobalSource) tr.style.background = "rgba(88,166,255,0.08)";
+
+            // Col 1: Source
+            const tdSrc = document.createElement("td");
+            tdSrc.style.cssText = "padding:6px 5px;";
+            const srcBox = document.createElement("div");
+            srcBox.style.cssText = "display:flex;align-items:center;gap:6px;";
+            if (r.sourceKind !== "combat_eph") {
+                const ic = typeof makeEnhIconEl === "function" ? makeEnhIconEl(r.sourceHrid, 16) : null;
+                if (ic) srcBox.appendChild(ic);
+            }
+            const nameWrap = document.createElement("div");
+            const topLine = document.createElement("div");
+            topLine.style.cssText = "display:flex;align-items:center;gap:5px;flex-wrap:wrap;";
+            const nm = document.createElement("span");
+            nm.style.cssText = `font-weight:${isBest ? "700" : "600"};color:${isBest ? "#3fb950" : "#e6edf3"};${r.sourceKind === "decompose" ? "cursor:pointer;text-decoration:underline dotted rgba(255,255,255,0.3);" : ""}`;
+            nm.textContent = `${isBest ? "🏆 " : ""}${r.sourceName}`;
+            if (r.sourceKind === "decompose" && typeof openEnhancingUpstreamModal === "function") {
+                nm.title = isZh ? "点击查看原料上游完整链路" : "Click to inspect upstream chain";
+                nm.addEventListener("click", () => openEnhancingUpstreamModal(r.sourceHrid, Math.max(1, r.neededCount)));
+            }
+            topLine.appendChild(nm);
+
+            if (r.isActiveGlobalSource) {
+                const curTag = document.createElement("span");
+                curTag.style.cssText = "font-size:9px;padding:1px 5px;border-radius:3px;background:rgba(88,166,255,0.18);color:#79b8ff;border:1px solid rgba(88,166,255,0.4);";
+                curTag.textContent = isZh ? "全局采用" : "Active";
+                topLine.appendChild(curTag);
+            } else if (r.isSelectableForGlobal) {
+                const useBtn = document.createElement("button");
+                useBtn.type = "button";
+                useBtn.textContent = isZh ? "设为全局" : "Set Global";
+                useBtn.style.cssText = "font-size:9px;padding:1px 5px;border-radius:3px;cursor:pointer;background:rgba(255,255,255,0.06);color:#cbd5e1;border:1px solid rgba(255,255,255,0.16);";
+                useBtn.addEventListener("click", (ev) => {
+                    ev.stopPropagation();
+                    if (typeof setTimeCalculatorEssenceSourceItemHrid === "function") {
+                        setTimeCalculatorEssenceSourceItemHrid(selectedHrid, r.sourceHrid);
+                    }
+                    rerender();
+                });
+                topLine.appendChild(useBtn);
+            }
+
+            const subLine = document.createElement("div");
+            subLine.style.cssText = "font-size:10px;color:#8b949e;margin-top:1px;";
+            subLine.textContent = r.subLabel;
+            nameWrap.append(topLine, subLine);
+            srcBox.appendChild(nameWrap);
+            tdSrc.appendChild(srcBox);
+
+            // Col 2: Method / Catalyst badge
+            const tdMethod = document.createElement("td");
+            tdMethod.style.cssText = "padding:6px 5px;text-align:center;white-space:nowrap;";
+            const badge = document.createElement("span");
+            if (r.sourceKind === "combat_eph") {
+                badge.style.cssText = "font-size:10px;padding:2px 6px;border-radius:4px;background:rgba(63,185,80,0.14);color:#3fb950;border:1px solid rgba(63,185,80,0.35);font-weight:600;";
+                badge.textContent = isZh ? "战斗掉落" : "Combat";
+            } else if (r.sourceKind === "dungeon_chest") {
+                badge.style.cssText = "font-size:10px;padding:2px 6px;border-radius:4px;background:rgba(240,180,41,0.14);color:#f0b429;border:1px solid rgba(240,180,41,0.35);font-weight:600;";
+                badge.textContent = isZh ? "地牢宝箱" : "Dungeon";
+            } else {
+                const c = r.catalystOpt;
+                badge.style.cssText = `font-size:10px;padding:2px 6px;border-radius:4px;background:${c.bg};color:${c.color};border:1px solid ${c.border};font-weight:600;`;
+                badge.textContent = `${isZh ? "分解 · " : "Decomp · "}${isZh ? c.shortZh : c.shortEn}`;
+            }
+            tdMethod.appendChild(badge);
+
+            // Col 3..7
+            const mkTd = (txt, color = "#cbd5e1", bold = false) => {
+                const td = document.createElement("td");
+                td.style.cssText = `padding:6px 5px;text-align:right;white-space:nowrap;color:${color};font-weight:${bold ? "700" : "500"};`;
+                td.textContent = txt;
+                return td;
+            };
+            const actTeaSum = r.actionSeconds + r.teaSeconds;
+            tr.append(
+                tdSrc,
+                tdMethod,
+                mkTd(r.rateLabel, "#9aa4bf"),
+                mkTd(r.neededLabel, "#cbd5e1"),
+                mkTd(Number.isFinite(actTeaSum) ? formatAutoDuration(actTeaSum) : "∞", "#79b8ff"),
+                mkTd(Number.isFinite(r.unitTotalSeconds) ? formatAutoDuration(r.unitTotalSeconds) : "∞", r.isPriced ? (isBest ? "#3fb950" : "#e6edf3") : "#f0b429", isBest),
+                mkTd(Number.isFinite(r.totalSeconds) ? formatAutoDuration(r.totalSeconds) : "∞", r.isPriced ? (isBest ? "#3fb950" : "#e6edf3") : "#f0b429", true)
+            );
+            tbody.appendChild(tr);
+        }
+        tbl.appendChild(tbody);
+        tblWrap.appendChild(tbl);
+        tableCard.appendChild(tblWrap);
+
+        if (filtered.length > 40) {
+            const moreBtn = document.createElement("button");
+            moreBtn.type = "button";
+            moreBtn.textContent = essencePanelUiState.showAllRows
+                ? (isZh ? "收起（仅显示前 40 条）" : "Show top 40")
+                : (isZh ? `展开全部 ${filtered.length} 条方案` : `Show all ${filtered.length} routes`);
+            moreBtn.style.cssText = "align-self:center;padding:4px 12px;border-radius:5px;cursor:pointer;font-size:11px;border:1px solid rgba(255,255,255,0.16);background:#10131f;color:#9aa4bf;";
+            moreBtn.addEventListener("click", () => {
+                essencePanelUiState.showAllRows = !essencePanelUiState.showAllRows;
+                rerender();
+            });
+            tableCard.appendChild(moreBtn);
+        }
+
+        root.appendChild(tableCard);
     }
 
 
@@ -19214,10 +19867,6 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             .filter((h) => h && h !== itemHrid && !peerSet.has(h));
         if (candidateSources.length === 0) {
             candidateSources = [rule.sourceItemHrid, ...(rule.fallbackSourceItemHrids || [])].filter(Boolean);
-        }
-        if (itemHrid === "/items/thread_of_expertise" && state.radiantFabricThreadSource) {
-            const radiantOnly = candidateSources.filter((h) => h.startsWith("/items/radiant_"));
-            if (radiantOnly.length > 0) candidateSources = radiantOnly;
         }
         const catalystCandidates = ["", "/items/catalyst_of_transmutation", "/items/prime_catalyst"];
         let bestPlan = null;
@@ -23933,6 +24582,10 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             renderRareChainSubPanel(tabHost);
             return;
         }
+        if (rareChainUiState.activeSubTab === "essences") {
+            renderEssenceSourceSubPanel(tabHost);
+            return;
+        }
         if (rareChainUiState.activeSubTab === "enhancing") {
             renderEnhancingCalcSubPanel(tabHost);
             return;
@@ -27979,6 +28632,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         importIctimePlusDataFromJson,
         isCombatEssenceEphPricingEnabled,
         setCombatEssenceEphPricingEnabled,
+        buildEssenceSourceRows,
         getItemSecondsLinearRelationToTarget,
         getSkillingScrollTimeSavings,
         getItemScrollValueEntries,

@@ -288,6 +288,7 @@
             ["timecalc", isZh ? `地牢配置${configuredDungeonCount > 0 ? ` (${configuredDungeonCount}/${totalDungeonSlots})` : ""}` : `Dungeon${configuredDungeonCount > 0 ? ` (${configuredDungeonCount}/${totalDungeonSlots})` : ""}`],
             ["combateph", isZh ? "战斗配置" : "Combat"],
             ["rarechain", isZh ? "炼金配置" : "Alchemy"],
+            ["essences", isZh ? "精华来源" : "Essences"],
             ["enhancing", isZh ? "强化计算" : "Enhancing"],
             ["settings", isZh ? "设置" : "Settings"],
         ];
@@ -1002,9 +1003,6 @@
         syncCard.append(syncInfo, refreshAllBtn);
         host.appendChild(syncCard);
 
-        const grid = document.createElement("div");
-        grid.style.cssText = "display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:8px;";
-
         const makeSettingsCard = (title) => {
             const card = document.createElement("div");
             card.className = "ict-card";
@@ -1016,214 +1014,7 @@
             return card;
         };
 
-        const makeToggleRow = (labelText, checked, dataAttrKey, onChange) => {
-            const row = document.createElement("label");
-            row.style.cssText = "display:flex;align-items:center;gap:8px;cursor:pointer;font-size:11px;color:#c9d1d9;line-height:1.4;";
-            const input = document.createElement("input");
-            input.type = "checkbox";
-            input.checked = Boolean(checked);
-            if (dataAttrKey) input.dataset[dataAttrKey] = "true";
-            input.addEventListener("change", () => onChange(input.checked));
-            const txt = document.createElement("span");
-            txt.textContent = labelText;
-            row.append(input, txt);
-            return row;
-        };
-
-        // Card 1: Display & Panel
-        const displayCard = makeSettingsCard(isZh ? "🖥️ 显示与悬浮窗" : "🖥️ Display & Panel");
-        displayCard.appendChild(makeToggleRow(
-            isZh ? "鼠标悬停自动显示详情面板" : "Automatically show detail panel",
-            isAutoShowTimePanelEnabled(),
-            "ictimeAutoShowTimePanel",
-            (val) => setAutoShowTimePanelEnabled(val)
-        ));
-
-        const scaleRow = document.createElement("label");
-        scaleRow.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;color:#c9d1d9;";
-        const scaleTxt = document.createElement("span");
-        scaleTxt.textContent = isZh ? "详情面板缩放" : "Panel scale";
-        const scaleSel = document.createElement("select");
-        scaleSel.dataset.ictimeDetailPanelScale = "true";
-        scaleSel.style.cssText = "min-width:92px;padding:3px 7px;border-radius:4px;border:1px solid rgba(255,255,255,0.18);background:#10131f;color:#fff;font-size:11px;";
-        for (let percent = 50; percent <= 150; percent += 10) {
-            const opt = document.createElement("option");
-            opt.value = String(percent);
-            opt.textContent = `${percent}%`;
-            scaleSel.appendChild(opt);
-        }
-        scaleSel.value = String(getDetailPanelScalePercent());
-        scaleSel.addEventListener("change", () => setDetailPanelScalePercent(scaleSel.value));
-        scaleRow.append(scaleTxt, scaleSel);
-        displayCard.appendChild(scaleRow);
-        grid.appendChild(displayCard);
-
-        // Card 2: Scrolls & Tasks
-        const bonusCard = makeSettingsCard(isZh ? "📜 卷轴与任务加成" : "📜 Scrolls & Tasks");
-        bonusCard.appendChild(makeToggleRow(
-            isZh ? "美食卷轴常驻" : "Keep Gourmet Scroll active",
-            isGourmetScrollPermanentEnabled(),
-            "ictimeGourmetScrollPermanent",
-            (val) => setGourmetScrollPermanentEnabled(val)
-        ));
-        for (const [settingKey, labelText] of [
-            ["newGatheringRareScrollCoverage", isZh ? "稀有卷轴常驻：永恒神圣奶牛、远古奥秘树、蜃景星云" : "Rare Scroll: Eternal Holy Cow, Ancient Arcane Tree & Mirage Nebula"],
-            ["newGatheringTaskCoverage", isZh ? "任务加成覆盖：永恒神圣奶牛、远古奥秘树、蜃景星云" : "Task bonuses: Eternal Holy Cow, Ancient Arcane Tree & Mirage Nebula"],
-        ]) {
-            bonusCard.appendChild(makeToggleRow(labelText, state[settingKey], "", (checked) => {
-                state[settingKey] = checked;
-                saveTimeCalculatorData();
-                rerenderTimeCalculatorPanel();
-                hideIctimeDetailPanel();
-                refreshOpenTooltips();
-                updateBattleLootTimePanels();
-                renderAlchemyTransmuteInference();
-            }));
-        }
-        grid.appendChild(bonusCard);
-
-        // Card 3: Material Sources & Essence Decompose
-        const materialCard = makeSettingsCard(isZh ? "🧪 材料来源与分解" : "🧪 Material Sources");
-        materialCard.appendChild(makeToggleRow(
-            isZh ? "专精之线按光辉袍服转化计算" : "Thread of Expertise from Radiant Robe Top",
-            state.radiantFabricThreadSource,
-            "",
-            (checked) => {
-                state.radiantFabricThreadSource = checked;
-                saveTimeCalculatorData();
-                rerenderTimeCalculatorPanel();
-                hideIctimeDetailPanel();
-                refreshOpenTooltips();
-                updateBattleLootTimePanels();
-                renderAlchemyTransmuteInference();
-            }
-        ));
-
-        materialCard.appendChild(makeToggleRow(
-            isZh ? "战斗精华按「战斗配置」EPH 计价" : "Price combat essences via Combat EPH",
-            typeof isCombatEssenceEphPricingEnabled === "function" ? isCombatEssenceEphPricingEnabled() : false,
-            "ictimeCombatEssenceEphPricing",
-            (checked) => {
-                if (typeof setCombatEssenceEphPricingEnabled === "function") {
-                    setCombatEssenceEphPricingEnabled(checked);
-                }
-            }
-        ));
-        const essenceHint = document.createElement("div");
-        essenceHint.style.cssText = "font-size:10px;color:#8b949e;line-height:1.4;margin-top:-4px;padding-left:20px;";
-        essenceHint.textContent = isZh
-            ? "开启后，沼泽精华等 10 种星球战斗精华将按已配置的战斗 EPH 折算工时；对应星球未配 EPH（及 4 种地牢精华）时自动回退为零工时（0s）。关闭时全部按零工时处理。"
-            : "When enabled, planet combat essences use configured Combat EPH; unconfigured planets (and dungeon essences) fall back to 0s.";
-        materialCard.appendChild(essenceHint);
-
-        for (const cfg of [
-            { essenceHrid: "/items/brewing_essence", label: isZh ? "冲泡精华分解茶叶" : "Brewing essence leaf" },
-            { essenceHrid: "/items/tailoring_essence", label: isZh ? "裁缝精华分解皮" : "Tailoring essence hide" },
-        ]) {
-            const row = document.createElement("label");
-            row.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;color:#c9d1d9;";
-            const lbl = document.createElement("span");
-            lbl.textContent = cfg.label;
-            const sel = document.createElement("select");
-            sel.dataset.ictimeTimeCalcEssenceSource = cfg.essenceHrid;
-            sel.style.cssText = "flex:1;max-width:190px;padding:3px 7px;border-radius:4px;border:1px solid rgba(255,255,255,0.18);background:#10131f;color:#fff;font-size:11px;";
-
-            const options = getTimeCalculatorEssenceSourceOptions(cfg.essenceHrid);
-            const selectedHrid = getConfiguredEssenceDecomposeSourceItemHrid(cfg.essenceHrid);
-            const optionMap = new Map(options.map((o) => [o.itemHrid, o]));
-            if (selectedHrid && !optionMap.has(selectedHrid)) {
-                optionMap.set(selectedHrid, {
-                    itemHrid: selectedHrid,
-                    itemName: getLocalizedItemName(selectedHrid, state.itemDetailMap?.[selectedHrid]?.name || selectedHrid),
-                });
-            }
-            for (const o of Array.from(optionMap.values())) {
-                const optEl = document.createElement("option");
-                optEl.value = o.itemHrid;
-                optEl.textContent = o.itemName;
-                sel.appendChild(optEl);
-            }
-            sel.value = selectedHrid;
-            sel.addEventListener("change", () => {
-                setTimeCalculatorEssenceSourceItemHrid(cfg.essenceHrid, sel.value);
-            });
-            row.append(lbl, sel);
-            materialCard.appendChild(row);
-        }
-        grid.appendChild(materialCard);
-
-        // Card 4: Labyrinth & Mirror of Protection (with Live Philosopher's Stone Route)
-        const mirrorCard = makeSettingsCard(isZh ? "🌀 迷宫与保护之镜" : "🌀 Labyrinth & Mirror of Protection");
-        const mirrorSettings = getMirrorTimeSettings();
-
-        mirrorCard.appendChild(makeToggleRow(
-            isZh ? "启用迷宫路线获取贤者之石（不开启时默认按转化来源计价）" : "Use Labyrinth route for Philosopher's Stone (default: transmute source)",
-            mirrorSettings.useLabyrinthPhiloRoute,
-            "ictimeMirrorUseLabyrinthPhilo",
-            (checked) => {
-                setMirrorTimeSettings({ ...getMirrorTimeSettings(), useLabyrinthPhiloRoute: checked });
-            }
-        ));
-
-        const labGrid = document.createElement("div");
-        labGrid.style.cssText = "display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;";
-        const makeLabInput = (labelText, value, dataAttr, step, focusKey) => {
-            const lbl = document.createElement("label");
-            lbl.style.cssText = "display:flex;flex-direction:column;gap:4px;font-size:11px;color:#9aa4bf;";
-            lbl.textContent = labelText;
-            const inp = document.createElement("input");
-            inp.type = "number";
-            inp.min = "0";
-            inp.step = step;
-            inp.value = String(value || 0);
-            inp.dataset[dataAttr] = "true";
-            inp.dataset.ictimeFocusKey = focusKey;
-            inp.style.cssText = "width:100%;box-sizing:border-box;padding:4px 7px;border-radius:4px;border:1px solid rgba(255,255,255,0.18);background:#0d1117;color:#f0b429;font-weight:700;font-size:11px;";
-            lbl.appendChild(inp);
-            return { lbl, inp };
-        };
-        const hoursField = makeLabInput(isZh ? "迷宫总耗时（小时）" : "Labyrinth time (hours)", mirrorSettings.labyrinthHours, "ictimeMirrorLabyrinthHours", "0.01", "set-lab-hours");
-        const floorField = makeLabInput(isZh ? "到达层数（≥7 通F7）" : "Reached floor", mirrorSettings.labyrinthFloor, "ictimeMirrorLabyrinthFloor", "1", "set-lab-floor");
-        hoursField.inp.addEventListener("change", () => {
-            setMirrorTimeSettings({ ...getMirrorTimeSettings(), labyrinthHours: hoursField.inp.value });
-        });
-        floorField.inp.addEventListener("change", () => {
-            setMirrorTimeSettings({ ...getMirrorTimeSettings(), labyrinthFloor: floorField.inp.value });
-        });
-        labGrid.append(hoursField.lbl, floorField.lbl);
-        mirrorCard.appendChild(labGrid);
-
-        const philoRouteHint = document.createElement("div");
-        philoRouteHint.style.cssText = "padding:7px 9px;border-radius:6px;background:rgba(88,166,255,0.08);border:1px solid rgba(88,166,255,0.22);font-size:11px;line-height:1.45;color:#cbd5e1;";
-        const activePhiloPlan = typeof getFixedTransmutePlan === "function" ? getFixedTransmutePlan("/items/philosophers_stone") : null;
-        if (activePhiloPlan?.routeKind === "labyrinth") {
-            const runsHtml = Number.isFinite(activePhiloPlan.labyrinthRunsPerStone) && activePhiloPlan.labyrinthRunsPerStone > 0
-                ? (isZh
-                    ? ` · 需 <b style="color:#f0b429;">${fmtRcNum(activePhiloPlan.labyrinthRunsPerStone, 2)} 趟</b>迷宫`
-                    : ` · <b style="color:#f0b429;">${fmtRcNum(activePhiloPlan.labyrinthRunsPerStone, 2)}</b> runs`)
-                : "";
-            philoRouteHint.innerHTML = isZh
-                ? `<b style="color:#58a6ff;">🔮 贤者之石来路（路线 1 · 迷宫）</b>：${escapeRcHtml(activePhiloPlan.itemName)} 转化 · 约 <b style="color:#3fb950;">${formatAutoDuration(activePhiloPlan.totalSeconds)}</b>/个${runsHtml}（关闭开关或层数 &lt; 7 / 耗时设 0 将切到转化来源）`
-                : `<b style="color:#58a6ff;">🔮 Philosopher's Stone (Route 1 · Labyrinth)</b>: ${escapeRcHtml(activePhiloPlan.itemName)} · <b style="color:#3fb950;">${formatAutoDuration(activePhiloPlan.totalSeconds)}</b>/ea${runsHtml}`;
-        } else if (activePhiloPlan?.routeKind === "transmute_fallback") {
-            const catLabel = activePhiloPlan.catalystItemHrid ? ` + ${getSafePanelItemName(activePhiloPlan.catalystItemHrid)}` : "";
-            const reasonSuffix = !mirrorSettings.useLabyrinthPhiloRoute
-                ? (isZh ? "（默认按转化来源；开启上方开关可切换为迷宫路线）" : " (default transmute source; toggle above for Labyrinth)")
-                : (isZh ? "（迷宫层数需 ≥ 7 且耗时 &gt; 0 才生效）" : " (Labyrinth requires floor ≥ 7 & hours > 0)");
-            philoRouteHint.innerHTML = isZh
-                ? `<b style="color:#f5b74a;">🔮 贤者之石来路（路线 2 · 转化来源）</b>：${escapeRcHtml(activePhiloPlan.itemName)}${escapeRcHtml(catLabel)} 转化 · 约 <b style="color:#3fb950;">${formatAutoDuration(activePhiloPlan.totalSeconds)}</b>/个${reasonSuffix}`
-                : `<b style="color:#f5b74a;">🔮 Philosopher's Stone (Route 2 · Transmute Source)</b>: ${escapeRcHtml(activePhiloPlan.itemName)}${escapeRcHtml(catLabel)} · <b style="color:#3fb950;">${formatAutoDuration(activePhiloPlan.totalSeconds)}</b>/ea${reasonSuffix}`;
-        } else {
-            philoRouteHint.textContent = isZh
-                ? "🔮 贤者之石当前暂无可用路径（请检查迷宫配置或生活/炼金数据）"
-                : "🔮 Philosopher's Stone route currently unavailable";
-        }
-        mirrorCard.appendChild(philoRouteHint);
-        grid.appendChild(mirrorCard);
-
-        host.appendChild(grid);
-
-        // Card 5: Unified Data Import & Export (Dungeon + Combat EPH)
+        // 2nd Card: Unified Data Import & Export (Dungeon + Combat EPH)
         const ioCard = makeSettingsCard(isZh ? "📦 数据导入与导出（地牢配置 & 战斗 EPH）" : "📦 Data Import & Export (Dungeon & Combat EPH)");
 
         const chestHridSet = getFlatDungeonChestHridSet();
@@ -1391,4 +1182,144 @@
         importBar.append(fileInput, importFileBtn, confirmImportBtn);
         ioCard.append(importBar, statusLine);
         host.appendChild(ioCard);
+
+        const grid = document.createElement("div");
+        grid.style.cssText = "display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:8px;";
+
+        const makeToggleRow = (labelText, checked, dataAttrKey, onChange) => {
+            const row = document.createElement("label");
+            row.style.cssText = "display:flex;align-items:center;gap:8px;cursor:pointer;font-size:11px;color:#c9d1d9;line-height:1.4;";
+            const input = document.createElement("input");
+            input.type = "checkbox";
+            input.checked = Boolean(checked);
+            if (dataAttrKey) input.dataset[dataAttrKey] = "true";
+            input.addEventListener("change", () => onChange(input.checked));
+            const txt = document.createElement("span");
+            txt.textContent = labelText;
+            row.append(input, txt);
+            return row;
+        };
+
+        // Card 1: Display & Panel
+        const displayCard = makeSettingsCard(isZh ? "🖥️ 显示与悬浮窗" : "🖥️ Display & Panel");
+        displayCard.appendChild(makeToggleRow(
+            isZh ? "鼠标悬停自动显示详情面板" : "Automatically show detail panel",
+            isAutoShowTimePanelEnabled(),
+            "ictimeAutoShowTimePanel",
+            (val) => setAutoShowTimePanelEnabled(val)
+        ));
+
+        const scaleRow = document.createElement("label");
+        scaleRow.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;color:#c9d1d9;";
+        const scaleTxt = document.createElement("span");
+        scaleTxt.textContent = isZh ? "详情面板缩放" : "Panel scale";
+        const scaleSel = document.createElement("select");
+        scaleSel.dataset.ictimeDetailPanelScale = "true";
+        scaleSel.style.cssText = "min-width:92px;padding:3px 7px;border-radius:4px;border:1px solid rgba(255,255,255,0.18);background:#10131f;color:#fff;font-size:11px;";
+        for (let percent = 50; percent <= 150; percent += 10) {
+            const opt = document.createElement("option");
+            opt.value = String(percent);
+            opt.textContent = `${percent}%`;
+            scaleSel.appendChild(opt);
+        }
+        scaleSel.value = String(getDetailPanelScalePercent());
+        scaleSel.addEventListener("change", () => setDetailPanelScalePercent(scaleSel.value));
+        scaleRow.append(scaleTxt, scaleSel);
+        displayCard.appendChild(scaleRow);
+        grid.appendChild(displayCard);
+
+        // Card 2: Scrolls & Tasks
+        const bonusCard = makeSettingsCard(isZh ? "📜 卷轴与任务加成" : "📜 Scrolls & Tasks");
+        bonusCard.appendChild(makeToggleRow(
+            isZh ? "美食卷轴常驻" : "Keep Gourmet Scroll active",
+            isGourmetScrollPermanentEnabled(),
+            "ictimeGourmetScrollPermanent",
+            (val) => setGourmetScrollPermanentEnabled(val)
+        ));
+        for (const [settingKey, labelText] of [
+            ["newGatheringRareScrollCoverage", isZh ? "稀有卷轴常驻：永恒神圣奶牛、远古奥秘树、蜃景星云" : "Rare Scroll: Eternal Holy Cow, Ancient Arcane Tree & Mirage Nebula"],
+            ["newGatheringTaskCoverage", isZh ? "任务加成覆盖：永恒神圣奶牛、远古奥秘树、蜃景星云" : "Task bonuses: Eternal Holy Cow, Ancient Arcane Tree & Mirage Nebula"],
+        ]) {
+            bonusCard.appendChild(makeToggleRow(labelText, state[settingKey], "", (checked) => {
+                state[settingKey] = checked;
+                saveTimeCalculatorData();
+                rerenderTimeCalculatorPanel();
+                hideIctimeDetailPanel();
+                refreshOpenTooltips();
+                updateBattleLootTimePanels();
+                renderAlchemyTransmuteInference();
+            }));
+        }
+        grid.appendChild(bonusCard);
+
+        // Card 3: Labyrinth & Mirror of Protection (with Live Philosopher's Stone Route)
+        const mirrorCard = makeSettingsCard(isZh ? "🌀 迷宫与保护之镜" : "🌀 Labyrinth & Mirror of Protection");
+        const mirrorSettings = getMirrorTimeSettings();
+
+        mirrorCard.appendChild(makeToggleRow(
+            isZh ? "启用迷宫路线获取贤者之石（不开启时默认按转化来源计价）" : "Use Labyrinth route for Philosopher's Stone (default: transmute source)",
+            mirrorSettings.useLabyrinthPhiloRoute,
+            "ictimeMirrorUseLabyrinthPhilo",
+            (checked) => {
+                setMirrorTimeSettings({ ...getMirrorTimeSettings(), useLabyrinthPhiloRoute: checked });
+            }
+        ));
+
+        const labGrid = document.createElement("div");
+        labGrid.style.cssText = "display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;";
+        const makeLabInput = (labelText, value, dataAttr, step, focusKey) => {
+            const lbl = document.createElement("label");
+            lbl.style.cssText = "display:flex;flex-direction:column;gap:4px;font-size:11px;color:#9aa4bf;";
+            lbl.textContent = labelText;
+            const inp = document.createElement("input");
+            inp.type = "number";
+            inp.min = "0";
+            inp.step = step;
+            inp.value = String(value || 0);
+            inp.dataset[dataAttr] = "true";
+            inp.dataset.ictimeFocusKey = focusKey;
+            inp.style.cssText = "width:100%;box-sizing:border-box;padding:4px 7px;border-radius:4px;border:1px solid rgba(255,255,255,0.18);background:#0d1117;color:#f0b429;font-weight:700;font-size:11px;";
+            lbl.appendChild(inp);
+            return { lbl, inp };
+        };
+        const hoursField = makeLabInput(isZh ? "迷宫总耗时（小时）" : "Labyrinth time (hours)", mirrorSettings.labyrinthHours, "ictimeMirrorLabyrinthHours", "0.01", "set-lab-hours");
+        const floorField = makeLabInput(isZh ? "到达层数（≥7 通F7）" : "Reached floor", mirrorSettings.labyrinthFloor, "ictimeMirrorLabyrinthFloor", "1", "set-lab-floor");
+        hoursField.inp.addEventListener("change", () => {
+            setMirrorTimeSettings({ ...getMirrorTimeSettings(), labyrinthHours: hoursField.inp.value });
+        });
+        floorField.inp.addEventListener("change", () => {
+            setMirrorTimeSettings({ ...getMirrorTimeSettings(), labyrinthFloor: floorField.inp.value });
+        });
+        labGrid.append(hoursField.lbl, floorField.lbl);
+        mirrorCard.appendChild(labGrid);
+
+        const philoRouteHint = document.createElement("div");
+        philoRouteHint.style.cssText = "padding:7px 9px;border-radius:6px;background:rgba(88,166,255,0.08);border:1px solid rgba(88,166,255,0.22);font-size:11px;line-height:1.45;color:#cbd5e1;";
+        const activePhiloPlan = typeof getFixedTransmutePlan === "function" ? getFixedTransmutePlan("/items/philosophers_stone") : null;
+        if (activePhiloPlan?.routeKind === "labyrinth") {
+            const runsHtml = Number.isFinite(activePhiloPlan.labyrinthRunsPerStone) && activePhiloPlan.labyrinthRunsPerStone > 0
+                ? (isZh
+                    ? ` · 需 <b style="color:#f0b429;">${fmtRcNum(activePhiloPlan.labyrinthRunsPerStone, 2)} 趟</b>迷宫`
+                    : ` · <b style="color:#f0b429;">${fmtRcNum(activePhiloPlan.labyrinthRunsPerStone, 2)}</b> runs`)
+                : "";
+            philoRouteHint.innerHTML = isZh
+                ? `<b style="color:#58a6ff;">🔮 贤者之石来路（路线 1 · 迷宫）</b>：${escapeRcHtml(activePhiloPlan.itemName)} 转化 · 约 <b style="color:#3fb950;">${formatAutoDuration(activePhiloPlan.totalSeconds)}</b>/个${runsHtml}（关闭开关或层数 &lt; 7 / 耗时设 0 将切到转化来源）`
+                : `<b style="color:#58a6ff;">🔮 Philosopher's Stone (Route 1 · Labyrinth)</b>: ${escapeRcHtml(activePhiloPlan.itemName)} · <b style="color:#3fb950;">${formatAutoDuration(activePhiloPlan.totalSeconds)}</b>/ea${runsHtml}`;
+        } else if (activePhiloPlan?.routeKind === "transmute_fallback") {
+            const catLabel = activePhiloPlan.catalystItemHrid ? ` + ${getSafePanelItemName(activePhiloPlan.catalystItemHrid)}` : "";
+            const reasonSuffix = !mirrorSettings.useLabyrinthPhiloRoute
+                ? (isZh ? "（默认按转化来源；开启上方开关可切换为迷宫路线）" : " (default transmute source; toggle above for Labyrinth)")
+                : (isZh ? "（迷宫层数需 ≥ 7 且耗时 &gt; 0 才生效）" : " (Labyrinth requires floor ≥ 7 & hours > 0)");
+            philoRouteHint.innerHTML = isZh
+                ? `<b style="color:#f5b74a;">🔮 贤者之石来路（路线 2 · 转化来源）</b>：${escapeRcHtml(activePhiloPlan.itemName)}${escapeRcHtml(catLabel)} 转化 · 约 <b style="color:#3fb950;">${formatAutoDuration(activePhiloPlan.totalSeconds)}</b>/个${reasonSuffix}`
+                : `<b style="color:#f5b74a;">🔮 Philosopher's Stone (Route 2 · Transmute Source)</b>: ${escapeRcHtml(activePhiloPlan.itemName)}${escapeRcHtml(catLabel)} · <b style="color:#3fb950;">${formatAutoDuration(activePhiloPlan.totalSeconds)}</b>/ea${reasonSuffix}`;
+        } else {
+            philoRouteHint.textContent = isZh
+                ? "🔮 贤者之石当前暂无可用路径（请检查迷宫配置或生活/炼金数据）"
+                : "🔮 Philosopher's Stone route currently unavailable";
+        }
+        mirrorCard.appendChild(philoRouteHint);
+        grid.appendChild(mirrorCard);
+
+        host.appendChild(grid);
     }

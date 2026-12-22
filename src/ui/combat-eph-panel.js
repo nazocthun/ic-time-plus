@@ -25,7 +25,7 @@
         const style = document.createElement("style");
         style.id = "ictime-mod-ui-styles";
         style.textContent = `
-            .ictime-combat-eph-panel, .ictime-rare-chain-panel, .ictime-timecalc-panel, .ictime-settings-panel, .ictime-enhancing-calc-panel {
+            .ictime-combat-eph-panel, .ictime-rare-chain-panel, .ictime-timecalc-panel, .ictime-settings-panel, .ictime-enhancing-calc-panel, .ictime-essence-panel {
                 font-variant-numeric: tabular-nums;
             }
             .ictime-combat-eph-panel input:focus,
@@ -38,7 +38,9 @@
             .ictime-settings-panel input:focus,
             .ictime-settings-panel select:focus,
             .ictime-enhancing-calc-panel input:focus,
-            .ictime-enhancing-calc-panel select:focus {
+            .ictime-enhancing-calc-panel select:focus,
+            .ictime-essence-panel input:focus,
+            .ictime-essence-panel select:focus {
                 outline: none;
                 border-color: #58a6ff !important;
                 box-shadow: 0 0 0 2px rgba(88, 166, 255, 0.16);

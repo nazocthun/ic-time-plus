@@ -37,6 +37,7 @@ const rareChainPanelCode = read("src/ui/rare-chain-panel.js");
 const timecalcSettingsPanelCode = read("src/ui/timecalc-settings-panel.js");
 const enhancingEngineCode = read("src/core/enhancing-engine.js");
 const enhancingCalcPanelCode = read("src/ui/enhancing-calc-panel.js");
+const essenceSourcePanelCode = read("src/ui/essence-source-panel.js");
 
 // Normalize CRLF -> LF for clean patching
 const hadCRLF = code.includes("\r\n");
@@ -58,7 +59,7 @@ code = replaceExact(
 // @name:en      ICTime Plus
 // @name:zh-CN   ICTime Plus 铁牛时间与稀有链计算
 // @namespace    https://github.com/nazocthun/ic-time-plus
-// @version      1.0.56-mod.9
+// @version      1.0.56-mod.10
 // @description  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:en  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:zh-CN  在 Milky Way Idle 中显示物品时间成本、稀有转化链规划与铁牛辅助信息（MIT 重构增强版）。
@@ -69,7 +70,7 @@ code = replaceExact(
 code = replaceExact(
     code,
     `    window.__ICTIME_VERSION__ = "1.0.56";`,
-    `    window.__ICTIME_VERSION__ = "1.0.56-mod.9";`,
+    `    window.__ICTIME_VERSION__ = "1.0.56-mod.10";`,
     "runtime-version"
 );
 
@@ -595,7 +596,7 @@ code = replaceExact(
 code = replaceExact(
     code,
     `    function getAlchemyDecomposeEnhancingEssenceOutput(itemLevel, enhancementLevel) {`,
-    `${domHubCode}\n\n${combatDropEngineCode}\n\n${shykaiSimChunksCode}\n\n${combatSimEngineCode}\n\n${transmuteEngineCode}\n\n${combatEphPanelCode}\n\n${rareChainPanelCode}\n\n${timecalcSettingsPanelCode}\n\n${enhancingEngineCode}\n\n${enhancingCalcPanelCode}\n\n    function getAlchemyDecomposeEnhancingEssenceOutput(itemLevel, enhancementLevel) {`,
+    `${domHubCode}\n\n${combatDropEngineCode}\n\n${shykaiSimChunksCode}\n\n${combatSimEngineCode}\n\n${transmuteEngineCode}\n\n${combatEphPanelCode}\n\n${rareChainPanelCode}\n\n${timecalcSettingsPanelCode}\n\n${enhancingEngineCode}\n\n${enhancingCalcPanelCode}\n\n${essenceSourcePanelCode}\n\n    function getAlchemyDecomposeEnhancingEssenceOutput(itemLevel, enhancementLevel) {`,
     "inject-modules"
 );
 
@@ -1388,10 +1389,6 @@ code = replaceExact(
         if (candidateSources.length === 0) {
             candidateSources = [rule.sourceItemHrid, ...(rule.fallbackSourceItemHrids || [])].filter(Boolean);
         }
-        if (itemHrid === "/items/thread_of_expertise" && state.radiantFabricThreadSource) {
-            const radiantOnly = candidateSources.filter((h) => h.startsWith("/items/radiant_"));
-            if (radiantOnly.length > 0) candidateSources = radiantOnly;
-        }
         const catalystCandidates = ["", "/items/catalyst_of_transmutation", "/items/prime_catalyst"];
         let bestPlan = null;
         let lastFailureReason = "";
@@ -1476,7 +1473,8 @@ code = replaceExact(
         exportIctimePlusDataToJson,
         importIctimePlusDataFromJson,
         isCombatEssenceEphPricingEnabled,
-        setCombatEssenceEphPricingEnabled,`,
+        setCombatEssenceEphPricingEnabled,
+        buildEssenceSourceRows,`,
     "hook-debug-exports-attached-rare"
 );
 
@@ -1589,6 +1587,10 @@ code = replaceExact(
         }
         if (rareChainUiState.activeSubTab === "rarechain") {
             renderRareChainSubPanel(tabHost);
+            return;
+        }
+        if (rareChainUiState.activeSubTab === "essences") {
+            renderEssenceSourceSubPanel(tabHost);
             return;
         }
         if (rareChainUiState.activeSubTab === "enhancing") {
