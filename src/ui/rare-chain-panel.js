@@ -23,6 +23,7 @@
         reverseSortKey: "totalTime", // "totalTime" | "needed" | "actionTime"
         reverseSearchQuery: "",
         reverseOnlyPriced: false,
+        reverseExcludeRareDrops: false,
         showRecyclePolicy: false,
         showAllFwdSources: false,
         showAllRevRows: false,
@@ -1578,7 +1579,18 @@
                 renderRareChainSubPanel(host);
             });
             onlyPricedLbl.append(onlyPricedChk, document.createTextNode(isZh ? "仅显示已计工时路线" : "Priced routes only"));
-            filterRow.append(revSearchWrap || revSearch, onlyPricedLbl);
+            const noRareLbl = document.createElement("label");
+            noRareLbl.style.cssText = "display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#9aa4bf;cursor:pointer;";
+            noRareLbl.title = isZh ? "隐藏仅来自稀有掉落表（rareDropTable）或宝箱容器的原料路线" : "Hide routes using rare-drop-only items";
+            const noRareChk = document.createElement("input");
+            noRareChk.type = "checkbox";
+            noRareChk.checked = Boolean(rareChainUiState.reverseExcludeRareDrops);
+            noRareChk.addEventListener("change", () => {
+                rareChainUiState.reverseExcludeRareDrops = noRareChk.checked;
+                renderRareChainSubPanel(host);
+            });
+            noRareLbl.append(noRareChk, document.createTextNode(isZh ? "不含稀有掉落" : "No rare drops"));
+            filterRow.append(revSearchWrap || revSearch, onlyPricedLbl, noRareLbl);
             if (supportsAttachedRare) {
                 const attachLbl = document.createElement("label");
                 attachLbl.style.cssText = "display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#aff5b4;cursor:pointer;";
@@ -1608,6 +1620,7 @@
                 for (let i = 0; i < baseRows.length; i += 1) {
                     const br = baseRows[i];
                     if (rareChainUiState.reverseOnlyPriced && br.timeTier === 2) continue;
+                    if (rareChainUiState.reverseExcludeRareDrops && !br.isCombatZoneFarm && typeof isRareDropSourceItem === "function" && isRareDropSourceItem(br.hrid)) continue;
                     if (revQuery) {
                         const catTxt = `${br.catOpt.labelZh} ${br.catOpt.shortZh} ${br.catOpt.labelEn}`.toLowerCase();
                         if (!br.zhLower.includes(revQuery) && !br.enLower.includes(revQuery) && !br.hrid.includes(revQuery) && !catTxt.includes(revQuery)) {

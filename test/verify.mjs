@@ -1436,8 +1436,8 @@ for (const marker of [
     console.log("  [PASS CHECK] Unconfigured combat/special materials priced as infinite (null / ∞) & exempt items preserved");
 
     // 22. Verify upstream ICTime v1.0.56 rebase + multiplicative catalyst & infinite-time protections
-    if (!src.includes("// @version      1.0.56-mod.10") || !src.includes('window.__ICTIME_VERSION__ = "1.0.56-mod.10"')) {
-        throw new Error("Expected version 1.0.56-mod.10 metadata in dist/ICTime.user.js");
+    if (!src.includes("// @version      1.0.56-mod.11") || !src.includes('window.__ICTIME_VERSION__ = "1.0.56-mod.11"')) {
+        throw new Error("Expected version 1.0.56-mod.11 metadata in dist/ICTime.user.js");
     }
     for (const staleSym of ["FLAT_DUNGEON_CHEST_HRID_SET", "TIME_CALCULATOR_ITEM_HRIDS", "getItemHridFromHoveredSource", "taskTimeRefreshFrame", "LABYRINTH_SHOE_ZERO_ENHANCEMENT_MATERIAL_ITEM_HRIDS"]) {
         if (new RegExp(`\\b${staleSym}\\b`).test(src)) {
@@ -2639,7 +2639,13 @@ for (const marker of [
 
     const testActionMap = {
         "/actions/alchemy/decompose": { hrid: "/actions/alchemy/decompose", type: "/action_types/alchemy", baseTimeCost: 20e9 },
-        "/actions/foraging/green_tea": { hrid: "/actions/foraging/green_tea", type: "/action_types/foraging", baseTimeCost: 10e9, dropTable: [{ itemHrid: "/items/green_tea_leaf", dropRate: 1, minCount: 1, maxCount: 1 }] },
+        "/actions/foraging/green_tea": {
+            hrid: "/actions/foraging/green_tea",
+            type: "/action_types/foraging",
+            baseTimeCost: 10e9,
+            dropTable: [{ itemHrid: "/items/green_tea_leaf", dropRate: 1, minCount: 1, maxCount: 1 }],
+            rareDropTable: [{ itemHrid: "/items/rare_test_hat", dropRate: 0.001, minCount: 1, maxCount: 1 }],
+        },
         "/actions/combat/swamp_planet": {
             hrid: "/actions/combat/swamp_planet",
             name: "Swamp Planet",
@@ -2659,6 +2665,12 @@ for (const marker of [
             itemLevel: 10,
             alchemyDetail: { bulkMultiplier: 1, decomposeItems: [{ itemHrid: "/items/brewing_essence", count: 2 }] },
         },
+        "/items/rare_test_hat": {
+            hrid: "/items/rare_test_hat",
+            name: "Rare Test Hat",
+            itemLevel: 50,
+            alchemyDetail: { bulkMultiplier: 1, decomposeItems: [{ itemHrid: "/items/brewing_essence", count: 5 }] },
+        },
         "/items/swamp_essence": { hrid: "/items/swamp_essence", name: "Swamp Essence", itemLevel: 20 },
         "/items/chimerical_essence": { hrid: "/items/chimerical_essence", name: "Chimerical Essence", itemLevel: 80 },
         "/items/chimerical_chest": { hrid: "/items/chimerical_chest", name: "Chimerical Chest", itemLevel: 80 },
@@ -2677,8 +2689,14 @@ for (const marker of [
     }));
 
     const brewRows = dbg.buildEssenceSourceRows("/items/brewing_essence", 100);
-    if (!brewRows.some((r) => r.sourceKind === "decompose" && r.sourceHrid === "/items/green_tea_leaf" && r.isPriced)) {
-        throw new Error(`Expected priced decompose route for brewing_essence from green_tea_leaf, got ${JSON.stringify(brewRows)}`);
+    if (!brewRows.some((r) => r.sourceKind === "decompose" && r.sourceHrid === "/items/green_tea_leaf" && r.isPriced && !r.isRareDrop)) {
+        throw new Error(`Expected non-rare priced decompose route for brewing_essence from green_tea_leaf, got ${JSON.stringify(brewRows)}`);
+    }
+    if (!brewRows.some((r) => r.sourceKind === "decompose" && r.sourceHrid === "/items/rare_test_hat" && r.isRareDrop)) {
+        throw new Error("Expected rare_test_hat decompose row to be flagged isRareDrop=true");
+    }
+    if (dbg.isRareDropSourceItem("/items/green_tea_leaf") !== false || dbg.isRareDropSourceItem("/items/rare_test_hat") !== true) {
+        throw new Error("isRareDropSourceItem classification mismatch");
     }
     const swampRows = dbg.buildEssenceSourceRows("/items/swamp_essence", 100);
     if (!swampRows.some((r) => r.sourceKind === "combat_eph" && r.sourceHrid === "/actions/combat/swamp_planet" && Math.abs(r.unitTotalSeconds - 5) < 1e-6)) {

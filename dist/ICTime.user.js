@@ -3,7 +3,7 @@
 // @name:en      ICTime Plus
 // @name:zh-CN   ICTime Plus 铁牛时间与稀有链计算
 // @namespace    https://github.com/nazocthun/ic-time-plus
-// @version      1.0.56-mod.10
+// @version      1.0.56-mod.11
 // @description  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:en  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:zh-CN  在 Milky Way Idle 中显示物品时间成本、稀有转化链规划与铁牛辅助信息（MIT 重构增强版）。
@@ -1198,7 +1198,7 @@
         return;
     }
 
-    window.__ICTIME_VERSION__ = "1.0.56-mod.10";
+    window.__ICTIME_VERSION__ = "1.0.56-mod.11";
     const previousController = window.__ICTIME_CONTROLLER__;
     if (previousController && typeof previousController.shutdown === "function") {
         previousController.shutdown();
@@ -9907,6 +9907,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         reverseSortKey: "totalTime", // "totalTime" | "needed" | "actionTime"
         reverseSearchQuery: "",
         reverseOnlyPriced: false,
+        reverseExcludeRareDrops: false,
         showRecyclePolicy: false,
         showAllFwdSources: false,
         showAllRevRows: false,
@@ -11462,7 +11463,18 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                 renderRareChainSubPanel(host);
             });
             onlyPricedLbl.append(onlyPricedChk, document.createTextNode(isZh ? "仅显示已计工时路线" : "Priced routes only"));
-            filterRow.append(revSearchWrap || revSearch, onlyPricedLbl);
+            const noRareLbl = document.createElement("label");
+            noRareLbl.style.cssText = "display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#9aa4bf;cursor:pointer;";
+            noRareLbl.title = isZh ? "隐藏仅来自稀有掉落表（rareDropTable）或宝箱容器的原料路线" : "Hide routes using rare-drop-only items";
+            const noRareChk = document.createElement("input");
+            noRareChk.type = "checkbox";
+            noRareChk.checked = Boolean(rareChainUiState.reverseExcludeRareDrops);
+            noRareChk.addEventListener("change", () => {
+                rareChainUiState.reverseExcludeRareDrops = noRareChk.checked;
+                renderRareChainSubPanel(host);
+            });
+            noRareLbl.append(noRareChk, document.createTextNode(isZh ? "不含稀有掉落" : "No rare drops"));
+            filterRow.append(revSearchWrap || revSearch, onlyPricedLbl, noRareLbl);
             if (supportsAttachedRare) {
                 const attachLbl = document.createElement("label");
                 attachLbl.style.cssText = "display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#aff5b4;cursor:pointer;";
@@ -11492,6 +11504,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                 for (let i = 0; i < baseRows.length; i += 1) {
                     const br = baseRows[i];
                     if (rareChainUiState.reverseOnlyPriced && br.timeTier === 2) continue;
+                    if (rareChainUiState.reverseExcludeRareDrops && !br.isCombatZoneFarm && typeof isRareDropSourceItem === "function" && isRareDropSourceItem(br.hrid)) continue;
                     if (revQuery) {
                         const catTxt = `${br.catOpt.labelZh} ${br.catOpt.shortZh} ${br.catOpt.labelEn}`.toLowerCase();
                         if (!br.zhLower.includes(revQuery) && !br.enLower.includes(revQuery) && !br.hrid.includes(revQuery) && !catTxt.includes(revQuery)) {
@@ -15532,8 +15545,73 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         targetQty: 1000,
         searchQuery: "",
         onlyPriced: false,
+        excludeRareDrops: false,
         showAllRows: false,
     };
+
+    let _rareDropSetActionRef = null;
+    let _rareDropSetMonsterRef = null;
+    let _rareDropItemHridSet = null;
+
+    function getRareDropItemHridSet() {
+        const actionMap = state.actionDetailMap || null;
+        const monsterMap = state.cachedInitClientData?.combatMonsterDetailMap || null;
+        if (_rareDropItemHridSet && _rareDropSetActionRef === actionMap && _rareDropSetMonsterRef === monsterMap) {
+            return _rareDropItemHridSet;
+        }
+        const normalSet = new Set();
+        const rareSet = new Set();
+
+        for (const action of Object.values(actionMap || {})) {
+            if (!action) continue;
+            for (const out of action.outputItems || []) {
+                if (out?.itemHrid) normalSet.add(out.itemHrid);
+            }
+            for (const drop of action.dropTable || []) {
+                if (drop?.itemHrid) normalSet.add(drop.itemHrid);
+            }
+            for (const rdrop of action.rareDropTable || []) {
+                if (rdrop?.itemHrid) rareSet.add(rdrop.itemHrid);
+            }
+        }
+        for (const monster of Object.values(monsterMap || {})) {
+            if (!monster) continue;
+            for (const drop of monster.dropTable || []) {
+                if (drop?.itemHrid) normalSet.add(drop.itemHrid);
+            }
+            for (const rdrop of monster.rareDropTable || []) {
+                if (rdrop?.itemHrid) rareSet.add(rdrop.itemHrid);
+            }
+        }
+        if (typeof SPECIAL_GATHERING_BYPRODUCTS !== "undefined") {
+            for (const hrid of Object.keys(SPECIAL_GATHERING_BYPRODUCTS)) {
+                normalSet.add(hrid);
+            }
+        }
+        const result = new Set();
+        for (const hrid of rareSet) {
+            if (!normalSet.has(hrid)) result.add(hrid);
+        }
+        if (typeof LOOT_CONTAINER_HRIDS !== "undefined") {
+            for (const hrid of LOOT_CONTAINER_HRIDS) {
+                if (!normalSet.has(hrid)) result.add(hrid);
+            }
+        }
+        if (typeof CRATE_MIRROR_SOURCE_HRIDS !== "undefined") {
+            for (const hrid of CRATE_MIRROR_SOURCE_HRIDS) {
+                if (!normalSet.has(hrid)) result.add(hrid);
+            }
+        }
+        _rareDropSetActionRef = actionMap;
+        _rareDropSetMonsterRef = monsterMap;
+        _rareDropItemHridSet = result;
+        return result;
+    }
+
+    function isRareDropSourceItem(itemHrid) {
+        if (!itemHrid) return false;
+        return getRareDropItemHridSet().has(itemHrid);
+    }
 
     function getEssenceDecomposeActionSummary() {
         const decomposeAction = state.actionDetailMap?.["/actions/alchemy/decompose"];
@@ -15741,6 +15819,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                     unitTotalSeconds,
                     totalSeconds: totalSec,
                     isPriced: Number.isFinite(unitTotalSeconds) && unitTotalSeconds > 0,
+                    isRareDrop: isRareDropSourceItem(srcHrid),
                     isActiveGlobalSource: srcHrid === activeFixedSource && (
                         (essenceHrid === "/items/enhancing_essence" && catOpt.hrid === "/items/prime_catalyst") ||
                         (essenceHrid !== "/items/enhancing_essence" && !catOpt.hrid)
@@ -16004,7 +16083,19 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         });
         onlyPricedLbl.append(onlyPricedCb, document.createTextNode(isZh ? "仅已计价" : "Priced only"));
 
-        filterRight.append(qtyWrap, searchWrap, onlyPricedLbl);
+        const noRareLbl = document.createElement("label");
+        noRareLbl.style.cssText = "display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#cbd5e1;cursor:pointer;";
+        noRareLbl.title = isZh ? "隐藏仅来自稀有掉落表（rareDropTable）或宝箱容器的分解原料" : "Hide sources that only come from rare drop tables or loot containers";
+        const noRareCb = document.createElement("input");
+        noRareCb.type = "checkbox";
+        noRareCb.checked = essencePanelUiState.excludeRareDrops;
+        noRareCb.addEventListener("change", () => {
+            essencePanelUiState.excludeRareDrops = noRareCb.checked;
+            rerender();
+        });
+        noRareLbl.append(noRareCb, document.createTextNode(isZh ? "不含稀有掉落" : "No rare drops"));
+
+        filterRight.append(qtyWrap, searchWrap, onlyPricedLbl, noRareLbl);
         ctrlCard.append(sumLeft, filterRight);
         root.appendChild(ctrlCard);
 
@@ -16014,6 +16105,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         const q = essencePanelUiState.searchQuery.trim().toLowerCase();
         const filtered = allRows.filter((r) => {
             if (essencePanelUiState.onlyPriced && !r.isPriced) return false;
+            if (essencePanelUiState.excludeRareDrops && r.isRareDrop) return false;
             if (!q) return true;
             return r.sourceName.toLowerCase().includes(q) || r.sourceHrid.toLowerCase().includes(q) || r.subLabel.toLowerCase().includes(q);
         });
@@ -16096,6 +16188,12 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             }
             topLine.appendChild(nm);
 
+            if (r.isRareDrop) {
+                const rareTag = document.createElement("span");
+                rareTag.style.cssText = "font-size:9px;padding:1px 4px;border-radius:3px;background:rgba(240,180,41,0.14);color:#f0b429;border:1px solid rgba(240,180,41,0.35);";
+                rareTag.textContent = isZh ? "稀有掉落" : "Rare";
+                topLine.appendChild(rareTag);
+            }
             if (r.isActiveGlobalSource) {
                 const curTag = document.createElement("span");
                 curTag.style.cssText = "font-size:9px;padding:1px 5px;border-radius:3px;background:rgba(88,166,255,0.18);color:#79b8ff;border:1px solid rgba(88,166,255,0.4);";
@@ -28633,6 +28731,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         isCombatEssenceEphPricingEnabled,
         setCombatEssenceEphPricingEnabled,
         buildEssenceSourceRows,
+        isRareDropSourceItem,
         getItemSecondsLinearRelationToTarget,
         getSkillingScrollTimeSavings,
         getItemScrollValueEntries,
