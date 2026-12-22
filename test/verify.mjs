@@ -7,10 +7,26 @@
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
+import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const bundlePath = path.join(__dirname, "..", "dist", "ICTime.user.js");
+const cliArgs = new Set(process.argv.slice(2));
+function getCurrentGitBranch() {
+    try {
+        return execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], {
+            cwd: path.join(__dirname, ".."),
+            encoding: "utf8",
+            stdio: ["ignore", "pipe", "ignore"],
+        }).trim();
+    } catch {
+        return "main";
+    }
+}
+const isBetaVerify = cliArgs.has("--beta") || (!cliArgs.has("--release") && getCurrentGitBranch() !== "main");
+const expectedVersion = isBetaVerify ? "1.0.56-mod.18-beta.2" : "1.0.56-mod.18";
+const bundleFileName = isBetaVerify ? "ICTime.beta.user.js" : "ICTime.user.js";
+const bundlePath = path.join(__dirname, "..", "dist", bundleFileName);
 const src = fs.readFileSync(bundlePath, "utf8");
 
 // Load real MWI itemDetailMap & openableLootDropMap converted from bundled game-data.json
@@ -1436,8 +1452,8 @@ for (const marker of [
     console.log("  [PASS CHECK] Unconfigured combat/special materials priced as infinite (null / ∞) & exempt items preserved");
 
     // 22. Verify upstream ICTime v1.0.56 rebase + multiplicative catalyst & infinite-time protections
-    if (!src.includes("// @version      1.0.56-mod.18") || !src.includes('window.__ICTIME_VERSION__ = "1.0.56-mod.18"')) {
-        throw new Error("Expected version 1.0.56-mod.18 metadata in dist/ICTime.user.js");
+    if (!src.includes(`// @version      ${expectedVersion}`) || !src.includes(`window.__ICTIME_VERSION__ = "${expectedVersion}"`)) {
+        throw new Error(`Expected version ${expectedVersion} metadata in dist/${bundleFileName}`);
     }
     for (const staleSym of ["FLAT_DUNGEON_CHEST_HRID_SET", "TIME_CALCULATOR_ITEM_HRIDS", "getItemHridFromHoveredSource", "taskTimeRefreshFrame", "LABYRINTH_SHOE_ZERO_ENHANCEMENT_MATERIAL_ITEM_HRIDS"]) {
         if (new RegExp(`\\b${staleSym}\\b`).test(src)) {
@@ -2865,6 +2881,101 @@ for (const marker of [
     if (!src.includes("@container ictime-root (max-width: 540px)") || !src.includes("ict-table-wrap") || !src.includes("ict-col-wide")) {
         throw new Error("Expected 450px responsive container query & sticky table classes in bundle");
     }
+}
+
+// =========================================================================
+// Test 35: Narrow vs Wide Responsive Tab Mounting (MainPanel <-> Sidebar)
+// =========================================================================
+console.log("\n=== Test 35: Narrow vs Wide Responsive Tab Mounting ===");
+{
+    const fnStart = src.indexOf("function isTimeCalculatorRootVisible(");
+    const fnEnd = src.indexOf("function syncTimeCalculatorPanelHiddenState(", fnStart);
+    if (fnStart === -1 || fnEnd === -1) {
+        throw new Error("Could not extract responsive getTimeCalculatorPanelRoots helpers from bundle");
+    }
+    const helperCode = src.slice(fnStart, fnEnd);
+
+    class FakeEl {
+        constructor(className, opts = {}) {
+            this.className = className;
+            this.isConnected = true;
+            this._visible = opts.visible ?? true;
+            this._isSidebar = opts.isSidebar ?? false;
+            this._tabsContainer = opts.tabsContainer || null;
+            this._tabPanelsContainer = opts.tabPanelsContainer || null;
+        }
+        getBoundingClientRect() {
+            return this._visible ? { width: 400, height: 40 } : { width: 0, height: 0 };
+        }
+        getClientRects() {
+            return this._visible ? [{ width: 400, height: 40 }] : [];
+        }
+        closest(sel) {
+            if (sel.includes("GamePage_characterManagementPanel") && this._isSidebar) return this;
+            return null;
+        }
+        querySelector(sel) {
+            if (sel.includes("TabsComponent_tabsContainer")) return this._tabsContainer;
+            if (sel.includes("TabsComponent_tabPanelsContainer")) return this._tabPanelsContainer;
+            return null;
+        }
+    }
+
+    const mainTabs = new FakeEl("TabsComponent_tabsContainer__3BDUp", { visible: true });
+    const mainPanels = new FakeEl("TabsComponent_tabPanelsContainer__26mzo", { visible: true });
+    const mainRoot = new FakeEl("CharacterManagement_tabsComponentContainer__3oI5G", {
+        visible: true,
+        isSidebar: false,
+        tabsContainer: mainTabs,
+        tabPanelsContainer: mainPanels,
+    });
+
+    const sideTabs = new FakeEl("TabsComponent_tabsContainer__3BDUp", { visible: true });
+    const sidePanels = new FakeEl("TabsComponent_tabPanelsContainer__26mzo", { visible: true });
+    const sideRoot = new FakeEl("CharacterManagement_tabsComponentContainer__3oI5G", {
+        visible: true,
+        isSidebar: true,
+        tabsContainer: sideTabs,
+        tabPanelsContainer: sidePanels,
+    });
+
+    const sandbox35 = {
+        HTMLElement: FakeEl,
+        getComputedStyle: (el) => ({ display: el._visible ? "block" : "none", visibility: "visible" }),
+        document: {
+            querySelectorAll: () => [mainRoot, sideRoot],
+        },
+    };
+    vm.runInNewContext(`${helperCode}\nthis.getTimeCalculatorPanelRoots = getTimeCalculatorPanelRoots;`, sandbox35);
+
+    // 1) Wide mode: both visible -> must prefer right sidebar
+    const wideRes = sandbox35.getTimeCalculatorPanelRoots();
+    if (wideRes.tabsContainer !== sideTabs || wideRes.tabPanelsContainer !== sidePanels) {
+        throw new Error("Wide mode should prefer visible right-sidebar CharacterManagement container");
+    }
+
+    // 2) Narrow mode: sidebar hidden via CSS, MainPanel visible -> must pick MainPanel
+    sideRoot._visible = false;
+    sideTabs._visible = false;
+    const narrowRes = sandbox35.getTimeCalculatorPanelRoots();
+    if (narrowRes.tabsContainer !== mainTabs || narrowRes.tabPanelsContainer !== mainPanels) {
+        throw new Error("Narrow mode should fall back to visible MainPanel CharacterManagement container");
+    }
+
+    // 3) Back to Wide mode: sidebar visible again -> switches back to sidebar
+    sideRoot._visible = true;
+    sideTabs._visible = true;
+    const backWideRes = sandbox35.getTimeCalculatorPanelRoots();
+    if (backWideRes.tabsContainer !== sideTabs || backWideRes.tabPanelsContainer !== sidePanels) {
+        throw new Error("Returning to wide mode should re-select visible right-sidebar container");
+    }
+
+    // 4) Verify relocation & resize listener markers exist in bundle
+    if (!src.includes("state.timeCalculatorResizeHandler") || !src.includes("ictimeTabListBound")) {
+        throw new Error("Expected resize handler and idempotent tabList binding in bundle");
+    }
+
+    console.log("  [PASS CHECK] Wide prefers right sidebar, narrow falls back to visible MainPanel, resize & relocation wired");
 }
 
 console.log("\nALL REFACTORED ICTIME-MOD VERIFICATION TESTS PASSED!");

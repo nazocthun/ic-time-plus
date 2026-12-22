@@ -7,9 +7,33 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const cliArgs = new Set(process.argv.slice(2));
+
+function getCurrentGitBranch() {
+    try {
+        return execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], {
+            cwd: __dirname,
+            encoding: "utf8",
+            stdio: ["ignore", "pipe", "ignore"],
+        }).trim();
+    } catch {
+        return "main";
+    }
+}
+
+const CURRENT_BRANCH = getCurrentGitBranch();
+const IS_BETA_BUILD = cliArgs.has("--beta") || (!cliArgs.has("--release") && CURRENT_BRANCH !== "main");
+const BASE_VERSION = "1.0.56-mod.18";
+const BETA_VERSION = "1.0.56-mod.18-beta.2";
+const BUILD_VERSION = IS_BETA_BUILD ? BETA_VERSION : BASE_VERSION;
+const NAME_SUFFIX = IS_BETA_BUILD ? " (Beta)" : "";
+const NAMESPACE_URI = IS_BETA_BUILD
+    ? "https://github.com/nazocthun/ic-time-plus#beta"
+    : "https://github.com/nazocthun/ic-time-plus";
 
 function read(rel) {
     return fs.readFileSync(path.join(__dirname, rel), "utf8");
@@ -55,11 +79,11 @@ code = replaceExact(
 // @description:en  Show item time cost and related helper info in Milky Way Idle.
 // @description:zh-CN  在 Milky Way Idle 中显示物品时间成本及相关辅助信息。
 // @author       dakonglong`,
-    `// @name         ICTime Plus
-// @name:en      ICTime Plus
-// @name:zh-CN   ICTime Plus 铁牛时间与稀有链计算
-// @namespace    https://github.com/nazocthun/ic-time-plus
-// @version      1.0.56-mod.18
+    `// @name         ICTime Plus${NAME_SUFFIX}
+// @name:en      ICTime Plus${NAME_SUFFIX}
+// @name:zh-CN   ICTime Plus 铁牛时间与稀有链计算${NAME_SUFFIX}
+// @namespace    ${NAMESPACE_URI}
+// @version      ${BUILD_VERSION}
 // @description  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:en  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:zh-CN  在 Milky Way Idle 中显示物品时间成本、稀有转化链规划与铁牛辅助信息（MIT 重构增强版）。
@@ -70,7 +94,7 @@ code = replaceExact(
 code = replaceExact(
     code,
     `    window.__ICTIME_VERSION__ = "1.0.56";`,
-    `    window.__ICTIME_VERSION__ = "1.0.56-mod.18";`,
+    `    window.__ICTIME_VERSION__ = "${BUILD_VERSION}";`,
     "runtime-version"
 );
 
@@ -1776,8 +1800,249 @@ code = replaceExact(
             }
             queueTimeCalculatorRefresh();
         });
+        if (!state.timeCalculatorResizeHandler && typeof window !== "undefined" && typeof window.addEventListener === "function") {
+            let resizeTimer = null;
+            state.timeCalculatorResizeHandler = () => {
+                if (resizeTimer) clearTimeout(resizeTimer);
+                resizeTimer = setTimeout(() => {
+                    resizeTimer = null;
+                    if (!state.isShutDown) {
+                        queueTimeCalculatorRefresh();
+                    }
+                }, 120);
+            };
+            window.addEventListener("resize", state.timeCalculatorResizeHandler, { passive: true });
+        }
     }`,
     "hub-timecalc-ui"
+);
+
+// Responsive narrow/wide tab mounting (prefer visible right sidebar, fallback to visible MainPanel CharacterManagement)
+code = replaceExact(
+    code,
+    `    function getTimeCalculatorPanelRoots() {
+        const tabsContainer = document.querySelector('[class^="CharacterManagement_tabsComponentContainer"] [class*="TabsComponent_tabsContainer"]');
+        const tabPanelsContainer = document.querySelector('[class^="CharacterManagement_tabsComponentContainer"] [class*="TabsComponent_tabPanelsContainer"]');
+        return {
+            tabsContainer,
+            tabPanelsContainer,
+        };
+    }`,
+    `    function isTimeCalculatorRootVisible(el) {
+        if (!(el instanceof HTMLElement) || !el.isConnected) {
+            return false;
+        }
+        try {
+            const style = typeof getComputedStyle === "function" ? getComputedStyle(el) : null;
+            if (style && (style.display === "none" || style.visibility === "hidden")) {
+                return false;
+            }
+            if (typeof el.getBoundingClientRect === "function") {
+                const rect = el.getBoundingClientRect();
+                if (rect && rect.width > 0 && rect.height > 0) {
+                    return true;
+                }
+            }
+            if (typeof el.getClientRects === "function") {
+                return el.getClientRects().length > 0;
+            }
+        } catch {
+            // Fall through in non-layout environments
+        }
+        return false;
+    }
+
+    function extractTimeCalculatorRootsFromContainer(container) {
+        if (!(container instanceof HTMLElement)) {
+            return null;
+        }
+        const tabsContainer =
+            container.querySelector(':scope > [class*="TabsComponent_tabsComponent"] > [class*="TabsComponent_tabsContainer"]') ||
+            container.querySelector('[class*="TabsComponent_tabsContainer"]');
+        const tabPanelsContainer =
+            container.querySelector(':scope > [class*="TabsComponent_tabsComponent"] > [class*="TabsComponent_tabPanelsContainer"]') ||
+            container.querySelector('[class*="TabsComponent_tabPanelsContainer"]');
+        if (!tabsContainer || !tabPanelsContainer) {
+            return null;
+        }
+        return {
+            container,
+            tabsContainer,
+            tabPanelsContainer,
+        };
+    }
+
+    function getTimeCalculatorPanelRoots() {
+        const containers = Array.from(document.querySelectorAll('[class*="CharacterManagement_tabsComponentContainer"]'));
+        const candidates = [];
+        for (const container of containers) {
+            const roots = extractTimeCalculatorRootsFromContainer(container);
+            if (!roots) {
+                continue;
+            }
+            const isSidebar = Boolean(container.closest && container.closest('[class*="GamePage_characterManagementPanel"]'));
+            const isVisible = isTimeCalculatorRootVisible(container) && isTimeCalculatorRootVisible(roots.tabsContainer);
+            candidates.push({ ...roots, isSidebar, isVisible });
+        }
+        if (candidates.length === 0) {
+            return { tabsContainer: null, tabPanelsContainer: null };
+        }
+        // Priority: 1) visible right sidebar (wide mode), 2) any visible CharacterManagement (narrow MainPanel), 3) first candidate (headless/VM fallback)
+        const chosen =
+            candidates.find((c) => c.isVisible && c.isSidebar) ||
+            candidates.find((c) => c.isVisible) ||
+            candidates.find((c) => c.isSidebar) ||
+            candidates[0];
+        return {
+            tabsContainer: chosen.tabsContainer,
+            tabPanelsContainer: chosen.tabPanelsContainer,
+        };
+    }`,
+    "responsive-timecalc-roots"
+);
+
+code = replaceExact(
+    code,
+    `        const { tabsContainer, tabPanelsContainer } = getTimeCalculatorPanelRoots();
+        if (!tabsContainer || !tabPanelsContainer) {
+            return;
+        }
+        syncTimeCalculatorPanelHiddenState(tabPanelsContainer);
+
+        if (!state.timeCalculatorTabButton || !state.timeCalculatorTabButton.isConnected) {`,
+    `        const { tabsContainer, tabPanelsContainer } = getTimeCalculatorPanelRoots();
+        if (!tabsContainer || !tabPanelsContainer) {
+            return;
+        }
+        syncTimeCalculatorPanelHiddenState(tabPanelsContainer);
+
+        // If layout switched between wide right-sidebar and narrow MainPanel, relocate from the stale/hidden container.
+        const buttonInTarget = Boolean(
+            state.timeCalculatorTabButton &&
+            state.timeCalculatorTabButton.isConnected &&
+            tabsContainer.contains(state.timeCalculatorTabButton)
+        );
+        const panelInTarget = Boolean(
+            state.timeCalculatorTabPanel &&
+            state.timeCalculatorTabPanel.isConnected &&
+            tabPanelsContainer.contains(state.timeCalculatorTabPanel)
+        );
+        if ((state.timeCalculatorTabButton && !buttonInTarget) || (state.timeCalculatorTabPanel && !panelInTarget)) {
+            const oldTabList = state.timeCalculatorTabButton?.parentElement;
+            const oldPanelsContainer = state.timeCalculatorTabPanel?.parentElement;
+            const wasSelectedInOld = Boolean(state.timeCalculatorTabButton?.classList?.contains("Mui-selected"));
+            try {
+                state.timeCalculatorTabButton?.remove();
+                state.timeCalculatorTabPanel?.remove();
+            } catch {
+                // ignore detach errors
+            }
+            if (wasSelectedInOld && oldTabList && oldPanelsContainer) {
+                const firstNativeBtn = Array.from(oldTabList.children).find((el) => el.tagName === "BUTTON");
+                const firstNativePanel = Array.from(oldPanelsContainer.children).find((el) =>
+                    el instanceof HTMLElement && Array.from(el.classList).some((name) => name.startsWith("TabPanel_tabPanel__")));
+                if (firstNativeBtn) {
+                    firstNativeBtn.classList.add("Mui-selected");
+                    firstNativeBtn.setAttribute("aria-selected", "true");
+                    firstNativeBtn.tabIndex = 0;
+                }
+                if (firstNativePanel) {
+                    firstNativePanel.classList.remove("TabPanel_hidden__26UM3");
+                    firstNativePanel.hidden = false;
+                }
+            }
+            state.timeCalculatorTabButton = null;
+            state.timeCalculatorTabPanel = null;
+            state.timeCalculatorContainer = null;
+        }
+
+        if (!state.timeCalculatorTabButton || !state.timeCalculatorTabButton.isConnected) {`,
+    "responsive-timecalc-relocate"
+);
+
+code = replaceExact(
+    code,
+    `            const tabList = state.timeCalculatorTabButton.parentElement;
+            const getSourceTabs = () => Array.from(tabList.children).filter((button) => button !== state.timeCalculatorTabButton);
+            const getSourcePanels = () => Array.from(tabPanelsContainer.children).filter((panelNode) => panelNode !== state.timeCalculatorTabPanel);
+            tabList.addEventListener("click", (event) => {
+                const button = event.target instanceof Element ? event.target.closest("button") : null;
+                if (!button || button.parentElement !== tabList || button === state.timeCalculatorTabButton || !state.timeCalculatorTabPanel) {
+                    return;
+                }
+                const sourceButtons = getSourceTabs();
+                const sourcePanels = getSourcePanels();
+                const index = sourceButtons.indexOf(button);
+                if (index < 0) {
+                    return;
+                }
+                state.timeCalculatorTabPanel.hidden = true;
+                state.timeCalculatorTabPanel.classList.add("TabPanel_hidden__26UM3");
+                state.timeCalculatorTabButton.classList.remove("Mui-selected");
+                state.timeCalculatorTabButton.setAttribute("aria-selected", "false");
+                state.timeCalculatorTabButton.tabIndex = -1;
+                sourceButtons.forEach((sourceButton, sourceIndex) => {
+                    const selected = sourceIndex === index;
+                    sourceButton.classList.toggle("Mui-selected", selected);
+                    sourceButton.setAttribute("aria-selected", String(selected));
+                    sourceButton.tabIndex = selected ? 0 : -1;
+                });
+                sourcePanels.forEach((panelNode, panelIndex) => {
+                    const selected = panelIndex === index;
+                    panelNode.classList.toggle("TabPanel_hidden__26UM3", !selected);
+                    panelNode.hidden = !selected;
+                    if (selected && panelNode.style.display === "none") {
+                        panelNode.style.removeProperty("display");
+                    }
+                });
+                requestAnimationFrame(() => syncTimeCalculatorPanelHiddenState(tabPanelsContainer));
+            }, true);`,
+    `            const tabList = state.timeCalculatorTabButton.parentElement;
+            const getSourceTabs = () => Array.from(tabList.children).filter((button) => button !== state.timeCalculatorTabButton);
+            const getSourcePanels = () => Array.from(tabPanelsContainer.children).filter((panelNode) => panelNode !== state.timeCalculatorTabPanel);
+            if (!tabList.dataset.ictimeTabListBound) {
+                tabList.dataset.ictimeTabListBound = "1";
+                tabList.addEventListener("click", (event) => {
+                    if (!state.timeCalculatorTabButton || !state.timeCalculatorTabPanel || !tabList.contains(state.timeCalculatorTabButton)) {
+                        return;
+                    }
+                    const activePanelsContainer = state.timeCalculatorTabPanel.parentElement;
+                    if (!activePanelsContainer) {
+                        return;
+                    }
+                    const button = event.target instanceof Element ? event.target.closest("button") : null;
+                    if (!button || button.parentElement !== tabList || button === state.timeCalculatorTabButton) {
+                        return;
+                    }
+                    const sourceButtons = Array.from(tabList.children).filter((b) => b !== state.timeCalculatorTabButton);
+                    const sourcePanels = Array.from(activePanelsContainer.children).filter((panelNode) => panelNode !== state.timeCalculatorTabPanel);
+                    const index = sourceButtons.indexOf(button);
+                    if (index < 0) {
+                        return;
+                    }
+                    state.timeCalculatorTabPanel.hidden = true;
+                    state.timeCalculatorTabPanel.classList.add("TabPanel_hidden__26UM3");
+                    state.timeCalculatorTabButton.classList.remove("Mui-selected");
+                    state.timeCalculatorTabButton.setAttribute("aria-selected", "false");
+                    state.timeCalculatorTabButton.tabIndex = -1;
+                    sourceButtons.forEach((sourceButton, sourceIndex) => {
+                        const selected = sourceIndex === index;
+                        sourceButton.classList.toggle("Mui-selected", selected);
+                        sourceButton.setAttribute("aria-selected", String(selected));
+                        sourceButton.tabIndex = selected ? 0 : -1;
+                    });
+                    sourcePanels.forEach((panelNode, panelIndex) => {
+                        const selected = panelIndex === index;
+                        panelNode.classList.toggle("TabPanel_hidden__26UM3", !selected);
+                        panelNode.hidden = !selected;
+                        if (selected && panelNode.style.display === "none") {
+                            panelNode.style.removeProperty("display");
+                        }
+                    });
+                    requestAnimationFrame(() => syncTimeCalculatorPanelHiddenState(activePanelsContainer));
+                }, true);
+            }`,
+    "responsive-timecalc-tablist-listener"
 );
 
 code = replaceExact(
@@ -1786,6 +2051,10 @@ code = replaceExact(
         state.isShutDown = true;`,
     `    function shutdownInstance() {
         state.isShutDown = true;
+        if (state.timeCalculatorResizeHandler && typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+            window.removeEventListener("resize", state.timeCalculatorResizeHandler);
+            state.timeCalculatorResizeHandler = null;
+        }
         domMutationHub.disconnectAll();
         destroyCombatSimWorkerPool("ICTime instance shutdown");`,
     "hub-shutdown"
@@ -1803,7 +2072,10 @@ code = replaceExact(
 
 const distDir = path.join(__dirname, "dist");
 fs.mkdirSync(distDir, { recursive: true });
-const distOut = path.join(distDir, "ICTime.user.js");
+const outFileName = IS_BETA_BUILD ? "ICTime.beta.user.js" : "ICTime.user.js";
+const distOut = path.join(distDir, outFileName);
 fs.writeFileSync(distOut, code, "utf8");
 
-console.log(`Built ${distOut} (${(code.length / 1024).toFixed(1)} KB, ${code.split("\n").length} lines)`);
+console.log(
+    `Built ${distOut} [${IS_BETA_BUILD ? "BETA" : "RELEASE"} | branch=${CURRENT_BRANCH} | v${BUILD_VERSION}] (${(code.length / 1024).toFixed(1)} KB, ${code.split("\n").length} lines)`
+);
