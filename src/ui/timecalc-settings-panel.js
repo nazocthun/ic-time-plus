@@ -1229,17 +1229,30 @@
         displayCard.appendChild(scaleRow);
         grid.appendChild(displayCard);
 
-        // Card 2: Scrolls & Tasks
-        const bonusCard = makeSettingsCard(isZh ? "📜 卷轴与任务加成" : "📜 Scrolls & Tasks");
+        // Card 2: Scrolls, Tasks & Gathering Credits
+        const bonusCard = makeSettingsCard(isZh ? "📜 卷轴、任务与采集抵扣" : "📜 Scrolls, Tasks & Gathering Credits");
         bonusCard.appendChild(makeToggleRow(
             isZh ? "美食卷轴常驻" : "Keep Gourmet Scroll active",
             isGourmetScrollPermanentEnabled(),
             "ictimeGourmetScrollPermanent",
             (val) => setGourmetScrollPermanentEnabled(val)
         ));
-        for (const [settingKey, labelText] of [
-            ["newGatheringRareScrollCoverage", isZh ? "稀有卷轴常驻：永恒神圣奶牛、远古奥秘树、蜃景星云" : "Rare Scroll: Eternal Holy Cow, Ancient Arcane Tree & Mirage Nebula"],
-            ["newGatheringTaskCoverage", isZh ? "任务加成覆盖：永恒神圣奶牛、远古奥秘树、蜃景星云" : "Task bonuses: Eternal Holy Cow, Ancient Arcane Tree & Mirage Nebula"],
+        for (const [settingKey, labelText, hintText] of [
+            [
+                "newGatheringByproductCredit",
+                isZh ? "新采集副产物抵扣" : "Credit byproducts from new gathering actions",
+                isZh ? "用同时获得的神圣牛奶、神秘原木、光辉纤维及其加工品抵扣采集耗时。" : "Deduct the time value of expected Holy Milk, Arcane Logs, Radiant Fiber and their processed drops.",
+            ],
+            [
+                "newGatheringRareScrollCoverage",
+                isZh ? "稀有卷轴常驻：永恒神圣奶牛、远古奥秘树、蜃景星云" : "Rare Scroll: Eternal Holy Cow, Ancient Arcane Tree & Mirage Nebula",
+                "",
+            ],
+            [
+                "newGatheringTaskCoverage",
+                isZh ? "任务加成覆盖：永恒神圣奶牛、远古奥秘树、蜃景星云" : "Task bonuses: Eternal Holy Cow, Ancient Arcane Tree & Mirage Nebula",
+                "",
+            ],
         ]) {
             bonusCard.appendChild(makeToggleRow(labelText, state[settingKey], "", (checked) => {
                 state[settingKey] = checked;
@@ -1250,6 +1263,12 @@
                 updateBattleLootTimePanels();
                 renderAlchemyTransmuteInference();
             }));
+            if (hintText) {
+                const hint = document.createElement("div");
+                hint.style.cssText = "margin:-4px 0 4px 23px;color:#9ea9c6;font-size:11px;line-height:1.4;";
+                hint.textContent = hintText;
+                bonusCard.appendChild(hint);
+            }
         }
         grid.appendChild(bonusCard);
 

@@ -24,7 +24,7 @@ function getCurrentGitBranch() {
     }
 }
 const isBetaVerify = cliArgs.has("--beta") || (!cliArgs.has("--release") && getCurrentGitBranch() !== "main");
-const expectedVersion = isBetaVerify ? "1.0.56-mod.20-beta.1" : "1.0.56-mod.20";
+const expectedVersion = isBetaVerify ? "1.0.58-mod.1-beta.1" : "1.0.58-mod.1";
 const bundleFileName = isBetaVerify ? "ICTime.beta.user.js" : "ICTime.user.js";
 const bundlePath = path.join(__dirname, "..", "dist", bundleFileName);
 const src = fs.readFileSync(bundlePath, "utf8");
@@ -2976,6 +2976,52 @@ console.log("\n=== Test 35: Narrow vs Wide Responsive Tab Mounting ===");
     }
 
     console.log("  [PASS CHECK] Wide prefers right sidebar, narrow falls back to visible MainPanel, visibility-aware DomMutationHub & nav-click wired");
+}
+
+// =========================================================================
+// Test 36: Upstream v1.0.58 Rebase (Linear Processing, Byproduct Credit, Async Tea Trials)
+// =========================================================================
+console.log("\n=== Test 36: Upstream v1.0.58 Rebase ===");
+{
+    for (const marker1058 of [
+        "function getGatheringByproductCredits(",
+        "function createTeaTrialCalculator(",
+        "function* iterateTeaRecommendations(",
+        "function loadPanelTeaRecommendation(",
+        "newGatheringByproductCredit",
+        "新采集副产物抵扣",
+    ]) {
+        if (!src.includes(marker1058)) {
+            throw new Error(`Missing upstream v1.0.58 marker in bundle: ${marker1058}`);
+        }
+    }
+    for (const removed1058 of [
+        "function getCountExpectationAtScaledValue(",
+        "function getActionSecondsWithTea(",
+        "function getAlchemySecondsWithTea(",
+        "function getAlchemyTeaBenefits(",
+    ]) {
+        if (src.includes(removed1058)) {
+            throw new Error(`Expected removed upstream v1.0.56 function to be gone in v1.0.58: ${removed1058}`);
+        }
+    }
+
+    // Verify linear processing formula in getDropExpectedCounts:
+    // drop: min=1, max=1, rate=1, qtyMul=1, proc=0.2, abundance=0.1 -> total=1*(1+0.2)=1.2, converted=0.24, base=0.96, processed=0.12
+    const fnStart = src.indexOf("function getDropExpectedCounts(");
+    const fnEnd = src.indexOf("function getDirectDisplayOutputCountPerAction(", fnStart);
+    if (fnStart === -1 || fnEnd === -1) {
+        throw new Error("Could not extract getDropExpectedCounts from bundle");
+    }
+    const dropSandbox = {
+        clamp01: (v) => Math.max(0, Math.min(1, Number(v) || 0)),
+    };
+    vm.runInNewContext(`${src.slice(fnStart, fnEnd)}\nthis.getDropExpectedCounts = getDropExpectedCounts;`, dropSandbox);
+    const expCounts = dropSandbox.getDropExpectedCounts({ dropRate: 1, minCount: 1, maxCount: 1 }, 1, 0.2, 0.1);
+    assertClose("v1.0.58 totalExpectedCount (abundance=0.1)", expCounts.totalExpectedCount, 1.2, 1e-9);
+    assertClose("v1.0.58 baseItemExpectedCount (proc=0.2)", expCounts.baseItemExpectedCount, 0.96, 1e-9);
+    assertClose("v1.0.58 processedItemExpectedCount (lone 50%)", expCounts.processedItemExpectedCount, 0.12, 1e-9);
+    console.log("  [PASS CHECK] Upstream v1.0.58 linear processing formula, byproduct credit toggle, & async tea trial markers verified");
 }
 
 console.log("\nALL REFACTORED ICTIME-MOD VERIFICATION TESTS PASSED!");

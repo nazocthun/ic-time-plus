@@ -27,8 +27,8 @@ function getCurrentGitBranch() {
 
 const CURRENT_BRANCH = getCurrentGitBranch();
 const IS_BETA_BUILD = cliArgs.has("--beta") || (!cliArgs.has("--release") && CURRENT_BRANCH !== "main");
-const BASE_VERSION = "1.0.56-mod.20";
-const BETA_VERSION = "1.0.56-mod.20-beta.1";
+const BASE_VERSION = "1.0.58-mod.1";
+const BETA_VERSION = "1.0.58-mod.1-beta.1";
 const BUILD_VERSION = IS_BETA_BUILD ? BETA_VERSION : BASE_VERSION;
 const NAME_SUFFIX = IS_BETA_BUILD ? " (Beta)" : "";
 const NAMESPACE_URI = IS_BETA_BUILD
@@ -74,7 +74,7 @@ code = replaceExact(
 // @name:en      ICTime
 // @name:zh-CN   ICTime 时间计算
 // @namespace    http://tampermonkey.net/
-// @version      1.0.56
+// @version      1.0.58
 // @description  Show item time cost and related helper info in Milky Way Idle.
 // @description:en  Show item time cost and related helper info in Milky Way Idle.
 // @description:zh-CN  在 Milky Way Idle 中显示物品时间成本及相关辅助信息。
@@ -93,7 +93,7 @@ code = replaceExact(
 
 code = replaceExact(
     code,
-    `    window.__ICTIME_VERSION__ = "1.0.56";`,
+    `    window.__ICTIME_VERSION__ = "1.0.58";`,
     `    window.__ICTIME_VERSION__ = "${BUILD_VERSION}";`,
     "runtime-version"
 );
@@ -689,23 +689,7 @@ code = replaceExact(
     "callsite-dungeon-mat"
 );
 
-code = replaceExact(
-    code,
-    `        const isTransmute = breakdown.alchemyMode === "transmute";
-        const catalystHrid = breakdown.catalystItemHrid;
-        const catalystBonus = isTransmute
-            ? getAlchemyTransmuteCatalystSuccessBonus(catalystHrid, breakdown.catalystSuccessBonus)
-            : 0;
-        const success = isTransmute
-            ? clamp01(getAlchemyTransmuteSuccessChance(sourceHrid, summary) + catalystBonus)
-            : clamp01(getAlchemyDecomposeSuccessChance(sourceHrid, summary) * (catalystHrid ? 1.25 : 1));`,
-    `        const isTransmute = breakdown.alchemyMode === "transmute";
-        const catalystHrid = breakdown.catalystItemHrid;
-        const success = isTransmute
-            ? getAlchemyTransmuteSuccessChance(sourceHrid, summary, catalystHrid || "", breakdown.catalystSuccessBonus || 0)
-            : getAlchemyDecomposeSuccessChance(sourceHrid, summary, catalystHrid || "");`,
-    "callsite-tea-benefits"
-);
+// (Upstream v1.0.58 removed getAlchemySecondsWithTea; tea trials now call calculateItemSeconds directly via createTeaTrialCalculator.)
 
 code = replaceExact(
     code,
