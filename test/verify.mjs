@@ -24,7 +24,7 @@ function getCurrentGitBranch() {
     }
 }
 const isBetaVerify = cliArgs.has("--beta") || (!cliArgs.has("--release") && getCurrentGitBranch() !== "main");
-const expectedVersion = isBetaVerify ? "1.0.61-mod.1-beta.1" : "1.0.61-mod.1";
+const expectedVersion = isBetaVerify ? "1.0.61-mod.1-beta.2" : "1.0.61-mod.1";
 const bundleFileName = isBetaVerify ? "ICTime.beta.user.js" : "ICTime.user.js";
 const bundlePath = path.join(__dirname, "..", "dist", bundleFileName);
 const src = fs.readFileSync(bundlePath, "utf8");
@@ -187,6 +187,7 @@ const api = new Function(
         computeCharacterCalcFingerprint,
         SHYKAI_SIM_GAME_DATA_KEYS,
         buildCombatSimWorkerSource,
+        buildSimPlayerDto,
         pickBestLoadoutResult,
         getCombatSimExtraBuffs,
         extractLabyrinthUpgradesForSim,
@@ -690,6 +691,105 @@ let realFullGameData = null;
         `  [PASS CHECK] Live shykai Worker (Boss Planet Infernal Abyss): EPH=${abyssRes.encountersPerHour.toFixed(1)}, deaths=${abyssRes.deathsPerHour.toFixed(2)}/h, cons=${abyssRes.actualConsumables.length} items`
     );
 
+    // 13b. Live shykai worker on new Dragon Planet (Dec 26 update) + Belt & Slotted Talisman support
+    const dragonDto = {
+        ...baseDto,
+        staminaLevel: 160,
+        intelligenceLevel: 160,
+        attackLevel: 170,
+        meleeLevel: 170,
+        defenseLevel: 170,
+        equipment: {
+            "/equipment_types/main_hand": { hrid: "/items/holy_sword", enhancementLevel: 15 },
+            "/equipment_types/off_hand": { hrid: "/items/holy_buckler", enhancementLevel: 15 },
+            "/equipment_types/body": { hrid: "/items/holy_plate_body", enhancementLevel: 15 },
+            "/equipment_types/legs": { hrid: "/items/holy_plate_legs", enhancementLevel: 15 },
+            "/equipment_types/belt": { hrid: "/items/dragon_belt", enhancementLevel: 12 },
+        },
+        food: [
+            {
+                hrid: "/items/spaceberry_cake",
+                triggers: [{ dependencyHrid: "/combat_trigger_dependencies/self", conditionHrid: "/combat_trigger_conditions/missing_hp", comparatorHrid: "/combat_trigger_comparators/greater_than_equal", value: 150 }],
+            },
+            null,
+            null,
+        ],
+        slottedTalismans: [
+            {
+                talismanTypeHrid: "/talisman_types/combat",
+                slotIndex: 1,
+                modifiers: [
+                    { hrid: "/talisman_modifiers/attack_speed", grade: 5 },
+                    { hrid: "/talisman_modifiers/armor", grade: 5 },
+                ],
+            },
+        ],
+    };
+    const dragonRes = await runWorkerJob({
+        requestId: 103,
+        zoneHrid: "/actions/combat/dragon_planet",
+        difficultyTier: 0,
+        simulationSeconds: 10800,
+        playerDto: dragonDto,
+        playerExtraBuffs: extraBuffs,
+    });
+    if (!(dragonRes.encounters > 0) || !(dragonRes.encountersPerHour > 0)) {
+        throw new Error(`Unexpected dragon_planet sim result: ${JSON.stringify(dragonRes)}`);
+    }
+    const evergreenRes = await runWorkerJob({
+        requestId: 104,
+        zoneHrid: "/actions/combat/evergreen_dragon",
+        difficultyTier: 0,
+        simulationSeconds: 7200,
+        playerDto: dragonDto,
+        playerExtraBuffs: extraBuffs,
+    });
+    if (!(evergreenRes.encounters > 0) || !(evergreenRes.encountersPerHour > 0)) {
+        throw new Error(`Unexpected evergreen_dragon sim result: ${JSON.stringify(evergreenRes)}`);
+    }
+    // Verify buildPlayerDtoFromSource extracts /equipment_types/belt & slottedTalismans for both equipped and loadout
+    const prevCachedIcd = state.cachedInitClientData;
+    state.cachedInitClientData = realGameData;
+    const eqSnap = {
+        characterSkills: [{ skillHrid: "/skills/melee", level: 100 }],
+        characterItems: [
+            { itemHrid: "/items/dragon_belt", enhancementLevel: 10, count: 1, itemLocationHrid: "/item_locations/belt" },
+            { itemHrid: "/items/holy_sword", enhancementLevel: 10, count: 1, itemLocationHrid: "/item_locations/main_hand" },
+        ],
+        characterTalismanMap: {
+            "501": { id: 501, slotIndex: 1, talismanTypeHrid: "/talisman_types/combat", modifiers: [{ hrid: "/talisman_modifiers/attack_speed", grade: 5 }] },
+            "502": { id: 502, slotIndex: 0, talismanTypeHrid: "/talisman_types/combat", modifiers: [{ hrid: "/talisman_modifiers/armor", grade: 5 }] },
+        },
+        characterLoadoutMap: {
+            "99": {
+                id: 99,
+                name: "DragonSet",
+                useExactEnhancement: true,
+                wearableMap: {
+                    "/item_locations/belt": "0::/item_locations/belt::/items/dragon_belt::8",
+                },
+                talismanIdMap: { "1": 502 },
+                foodItemHrids: [],
+                drinkItemHrids: [],
+                abilityMap: {},
+            },
+        },
+    };
+    const eqDtoBuilt = api.buildSimPlayerDto("__equipped__", eqSnap, {}, realGameData, []);
+    const loDtoBuilt = api.buildSimPlayerDto("99", eqSnap, {}, realGameData, []);
+    state.cachedInitClientData = prevCachedIcd;
+    if (eqDtoBuilt?.equipment?.["/equipment_types/belt"]?.hrid !== "/items/dragon_belt"
+        || eqDtoBuilt?.slottedTalismans?.length !== 1
+        || eqDtoBuilt.slottedTalismans[0].slotIndex !== 1
+        || loDtoBuilt?.equipment?.["/equipment_types/belt"]?.enhancementLevel !== 8
+        || loDtoBuilt?.slottedTalismans?.length !== 1
+        || loDtoBuilt.slottedTalismans[0].modifiers?.[0]?.hrid !== "/talisman_modifiers/armor") {
+        throw new Error(`Belt/talisman DTO extraction failed: eq=${JSON.stringify(eqDtoBuilt?.slottedTalismans)}, lo=${JSON.stringify(loDtoBuilt?.slottedTalismans)}`);
+    }
+    console.log(
+        `  [PASS CHECK] Live shykai Dec-26 Engine (Dragon Planet EPH=${dragonRes.encountersPerHour.toFixed(1)}, Evergreen EPH=${evergreenRes.encountersPerHour.toFixed(1)}) + Belt & Talismans`
+    );
+
     // Verify extractLabyrinthUpgradesForSim avoids double-counting buffs already in extraBuffs
     const dedupUpg = api.extractLabyrinthUpgradesForSim(
         { characterLabyrinth: { labyrinthAttackSpeedLevel: 8, labyrinthCombatDamageLevel: 10 } },
@@ -912,25 +1012,25 @@ for (const marker of [
 
     console.log("  [PASS CHECK] Multi-party (1P/2P/3P) + Simultaneous T0-T5 + Global-Minimum Drop Pricing");
 
-    // 17. Planet grouping, 55 Chinese combat zone names, 2-option death limit normalization, & i18n parser
+    // 17. Planet grouping, 59 Chinese combat zone names (incl. Dragon Planet), 2-option death limit normalization, & i18n parser
     state.actionDetailMap = realActionDetailMap;
     state.localizedActionNameMap = new Map();
     state.localizedMonsterNameMap = new Map();
     const allZonesReal = api.getAllNonDungeonCombatZones();
-    if (allZonesReal.length !== 55) {
-        throw new Error(`Expected 55 real non-dungeon combat zones, got ${allZonesReal.length}`);
+    if (allZonesReal.length !== 59) {
+        throw new Error(`Expected 59 real non-dungeon combat zones, got ${allZonesReal.length}`);
     }
     const missingZh = allZonesReal.filter((z) => !api.COMBAT_ZONE_ZH_NAMES[z.hrid] || !/[\u4e00-\u9fff]/.test(z.displayName));
     if (missingZh.length > 0) {
         throw new Error(`Missing Chinese combat zone names for: ${missingZh.map((z) => z.hrid).join(", ")}`);
     }
     const groupedReal = api.getCombatZonesGroupedByPlanet(allZonesReal);
-    if (groupedReal.groups.length !== 11 || groupedReal.orphans.length !== 0) {
-        throw new Error(`Expected 11 planet groups and 0 orphans, got groups=${groupedReal.groups.length}, orphans=${groupedReal.orphans.length}`);
+    if (groupedReal.groups.length !== 12 || groupedReal.orphans.length !== 0) {
+        throw new Error(`Expected 12 planet groups and 0 orphans, got groups=${groupedReal.groups.length}, orphans=${groupedReal.orphans.length}`);
     }
     const totalGroupedSolos = groupedReal.groups.reduce((s, g) => s + g.children.length, 0);
-    if (totalGroupedSolos !== 44) {
-        throw new Error(`Expected 44 grouped solo monsters across 11 planets, got ${totalGroupedSolos}`);
+    if (totalGroupedSolos !== 47) {
+        throw new Error(`Expected 47 grouped solo monsters across 12 planets, got ${totalGroupedSolos}`);
     }
 
     // Verify simMaxDeathsPerHour normalization (only 0 and 1)
@@ -978,7 +1078,7 @@ for (const marker of [
         throw new Error(`Expected live i18n priority for rat, got ${liveRat?.displayName}`);
     }
 
-    console.log("  [PASS CHECK] Planet grouping (11/44/0 orphans), 55 Chinese zone names, 2-option death limit, & i18n parser");
+    console.log("  [PASS CHECK] Planet grouping (12/47/0 orphans), 59 Chinese zone names, 2-option death limit, & i18n parser");
 
     // 18. Lucky Coffee + Community Buff (Auto-Sim & Manual) + Death-Limit Pruning
     {

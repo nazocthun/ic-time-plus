@@ -93,6 +93,10 @@
         "/actions/combat/abyssal_imp": "深渊小鬼",
         "/actions/combat/soul_hunter": "猎魂者",
         "/actions/combat/infernal_warlock": "炼狱术士",
+        "/actions/combat/dragon_planet": "巨龙星球",
+        "/actions/combat/evergreen_dragon": "常青龙",
+        "/actions/combat/frostfire_dragon": "冰火龙",
+        "/actions/combat/sky_dragon": "天空龙",
     };
 
     const combatEphState = {

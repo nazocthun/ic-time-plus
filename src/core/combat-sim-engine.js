@@ -18,6 +18,7 @@
         "/equipment_types/neck",
         "/equipment_types/earrings",
         "/equipment_types/ring",
+        "/equipment_types/belt",
         "/equipment_types/charm",
     ]);
 
@@ -50,6 +51,8 @@
         "characterHouseRoomMap",
         "characterAchievements",
         "characterLoadoutMap",
+        "characterTalismanMap",
+        "characterTalismans",
         "characterLabyrinth",
         "characterInfo",
         ...SIM_COMBAT_BUFF_DICT_KEYS,
@@ -93,7 +96,8 @@
                     msg.includes("endCharacter") ||
                     msg.includes("combatUnit") ||
                     msg.includes("actionType") ||
-                    msg.includes("TriggersMap")
+                    msg.includes("TriggersMap") ||
+                    msg.includes("Talisman")
                 );
                 if (!maybeInit && !maybeDelta) return msg;
 
@@ -430,6 +434,37 @@
         const food = [null, null, null];
         const drinks = [null, null, null];
         const abilities = [null, null, null, null, null, null];
+        const rawTalismanContainer = snap.characterTalismanMap || snap.characterTalismans || appState?.characterTalismanMap || state.characterTalismanMap;
+        const talismanById = new Map();
+        for (const t of simContainerToValues(rawTalismanContainer)) {
+            if (!t) continue;
+            if (t.id != null) {
+                talismanById.set(String(t.id), t);
+            }
+        }
+        if (rawTalismanContainer && typeof rawTalismanContainer === "object" && !(rawTalismanContainer instanceof Map) && !Array.isArray(rawTalismanContainer)) {
+            for (const [k, t] of Object.entries(rawTalismanContainer)) {
+                if (t && !talismanById.has(String(k))) {
+                    talismanById.set(String(k), t);
+                }
+            }
+        }
+        const toTalismanDto = (t, slotIndexOverride = null) => {
+            if (!t || !t.talismanTypeHrid) return null;
+            const slotIndex = Number(slotIndexOverride ?? t.slotIndex ?? 0);
+            if (!(slotIndex > 0)) return null;
+            const modifiers = Array.isArray(t.modifiers)
+                ? t.modifiers
+                    .filter((m) => m && m.hrid)
+                    .map((m) => ({ hrid: m.hrid, grade: Math.max(1, Number(m.grade || 1)) }))
+                : [];
+            return {
+                talismanTypeHrid: t.talismanTypeHrid,
+                modifiers,
+                slotIndex,
+            };
+        };
+        let slottedTalismans = [];
 
         if (sourceId === "__equipped__") {
             if (charItems.length > 0) {
@@ -482,6 +517,11 @@
                     nextSlot += 1;
                 }
             }
+
+            slottedTalismans = simContainerToValues(rawTalismanContainer)
+                .map((t) => toTalismanDto(t))
+                .filter(Boolean)
+                .sort((a, b) => a.slotIndex - b.slotIndex);
         } else {
             const loadoutMap = snap.characterLoadoutMap || snap.characterLoadoutDict || state.characterLoadoutDict;
             const loadouts = simContainerToValues(loadoutMap);
@@ -538,6 +578,16 @@
                     triggers: resolveSimTriggers(abHrid, triggerMap, initClientData),
                 };
             }
+
+            const loadoutTalismans = [];
+            for (const [slotStr, talId] of Object.entries(loadout.talismanIdMap || {})) {
+                const slot = parseInt(slotStr, 10);
+                if (!(slot > 0) || talId == null) continue;
+                const t = talismanById.get(String(talId));
+                const dto = toTalismanDto(t, slot);
+                if (dto) loadoutTalismans.push(dto);
+            }
+            slottedTalismans = loadoutTalismans.sort((a, b) => a.slotIndex - b.slotIndex);
         }
 
         const labyrinthUpgrades = extractLabyrinthUpgradesForSim(snap, appState, extraBuffs);
@@ -546,6 +596,7 @@
             hrid: "player1",
             ...skillLevels,
             equipment,
+            slottedTalismans,
             food,
             drinks,
             abilities,

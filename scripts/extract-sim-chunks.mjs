@@ -32,6 +32,7 @@ const GAME_DATA_KEYS = [
     "itemDetailMap",
     "labyrinthCrateDetailMap",
     "labyrinthUpgradeDetailMap",
+    "talismanModifierDetailMap",
 ];
 
 function findModuleSpan(src, moduleName) {
