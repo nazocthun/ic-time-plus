@@ -24,7 +24,7 @@ function getCurrentGitBranch() {
     }
 }
 const isBetaVerify = cliArgs.has("--beta") || (!cliArgs.has("--release") && getCurrentGitBranch() !== "main");
-const expectedVersion = isBetaVerify ? "1.0.58-mod.1-beta.1" : "1.0.58-mod.1";
+const expectedVersion = isBetaVerify ? "1.0.61-mod.1-beta.1" : "1.0.61-mod.1";
 const bundleFileName = isBetaVerify ? "ICTime.beta.user.js" : "ICTime.user.js";
 const bundlePath = path.join(__dirname, "..", "dist", bundleFileName);
 const src = fs.readFileSync(bundlePath, "utf8");
@@ -1335,7 +1335,7 @@ for (const marker of [
         "calculateProcessingPair", "getActionSummary", "PROCESSABLE_ITEM_MAP", "SPECIAL_GATHERING_BYPRODUCTS", "isProductionAction",
         "getEffectiveOutputCountPerAction", "getAdjustedInputs", "getDependencyFailureReason",
         "itemDependsOnCurrentRecipe", "getDependentTeaTimeRelation", "isRecursiveDependencyFailureReason",
-        "getProcessingOutputOffsets",
+        "getProcessingOutputOffsets", "isOverflowZeroTimeItem", "getProcessedGatheringByproductCredits",
         `
         function getRecipeInputSeconds(_outputItemHrid, inputItemHrid, stack) {
             return calculateItemSeconds(inputItemHrid, stack, false);
@@ -1409,6 +1409,8 @@ for (const marker of [
         (hrid) => test21State.itemFailureReasonCache.get(hrid) || `missing ${hrid}`,
         () => false,
         () => null,
+        () => false,
+        () => [],
         () => false,
         () => []
     );
@@ -1671,8 +1673,8 @@ for (const marker of [
         if (!src.includes('["/items/ethereal_fiber", "/items/ethereal_fabric"]')) {
             throw new Error("Missing PROCESSABLE_ITEM_MAP entry for ethereal_fiber -> ethereal_fabric");
         }
-        if (!src.includes('"/items/ethereal_fiber": "/items/radiant_fiber"')) {
-            throw new Error("Missing SPECIAL_GATHERING_BYPRODUCTS entry for ethereal_fiber -> radiant_fiber");
+        if (!src.includes('{ itemHrid: "/items/ethereal_fiber", byproductItemHrid: "/items/radiant_fabric"')) {
+            throw new Error("Missing PROCESSED_BYPRODUCT_CREDIT_SETTINGS entry for ethereal_fiber -> radiant_fabric");
         }
 
         // 24c. Test-server behavior: queueTimeCalculatorRefresh allowed, saveTimeCalculatorData clears caches without writing storage or syncing
@@ -2979,30 +2981,41 @@ console.log("\n=== Test 35: Narrow vs Wide Responsive Tab Mounting ===");
 }
 
 // =========================================================================
-// Test 36: Upstream v1.0.58 Rebase (Linear Processing, Byproduct Credit, Async Tea Trials)
+// Test 36: Upstream v1.0.61 Rebase (Overflow 0s, Processed Byproduct Credit, Broyden, Async Tea Trials)
 // =========================================================================
-console.log("\n=== Test 36: Upstream v1.0.58 Rebase ===");
+console.log("\n=== Test 36: Upstream v1.0.61 Rebase ===");
 {
-    for (const marker1058 of [
-        "function getGatheringByproductCredits(",
+    for (const marker1061 of [
+        "function isOverflowZeroTimeItem(",
+        "function getProcessedByproductCreditUnitSeconds(",
+        "function getProcessedGatheringByproductCredits(",
+        "function createGemPriceStep(",
+        "function* solveGemPriceIterations(",
         "function createTeaTrialCalculator(",
         "function* iterateTeaRecommendations(",
         "function loadPanelTeaRecommendation(",
-        "newGatheringByproductCredit",
-        "新采集副产物抵扣",
+        "holyMilkOverflow",
+        "arcaneLogOverflow",
+        "radiantFiberOverflow",
+        "eternalMilkProcessedByproductCredit",
+        "ancientLogProcessedByproductCredit",
+        "etherealFiberProcessedByproductCredit",
+        "正在比较用茶组合…",
+        "window.scheduler?.yield",
     ]) {
-        if (!src.includes(marker1058)) {
-            throw new Error(`Missing upstream v1.0.58 marker in bundle: ${marker1058}`);
+        if (!src.includes(marker1061)) {
+            throw new Error(`Missing upstream v1.0.61 marker in bundle: ${marker1061}`);
         }
     }
-    for (const removed1058 of [
+    for (const removed1061 of [
         "function getCountExpectationAtScaledValue(",
         "function getActionSecondsWithTea(",
         "function getAlchemySecondsWithTea(",
         "function getAlchemyTeaBenefits(",
+        "newGatheringByproductCredit",
     ]) {
-        if (src.includes(removed1058)) {
-            throw new Error(`Expected removed upstream v1.0.56 function to be gone in v1.0.58: ${removed1058}`);
+        if (src.includes(removed1061)) {
+            throw new Error(`Expected removed upstream function/setting to be gone in v1.0.61: ${removed1061}`);
         }
     }
 
@@ -3018,10 +3031,10 @@ console.log("\n=== Test 36: Upstream v1.0.58 Rebase ===");
     };
     vm.runInNewContext(`${src.slice(fnStart, fnEnd)}\nthis.getDropExpectedCounts = getDropExpectedCounts;`, dropSandbox);
     const expCounts = dropSandbox.getDropExpectedCounts({ dropRate: 1, minCount: 1, maxCount: 1 }, 1, 0.2, 0.1);
-    assertClose("v1.0.58 totalExpectedCount (abundance=0.1)", expCounts.totalExpectedCount, 1.2, 1e-9);
-    assertClose("v1.0.58 baseItemExpectedCount (proc=0.2)", expCounts.baseItemExpectedCount, 0.96, 1e-9);
-    assertClose("v1.0.58 processedItemExpectedCount (lone 50%)", expCounts.processedItemExpectedCount, 0.12, 1e-9);
-    console.log("  [PASS CHECK] Upstream v1.0.58 linear processing formula, byproduct credit toggle, & async tea trial markers verified");
+    assertClose("v1.0.61 totalExpectedCount (abundance=0.1)", expCounts.totalExpectedCount, 1.2, 1e-9);
+    assertClose("v1.0.61 baseItemExpectedCount (proc=0.2)", expCounts.baseItemExpectedCount, 0.96, 1e-9);
+    assertClose("v1.0.61 processedItemExpectedCount (lone 50%)", expCounts.processedItemExpectedCount, 0.12, 1e-9);
+    console.log("  [PASS CHECK] Upstream v1.0.61 linear processing, overflow 0s, processed byproduct credit, Broyden & async tea trials verified");
 }
 
 console.log("\nALL REFACTORED ICTIME-MOD VERIFICATION TESTS PASSED!");

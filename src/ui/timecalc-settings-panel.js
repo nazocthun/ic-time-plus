@@ -1231,45 +1231,84 @@
 
         // Card 2: Scrolls, Tasks & Gathering Credits
         const bonusCard = makeSettingsCard(isZh ? "📜 卷轴、任务与采集抵扣" : "📜 Scrolls, Tasks & Gathering Credits");
+        const applyBooleanSetting = (settingKey, checked) => {
+            state[settingKey] = checked;
+            saveTimeCalculatorData();
+            if (isTestServer) clearCaches();
+            rerenderTimeCalculatorPanel();
+            hideIctimeDetailPanel();
+            refreshOpenTooltips();
+            updateBattleLootTimePanels();
+            renderAlchemyTransmuteInference();
+        };
         bonusCard.appendChild(makeToggleRow(
             isZh ? "美食卷轴常驻" : "Keep Gourmet Scroll active",
             isGourmetScrollPermanentEnabled(),
             "ictimeGourmetScrollPermanent",
             (val) => setGourmetScrollPermanentEnabled(val)
         ));
-        for (const [settingKey, labelText, hintText] of [
-            [
-                "newGatheringByproductCredit",
-                isZh ? "新采集副产物抵扣" : "Credit byproducts from new gathering actions",
-                isZh ? "用同时获得的神圣牛奶、神秘原木、光辉纤维及其加工品抵扣采集耗时。" : "Deduct the time value of expected Holy Milk, Arcane Logs, Radiant Fiber and their processed drops.",
-            ],
+        for (const [settingKey, labelText] of [
             [
                 "newGatheringRareScrollCoverage",
                 isZh ? "稀有卷轴常驻：永恒神圣奶牛、远古奥秘树、蜃景星云" : "Rare Scroll: Eternal Holy Cow, Ancient Arcane Tree & Mirage Nebula",
-                "",
             ],
             [
                 "newGatheringTaskCoverage",
                 isZh ? "任务加成覆盖：永恒神圣奶牛、远古奥秘树、蜃景星云" : "Task bonuses: Eternal Holy Cow, Ancient Arcane Tree & Mirage Nebula",
-                "",
             ],
         ]) {
             bonusCard.appendChild(makeToggleRow(labelText, state[settingKey], "", (checked) => {
-                state[settingKey] = checked;
-                saveTimeCalculatorData();
-                rerenderTimeCalculatorPanel();
-                hideIctimeDetailPanel();
-                refreshOpenTooltips();
-                updateBattleLootTimePanels();
-                renderAlchemyTransmuteInference();
+                applyBooleanSetting(settingKey, checked);
             }));
-            if (hintText) {
-                const hint = document.createElement("div");
-                hint.style.cssText = "margin:-4px 0 4px 23px;color:#9ea9c6;font-size:11px;line-height:1.4;";
-                hint.textContent = hintText;
-                bonusCard.appendChild(hint);
-            }
         }
+        for (const [rowTitle, rowHint, items] of [
+            [
+                isZh ? "溢出按 0" : "Overflow 0s",
+                isZh ? "勾选后对应基础材料耗时按 0 计算" : "Selected base materials are calculated as 0 time",
+                [
+                    ["holyMilkOverflow", isZh ? "神圣牛奶" : "Holy Milk", isZh ? "勾选后神圣牛奶耗时按 0 计算" : "Treat Holy Milk time as 0"],
+                    ["arcaneLogOverflow", isZh ? "神秘原木" : "Arcane Log", isZh ? "勾选后神秘原木耗时按 0 计算" : "Treat Arcane Log time as 0"],
+                    ["radiantFiberOverflow", isZh ? "光辉纤维" : "Radiant Fiber", isZh ? "勾选后光辉纤维耗时按 0 计算" : "Treat Radiant Fiber time as 0"],
+                ],
+            ],
+            [
+                isZh ? "副产物加工抵扣" : "Byproduct Credit",
+                isZh
+                    ? "勾选后加工出的副产物（神圣奶酪/神秘木板/光辉布料）耗时可抵扣，默认按对应原料溢出为 0 计算"
+                    : "Credit processed companion byproducts (Holy Cheese / Arcane Lumber / Radiant Fabric), priced with base material time = 0",
+                [
+                    ["eternalMilkProcessedByproductCredit", isZh ? "永恒牛奶" : "Eternal Milk", isZh ? "勾选后加工出的神圣奶酪耗时可抵扣永恒牛奶耗时（神圣牛奶按溢出 0 计算）" : "Credit processed Holy Cheese time (Holy Milk treated as 0)"],
+                    ["ancientLogProcessedByproductCredit", isZh ? "远古原木" : "Ancient Log", isZh ? "勾选后加工出的神秘木板耗时可抵扣远古原木耗时（神秘原木按溢出 0 计算）" : "Credit processed Arcane Lumber time (Arcane Log treated as 0)"],
+                    ["etherealFiberProcessedByproductCredit", isZh ? "空灵纤维" : "Ethereal Fiber", isZh ? "勾选后加工出的光辉布料耗时可抵扣空灵纤维耗时（光辉纤维按溢出 0 计算）" : "Credit processed Radiant Fabric time (Radiant Fiber treated as 0)"],
+                ],
+            ],
+        ]) {
+            const row = document.createElement("div");
+            row.style.cssText = "display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap;font-size:12px;margin-top:4px;";
+            const prefix = document.createElement("span");
+            prefix.textContent = rowTitle;
+            prefix.title = rowHint;
+            prefix.style.cssText = `color:#9ea9c6;white-space:nowrap;min-width:${isZh ? "7.25em" : "88px"};`;
+            row.appendChild(prefix);
+            for (const [settingKey, labelText, itemHint] of items) {
+                const label = document.createElement("label");
+                label.title = itemHint;
+                label.style.cssText = "display:inline-flex;align-items:center;gap:4px;cursor:pointer;white-space:nowrap;color:#dde4f8;";
+                const input = document.createElement("input");
+                input.type = "checkbox";
+                input.checked = Boolean(state[settingKey]);
+                input.addEventListener("change", () => applyBooleanSetting(settingKey, input.checked));
+                label.append(input, labelText);
+                row.appendChild(label);
+            }
+            bonusCard.appendChild(row);
+        }
+        const creditHint = document.createElement("div");
+        creditHint.style.cssText = "margin-top:4px;color:#8e9ab8;font-size:11px;line-height:1.45;";
+        creditHint.textContent = isZh
+            ? "提示：「副产物加工抵扣」仅抵扣加工出的神圣奶酪/神秘木板/光辉布料，默认按对应基础料溢出为 0 计价。"
+            : "Tip: Byproduct Credit deducts processed Holy Cheese / Arcane Lumber / Radiant Fabric priced with base material = 0.";
+        bonusCard.appendChild(creditHint);
         grid.appendChild(bonusCard);
 
         // Card 3: Labyrinth & Mirror of Protection (with Live Philosopher's Stone Route)
