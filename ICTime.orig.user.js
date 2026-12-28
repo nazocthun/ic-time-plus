@@ -3,7 +3,7 @@
 // @name:en      ICTime
 // @name:zh-CN   ICTime 时间计算
 // @namespace    http://tampermonkey.net/
-// @version      1.0.56
+// @version      1.0.61
 // @description  Show item time cost and related helper info in Milky Way Idle.
 // @description:en  Show item time cost and related helper info in Milky Way Idle.
 // @description:zh-CN  在 Milky Way Idle 中显示物品时间成本及相关辅助信息。
@@ -1199,7 +1199,7 @@
         return;
     }
 
-    window.__ICTIME_VERSION__ = "1.0.56";
+    window.__ICTIME_VERSION__ = "1.0.61";
     const previousController = window.__ICTIME_CONTROLLER__;
     if (previousController && typeof previousController.shutdown === "function") {
         previousController.shutdown();
@@ -1282,13 +1282,27 @@
     ]);
     const PROCESSING_SOURCE_ITEM_MAP = new Map(Array.from(PROCESSABLE_ITEM_MAP, ([source, product]) => [product, source]));
 
-    // Companion drops and their processed forms are listed for information only.
-    // Only the target's own processed form offsets its gathering cost.
-    const SPECIAL_GATHERING_BYPRODUCTS = {
-        "/items/eternal_milk": "/items/holy_milk",
-        "/items/ancient_log": "/items/arcane_log",
-        "/items/ethereal_fiber": "/items/radiant_fiber",
-    };
+    const NEW_GATHERING_RARE_DROP_ITEM_HRIDS = new Set([
+        "/items/eternal_milk",
+        "/items/ancient_log",
+        "/items/ethereal_fiber",
+    ]);
+    const OVERFLOW_ZERO_TIME_ITEM_SETTINGS = [
+        { itemHrid: "/items/holy_milk", settingKey: "holyMilkOverflow" },
+        { itemHrid: "/items/arcane_log", settingKey: "arcaneLogOverflow" },
+        { itemHrid: "/items/radiant_fiber", settingKey: "radiantFiberOverflow" },
+    ];
+    const OVERFLOW_ZERO_TIME_SETTING_BY_ITEM_HRID = Object.fromEntries(
+        OVERFLOW_ZERO_TIME_ITEM_SETTINGS.map(({ itemHrid, settingKey }) => [itemHrid, settingKey])
+    );
+    const PROCESSED_BYPRODUCT_CREDIT_SETTINGS = [
+        { itemHrid: "/items/eternal_milk", byproductItemHrid: "/items/holy_cheese", settingKey: "eternalMilkProcessedByproductCredit" },
+        { itemHrid: "/items/ancient_log", byproductItemHrid: "/items/arcane_lumber", settingKey: "ancientLogProcessedByproductCredit" },
+        { itemHrid: "/items/ethereal_fiber", byproductItemHrid: "/items/radiant_fabric", settingKey: "etherealFiberProcessedByproductCredit" },
+    ];
+    const PROCESSED_BYPRODUCT_CREDIT_BY_ITEM_HRID = Object.fromEntries(
+        PROCESSED_BYPRODUCT_CREDIT_SETTINGS.map((entry) => [entry.itemHrid, entry])
+    );
     const COVERED_GATHERING_ACTION_HRIDS = new Set([
         "/actions/milking/eternal_holy_cow",
         "/actions/woodcutting/ancient_arcane_tree",
@@ -1704,12 +1718,13 @@
         itemTargetRelationCache: new Map(),
         recipeDependencyCache: new Map(),
         teaBuffCache: new Map(),
+        teaTrial: null,
         calculationRequestCache: new Map(),
         calculationScopeDepth: 0,
         calculationRevision: 0,
         labyrinthRefinementInfoCache: undefined,
         computingLabyrinthRefinementInfo: false,
-        computingGemTransmuteTimePlans: false,
+        gemSolveActions: null,
         assumedMaterialSeconds: null,
         combatMaterialTransmuteIndex: null,
         computingCombatMaterialTimes: new Set(),
@@ -1768,6 +1783,12 @@
         radiantFabricThreadSource: false,
         newGatheringRareScrollCoverage: true,
         newGatheringTaskCoverage: true,
+        holyMilkOverflow: false,
+        arcaneLogOverflow: false,
+        radiantFiberOverflow: false,
+        eternalMilkProcessedByproductCredit: false,
+        ancientLogProcessedByproductCredit: false,
+        etherealFiberProcessedByproductCredit: false,
 
         detailPanelScalePercent: 100,
         timeCalculatorSettingsOpen: false,
@@ -3638,7 +3659,11 @@
         return 1 + base + bonus * getEnhancementBonusMultiplier(pouch.enhancementLevel || 0);
     }
 
-    function getTeaBuffs(actionTypeHrid, excludedTeaHrid = "", selection = null) {
+    function getTeaBuffs(actionTypeHrid, excludedTeaHrid = "", selection = null, actionHrid = "") {
+        if (actionHrid) state.gemSolveActions?.add(actionHrid);
+        if (actionHrid && state.teaTrial?.actionHrid === actionHrid && !selection && !excludedTeaHrid) {
+            return state.teaTrial.buffs;
+        }
         const useCache = !excludedTeaHrid && !selection;
         const cached = useCache && state.teaBuffCache.get(actionTypeHrid);
         if (cached) return cached;
@@ -3745,9 +3770,8 @@
 
     function getActionSummary(action, excludedTeaHrid = "", teaSelection = null) {
         const cacheKey = excludedTeaHrid || teaSelection ? "" : action?.hrid || "";
-        if (cacheKey && state.actionSummaryCache.has(cacheKey)) {
-            return state.actionSummaryCache.get(cacheKey);
-        }
+        const cached = cacheKey && state.actionSummaryCache.get(cacheKey);
+        if (cached) return cached;
         const skillId = action.type.replace("/action_types/", "");
         // Temporary scroll buffs change the action summary, but not its equipped stats.
         const loadoutBonuses = state.actionLoadoutBonusScope;
@@ -3759,7 +3783,7 @@
         const { totals, talismanBuffs } = bonuses;
         const { rareScrollFraction, taskSpeedFraction } = getNewGatheringCoverage(action, totals);
         const globalBuffs = getGlobalActionBuffs(action.type, talismanBuffs);
-        const teaBuffs = getTeaBuffs(action.type, excludedTeaHrid, teaSelection);
+        const teaBuffs = getTeaBuffs(action.type, excludedTeaHrid, teaSelection, action.hrid);
         const actionSpeedFraction =
             Number(totals[`${skillId}Speed`] || 0) +
             Number(totals.skillingSpeed || 0) +
@@ -3985,96 +4009,18 @@
         };
     }
 
-    function getCountExpectationAtScaledValue(scaledCount, processingChance) {
-        const safeScaledCount = Math.max(0, Number(scaledCount || 0));
-        if (!safeScaledCount) {
-            return {
-                totalExpectedCount: 0,
-                baseItemExpectedCount: 0,
-                processedItemExpectedCount: 0,
-            };
-        }
-
-        const lowerCount = Math.floor(safeScaledCount);
-        const upperCount = Math.ceil(safeScaledCount);
-        const upperProbability = safeScaledCount - lowerCount;
-        const lowerProbability = 1 - upperProbability;
-        const processedExpectedCount =
-            processingChance *
-            (lowerProbability * Math.floor(lowerCount / 2) + upperProbability * Math.floor(upperCount / 2));
-        const baseExpectedCount =
-            (1 - processingChance) * safeScaledCount +
-            processingChance * (lowerProbability * (lowerCount % 2) + upperProbability * (upperCount % 2));
-
-        return {
-            totalExpectedCount: safeScaledCount,
-            baseItemExpectedCount: baseExpectedCount,
-            processedItemExpectedCount: processedExpectedCount,
-        };
-    }
-
     function getDropExpectedCounts(drop, quantityMultiplier, processingFraction, abundance = 0) {
-        if (abundance > 0) {
-            const regular = getDropExpectedCounts(drop, quantityMultiplier, processingFraction);
-            const tripled = getDropExpectedCounts(drop, quantityMultiplier * 3, processingFraction);
-            return {
-                totalExpectedCount: regular.totalExpectedCount * (1 - abundance) + tripled.totalExpectedCount * abundance,
-                baseItemExpectedCount: regular.baseItemExpectedCount * (1 - abundance) + tripled.baseItemExpectedCount * abundance,
-                processedItemExpectedCount: regular.processedItemExpectedCount * (1 - abundance) + tripled.processedItemExpectedCount * abundance,
-            };
-        }
-        const dropRate = clamp01(Number(drop?.dropRate || 0));
+        // Only regular drops enter this calculation. Abundance triples them before processing.
         const minCount = Math.max(0, Number(drop?.minCount || 0));
         const maxCount = Math.max(minCount, Number(drop?.maxCount || 0));
-        const processingChance = clamp01(Number(processingFraction || 0));
-
-        if (!dropRate || !maxCount || !quantityMultiplier) {
-            return {
-                totalExpectedCount: 0,
-                baseItemExpectedCount: 0,
-                processedItemExpectedCount: 0,
-            };
-        }
-
-        const scaledMinCount = minCount * quantityMultiplier;
-        const scaledMaxCount = maxCount * quantityMultiplier;
-        if (scaledMaxCount <= scaledMinCount) {
-            const pointExpectation = getCountExpectationAtScaledValue(scaledMinCount, processingChance);
-            return {
-                totalExpectedCount: pointExpectation.totalExpectedCount * dropRate,
-                baseItemExpectedCount: pointExpectation.baseItemExpectedCount * dropRate,
-                processedItemExpectedCount: pointExpectation.processedItemExpectedCount * dropRate,
-            };
-        }
-
-        let totalExpectedCount = 0;
-        let baseItemExpectedCount = 0;
-        let processedItemExpectedCount = 0;
-        const intervalWidth = scaledMaxCount - scaledMinCount;
-        const startSegment = Math.floor(scaledMinCount);
-        const endSegment = Math.ceil(scaledMaxCount);
-
-        for (let segment = startSegment; segment < endSegment; segment += 1) {
-            const segmentStart = Math.max(scaledMinCount, segment);
-            const segmentEnd = Math.min(scaledMaxCount, segment + 1);
-            const segmentWidth = segmentEnd - segmentStart;
-            if (segmentWidth <= 0) {
-                continue;
-            }
-
-            // Within a unit interval, expected outputs are linear in x, so the midpoint average is exact.
-            const midpoint = segmentStart + segmentWidth / 2;
-            const segmentExpectation = getCountExpectationAtScaledValue(midpoint, processingChance);
-            const weight = (segmentWidth / intervalWidth) * dropRate;
-            totalExpectedCount += segmentExpectation.totalExpectedCount * weight;
-            baseItemExpectedCount += segmentExpectation.baseItemExpectedCount * weight;
-            processedItemExpectedCount += segmentExpectation.processedItemExpectedCount * weight;
-        }
-
+        const totalExpectedCount = (minCount + maxCount) / 2 * clamp01(Number(drop?.dropRate || 0)) *
+            Math.max(0, Number(quantityMultiplier || 0)) * (1 + 2 * clamp01(abundance));
+        // A lone processed unit is consumed and has a 50% chance to yield a product.
+        const converted = totalExpectedCount * clamp01(Number(processingFraction || 0));
         return {
             totalExpectedCount,
-            baseItemExpectedCount,
-            processedItemExpectedCount,
+            baseItemExpectedCount: totalExpectedCount - converted,
+            processedItemExpectedCount: converted / 2,
         };
     }
 
@@ -4109,6 +4055,13 @@
         return count;
     }
 
+    function isOverflowZeroTimeItem(itemHrid) {
+        const settingKey = OVERFLOW_ZERO_TIME_SETTING_BY_ITEM_HRID[itemHrid];
+        if (!settingKey) return false;
+        loadTimeCalculatorData();
+        return Boolean(state[settingKey]);
+    }
+
     function getAdditionalProcessedOutputFromInputs(action, targetItemHrid, summary) {
         const isProduction = isProductionAction(action);
         if (!isProduction || !targetItemHrid) {
@@ -4117,6 +4070,9 @@
 
         let additionalCount = 0;
         for (const input of getDisplayInputs(action, summary)) {
+            if (isOverflowZeroTimeItem(input.itemHrid)) {
+                continue;
+            }
             const sourceAction = findActionForItem(input.itemHrid);
             if (!sourceAction || sourceAction.hrid === action.hrid) {
                 continue;
@@ -4143,7 +4099,7 @@
     }
 
     function getSpecialGatheringRareCount(action, itemHrid, summary) {
-        if (!SPECIAL_GATHERING_BYPRODUCTS[itemHrid]) return 0;
+        if (!NEW_GATHERING_RARE_DROP_ITEM_HRIDS.has(itemHrid)) return 0;
         let count = 0;
         for (const drop of action.rareDropTable || []) {
             if (drop.itemHrid !== itemHrid) continue;
@@ -4153,14 +4109,51 @@
         return count;
     }
 
-    function getSpecialGatheringByproducts(action, itemHrid, summary) {
-        const baseItemHrid = SPECIAL_GATHERING_BYPRODUCTS[itemHrid];
-        if (!baseItemHrid) return [];
-        return [baseItemHrid, PROCESSABLE_ITEM_MAP.get(baseItemHrid)].map((byproductHrid) => {
-            const count = getDirectDisplayOutputCountPerAction(action, byproductHrid, summary);
-            const effectiveCount = count * (1 + summary.efficiencyFraction);
-            return { itemHrid: byproductHrid, count, effectiveCount };
-        }).filter((byproduct) => byproduct.effectiveCount > 0);
+    function getEnabledProcessedByproductHrid(itemHrid) {
+        const entry = PROCESSED_BYPRODUCT_CREDIT_BY_ITEM_HRID[itemHrid];
+        if (!entry) return "";
+        loadTimeCalculatorData();
+        return state[entry.settingKey] ? entry.byproductItemHrid : "";
+    }
+
+    function getProcessedGatheringByproducts(action, itemHrid, summary) {
+        const byproductHrid = getEnabledProcessedByproductHrid(itemHrid);
+        if (!byproductHrid) return [];
+        const count = getDirectDisplayOutputCountPerAction(action, byproductHrid, summary);
+        const effectiveCount = count * (1 + summary.efficiencyFraction);
+        return effectiveCount > 0 ? [{ itemHrid: byproductHrid, count, effectiveCount }] : [];
+    }
+
+    function getProcessedByproductCreditUnitSeconds(byproductHrid) {
+        if (!byproductHrid) return null;
+        const rawHrid = PROCESSING_SOURCE_ITEM_MAP.get(byproductHrid);
+        const overflowSettingKey = OVERFLOW_ZERO_TIME_SETTING_BY_ITEM_HRID[rawHrid];
+        if (!overflowSettingKey) {
+            return runCalculationRequest(`item:${byproductHrid}`, () => calculateItemSeconds(byproductHrid), byproductHrid);
+        }
+        loadTimeCalculatorData();
+        if (state[overflowSettingKey]) {
+            return runCalculationRequest(`item:${byproductHrid}`, () => calculateItemSeconds(byproductHrid), byproductHrid);
+        }
+        return runCalculationRequest(`processed-byproduct-credit:${byproductHrid}`, () => {
+            const previous = state[overflowSettingKey];
+            state[overflowSettingKey] = true;
+            try {
+                return useIsolatedCalculationCaches(() => calculateItemSeconds(byproductHrid), { isolateRequests: true });
+            } finally {
+                state[overflowSettingKey] = previous;
+            }
+        }, byproductHrid);
+    }
+
+    function getProcessedGatheringByproductCredits(action, itemHrid, summary) {
+        return getProcessedGatheringByproducts(action, itemHrid, summary).flatMap(({ itemHrid: hrid, effectiveCount: count }) => {
+            const unitSeconds = state.teaTrial?.byproductPrices?.has(hrid)
+                ? state.teaTrial.byproductPrices.get(hrid)
+                : getProcessedByproductCreditUnitSeconds(hrid);
+            if (!(unitSeconds > 0) || !Number.isFinite(unitSeconds)) return [];
+            return [{ itemHrid: hrid, count, unitSeconds, totalSeconds: count * unitSeconds, isProcessedByproduct: true }];
+        });
     }
 
     function getEffectiveOutputCountPerAction(action, targetItemHrid, summary) {
@@ -4249,10 +4242,12 @@
             return false;
         }
         // One tea or ingredient is tested against many recipes in the same revision.
-        if (!state.recipeDependencyCache.has(itemHrid)) {
-            state.recipeDependencyCache.set(itemHrid, scanRecipeDependencies(itemHrid));
+        let dependencies = state.recipeDependencyCache.get(itemHrid);
+        if (!dependencies) {
+            dependencies = scanRecipeDependencies(itemHrid);
+            state.recipeDependencyCache.set(itemHrid, dependencies);
         }
-        return state.recipeDependencyCache.get(itemHrid).has(targetItemHrid);
+        return dependencies.has(targetItemHrid);
     }
 
     function scanRecipeDependencies(itemHrid) {
@@ -4276,7 +4271,7 @@
                     pending.push(fixedDecomposeSourceItemHrid);
                 }
                 const decomposeActionTypeHrid = state.actionDetailMap?.["/actions/alchemy/decompose"]?.type || "/action_types/alchemy";
-                const decomposeTeaBuffs = getTeaBuffs(decomposeActionTypeHrid);
+                const decomposeTeaBuffs = getTeaBuffs(decomposeActionTypeHrid, "", null, "/actions/alchemy/decompose");
                 for (const teaItemHrid of decomposeTeaBuffs.activeTeas || []) {
                     if (teaItemHrid && teaItemHrid !== currentItemHrid && !visited.has(teaItemHrid)) {
                         pending.push(teaItemHrid);
@@ -4289,7 +4284,7 @@
                     if (!visited.has(sourceItemHrid)) pending.push(sourceItemHrid);
                 }
                 const decomposeActionTypeHrid = state.actionDetailMap?.["/actions/alchemy/decompose"]?.type || "/action_types/alchemy";
-                const decomposeTeaBuffs = getTeaBuffs(decomposeActionTypeHrid);
+                const decomposeTeaBuffs = getTeaBuffs(decomposeActionTypeHrid, "", null, "/actions/alchemy/decompose");
                 for (const teaItemHrid of decomposeTeaBuffs.activeTeas || []) {
                     if (teaItemHrid && teaItemHrid !== currentItemHrid && !visited.has(teaItemHrid)) {
                         pending.push(teaItemHrid);
@@ -4302,7 +4297,7 @@
                     pending.push(fixedTransmuteRule.sourceItemHrid);
                 }
                 const transmuteActionTypeHrid = state.actionDetailMap?.[fixedTransmuteRule.actionHrid || "/actions/alchemy/transmute"]?.type || "/action_types/alchemy";
-                const transmuteTeaBuffs = getTeaBuffs(transmuteActionTypeHrid);
+                const transmuteTeaBuffs = getTeaBuffs(transmuteActionTypeHrid, "", null, fixedTransmuteRule.actionHrid || "/actions/alchemy/transmute");
                 for (const teaItemHrid of transmuteTeaBuffs.activeTeas || []) {
                     if (teaItemHrid && teaItemHrid !== currentItemHrid && !visited.has(teaItemHrid)) {
                         pending.push(teaItemHrid);
@@ -4321,7 +4316,7 @@
             if (action.upgradeItemHrid && !visited.has(action.upgradeItemHrid)) {
                 pending.push(action.upgradeItemHrid);
             }
-            const teaBuffs = getTeaBuffs(action.type);
+            const teaBuffs = getTeaBuffs(action.type, "", null, action.hrid);
             for (const teaItemHrid of teaBuffs.activeTeas || []) {
                 if (teaItemHrid && teaItemHrid !== currentItemHrid && !visited.has(teaItemHrid)) {
                     pending.push(teaItemHrid);
@@ -4329,10 +4324,6 @@
             }
         }
         return visited;
-    }
-
-    function getItemTargetRelationCacheKey(itemHrid, targetItemHrid) {
-        return `${itemHrid}=>${targetItemHrid}`;
     }
 
     function getFixedSourceDecomposeRelationToTarget(itemHrid, targetItemHrid, sourceItemHrid, stack = new Set(), otherTargetItemHrid = "") {
@@ -4436,28 +4427,31 @@
         if (itemHrid === otherTargetItemHrid) {
             return { baseSeconds: 0, targetSecondsCoefficient: 0, otherTargetSecondsCoefficient: 1 };
         }
+        if (isOverflowZeroTimeItem(itemHrid)) {
+            return { baseSeconds: 0, targetSecondsCoefficient: 0 };
+        }
         const dependsOnTarget = (hrid) => itemDependsOnCurrentRecipe(hrid, targetItemHrid) ||
             (otherTargetItemHrid && itemDependsOnCurrentRecipe(hrid, otherTargetItemHrid));
-        const primaryKey = getItemTargetRelationCacheKey(itemHrid, targetItemHrid);
-        const cacheKey = otherTargetItemHrid ? `${primaryKey}=>${otherTargetItemHrid}` : primaryKey;
-        if (state.itemTargetRelationCache.has(cacheKey)) {
-            return state.itemTargetRelationCache.get(cacheKey);
-        }
+        const targetKey = otherTargetItemHrid ? `${targetItemHrid}=>${otherTargetItemHrid}` : targetItemHrid;
+        let relations = state.itemTargetRelationCache.get(targetKey);
+        if (!relations) state.itemTargetRelationCache.set(targetKey, relations = new Map());
+        const cached = relations.get(itemHrid);
+        if (cached !== undefined) return cached;
         if (!dependsOnTarget(itemHrid)) {
             const directSeconds = calculateItemSeconds(itemHrid, stack);
             if (directSeconds == null || !Number.isFinite(directSeconds) || directSeconds < 0) {
-                state.itemTargetRelationCache.set(cacheKey, null);
+                relations.set(itemHrid, null);
                 return null;
             }
             const directRelation = {
                 baseSeconds: directSeconds,
                 targetSecondsCoefficient: 0,
             };
-            state.itemTargetRelationCache.set(cacheKey, directRelation);
+            relations.set(itemHrid, directRelation);
             return directRelation;
         }
         if (stack.has(itemHrid)) {
-            state.itemTargetRelationCache.set(cacheKey, null);
+            relations.set(itemHrid, null);
             return null;
         }
         if (getGeneralShopPurchaseInfo(itemHrid)) {
@@ -4465,7 +4459,7 @@
                 baseSeconds: 0,
                 targetSecondsCoefficient: 0,
             };
-            state.itemTargetRelationCache.set(cacheKey, shopRelation);
+            relations.set(itemHrid, shopRelation);
             return shopRelation;
         }
         const dungeonMaterialPlan = getDungeonMaterialPlan(itemHrid);
@@ -4474,7 +4468,7 @@
                 baseSeconds: dungeonMaterialPlan.secondsPerItem,
                 targetSecondsCoefficient: 0,
             };
-            state.itemTargetRelationCache.set(cacheKey, dungeonRelation);
+            relations.set(itemHrid, dungeonRelation);
             return dungeonRelation;
         }
         if (FIXED_DECOMPOSE_SOURCE_RULES[itemHrid]) {
@@ -4485,7 +4479,7 @@
                 stack,
                 otherTargetItemHrid
             );
-            state.itemTargetRelationCache.set(cacheKey, fixedDecomposeRelation);
+            relations.set(itemHrid, fixedDecomposeRelation);
             return fixedDecomposeRelation;
         }
         const essenceRule = ESSENCE_DECOMPOSE_RULES[itemHrid];
@@ -4497,14 +4491,14 @@
                 stack,
                 otherTargetItemHrid
             );
-            state.itemTargetRelationCache.set(cacheKey, fixedEssenceRelation);
+            relations.set(itemHrid, fixedEssenceRelation);
             return fixedEssenceRelation;
         }
         if (isTimeCalculatorSupportedItem(itemHrid) ||
             FIXED_TRANSMUTE_SOURCE_RULES[itemHrid] ||
             FIXED_ATTACHED_RARE_TOOLTIP_SOURCE_RULES[itemHrid] ||
             ESSENCE_DECOMPOSE_RULES[itemHrid]) {
-            state.itemTargetRelationCache.set(cacheKey, null);
+            relations.set(itemHrid, null);
             return null;
         }
 
@@ -4514,14 +4508,14 @@
                 baseSeconds: 0,
                 targetSecondsCoefficient: 0,
             };
-            state.itemTargetRelationCache.set(cacheKey, emptyRelation);
+            relations.set(itemHrid, emptyRelation);
             return emptyRelation;
         }
 
         const summary = getActionSummary(action);
         const outputCount = getEffectiveOutputCountPerAction(action, itemHrid, summary);
         if (!outputCount || !Number.isFinite(outputCount)) {
-            state.itemTargetRelationCache.set(cacheKey, null);
+            relations.set(itemHrid, null);
             return null;
         }
 
@@ -4550,7 +4544,7 @@
                     }
                 }
                 if (!inputRelation) {
-                    state.itemTargetRelationCache.set(cacheKey, null);
+                    relations.set(itemHrid, null);
                     return null;
                 }
                 baseSecondsPerAction += Number(input.count || 0) * Number(inputRelation.baseSeconds || 0);
@@ -4582,7 +4576,7 @@
                     if (isRecursiveDependencyFailureReason(getDependencyFailureReason(teaItemHrid))) {
                         continue;
                     }
-                    state.itemTargetRelationCache.set(cacheKey, null);
+                    relations.set(itemHrid, null);
                     return null;
                 }
                 baseSecondsPerAction += teaPerAction * teaSeconds;
@@ -4590,7 +4584,7 @@
 
             const denominator = outputCount - selfTeaCoefficient;
             if (!Number.isFinite(denominator) || denominator <= 0) {
-                state.itemTargetRelationCache.set(cacheKey, null);
+                relations.set(itemHrid, null);
                 return null;
             }
 
@@ -4599,7 +4593,7 @@
                 targetSecondsCoefficient: targetSecondsCoefficientPerAction / denominator,
             };
             if (otherTargetItemHrid) relation.otherTargetSecondsCoefficient = otherTargetSecondsCoefficientPerAction / denominator;
-            state.itemTargetRelationCache.set(cacheKey, relation);
+            relations.set(itemHrid, relation);
             return relation;
         } finally {
             stack.delete(itemHrid);
@@ -4635,7 +4629,7 @@
     function calculateProcessingPair(itemHrid, action, stack) {
         const rawHrid = PROCESSING_SOURCE_ITEM_MAP.get(itemHrid) || itemHrid;
         const processedHrid = PROCESSABLE_ITEM_MAP.get(rawHrid);
-        if (!processedHrid ||
+        if (!processedHrid || isOverflowZeroTimeItem(rawHrid) ||
             FIXED_DECOMPOSE_SOURCE_RULES[processedHrid] || FIXED_TRANSMUTE_SOURCE_RULES[processedHrid] ||
             FIXED_ATTACHED_RARE_TOOLTIP_SOURCE_RULES[processedHrid] || getGeneralShopPurchaseInfo(processedHrid)) return null;
         const otherHrid = itemHrid === rawHrid ? processedHrid : rawHrid;
@@ -4666,10 +4660,12 @@
         // using the net cost of the raw ingredient. Tea costs can depend on either.
         const [rawBase, rawUsesRaw, rawUsesProcessed] = rawCosts.total;
         const [processedBase, processedUsesRaw, processedUsesProcessed] = processedCosts.total;
+        const credits = getProcessedGatheringByproductCredits(rawAction, rawHrid, rawSummary);
+        const creditSeconds = credits.reduce((sum, row) => sum + row.totalSeconds, 0);
         const prices = solveLinearSystem([
             [rawOutput - rawCosts.selfTeaCoefficient - rawUsesRaw, byproductCount - rawUsesProcessed],
             [-processedUsesRaw, processedOutput - processedCosts.selfTeaCoefficient - processedUsesProcessed],
-        ], [rawBase, processedBase]);
+        ], [rawBase - creditSeconds, processedBase]);
         if (!prices || prices.some((price) => !Number.isFinite(price) || price < 0)) return null;
         const [rawSeconds, processedSeconds] = prices;
         const offsetSeconds = byproductCount * processedSeconds;
@@ -4696,7 +4692,7 @@
         state.itemTimeCache.set(`gross-gathering:${rawHrid}`, rawSeconds + offsetSeconds / (rawOutput - rawCosts.selfTeaCoefficient));
         state.processingOffsetsCache.set(rawHrid, [{
             itemHrid: processedHrid, count: byproductCount, unitSeconds: processedSeconds, totalSeconds: offsetSeconds,
-        }]);
+        }, ...credits]);
         return itemHrid === rawHrid ? rawSeconds : processedSeconds;
     }
 
@@ -4736,6 +4732,12 @@
         if (ZERO_TIME_COMBAT_ESSENCE_HRIDS.has(itemHrid)) {
             state.itemFailureReasonCache.delete(itemHrid);
             state.itemTimeCache.set(itemHrid, 0);
+            return 0;
+        }
+        if (isOverflowZeroTimeItem(itemHrid)) {
+            state.itemFailureReasonCache.delete(itemHrid);
+            state.itemTimeCache.set(itemHrid, 0);
+            state.itemTimeCache.set(grossKey, 0);
             return 0;
         }
         if (stack.size === 0 && isMissingDerivedRuntimeState()) {
@@ -4960,10 +4962,16 @@
             const denominator = outputCount - selfTeaCoefficient - dependentTeaCoefficient;
             let result = denominator > 0 ? totalSecondsPerAction / denominator : null;
             if (result != null && canOffsetProcessing) {
+                const credits = getProcessedGatheringByproductCredits(action, itemHrid, summary);
+                if (credits.length) {
+                    const creditSeconds = credits.reduce((sum, row) => sum + row.totalSeconds, 0);
+                    result = Math.max(0, totalSecondsPerAction - creditSeconds) / denominator;
+                }
                 state.itemTimeCache.set(grossKey, result);
                 if (!grossGathering) {
                     const offsets = getProcessingOutputOffsets(itemHrid, action, summary, (outputItemHrid) =>
                         calculateItemSeconds(outputItemHrid, stack));
+                    offsets.push(...credits);
                     state.processingOffsetsCache.set(itemHrid, offsets);
                     const offsetSeconds = offsets.reduce((sum, offset) => sum + offset.totalSeconds, 0);
                     result = Math.max(0, totalSecondsPerAction - offsetSeconds) / denominator;
@@ -5145,13 +5153,16 @@
     }
 
     function getGemTransmuteSolution() {
-        if (state.computingGemTransmuteTimePlans) return null;
+        if (state.gemSolveActions) return null;
         // Scroll quotes isolate recursive item prices. The full gem solve starts
         // its own calculation with fresh prices and can be reused for the same buffs.
         const buffKey = state.temporaryActionBuffKey && !state.assumedMaterialSeconds &&
             state.timeCalculatorLoadedCharacterId === getCurrentCharacterId()
             ? JSON.stringify([state.temporaryActionBuffKey, state.gourmetScrollPermanent,
-                state.newGatheringRareScrollCoverage, state.newGatheringTaskCoverage])
+                state.newGatheringRareScrollCoverage, state.newGatheringTaskCoverage,
+                state.holyMilkOverflow, state.arcaneLogOverflow, state.radiantFiberOverflow,
+                state.eternalMilkProcessedByproductCredit, state.ancientLogProcessedByproductCredit,
+                state.etherealFiberProcessedByproductCredit])
             : "";
         if (buffKey && state.gemTransmuteBuffCache.has(buffKey)) return state.gemTransmuteBuffCache.get(buffKey);
         const revision = state.calculationRevision;
@@ -5183,30 +5194,82 @@
     }
 
     function* iterateGemTransmuteTimePlans() {
+        const warm = state.teaTrial?.gemEstimate;
+        if (warm?.values) {
+            const result = yield* solveGemPriceIterations(warm);
+            if (result.values) return result;
+            // A different recipe route can invalidate the local approximation.
+            warm.inverse = null;
+        }
+        const result = yield* solveGemPriceIterations();
+        if (warm && result.values) warm.values = result.values.map(value => Math.max(0, value));
+        return result;
+    }
+
+    // Broyden's inverse update predicts the next prices for nearby tea combinations.
+    // Only a full recipe pass meeting the usual tolerance can finish a trial.
+    function createGemPriceStep(warm) {
+        const dot = (a, b) => a.reduce((sum, v, i) => sum + v * b[i], 0);
+        const inverse = warm.inverse ??= warm.values.map((_, i) => warm.values.map((_, j) => Number(i === j)));
+        let previousResidual, previousStep;
+        return (prices, next) => {
+            const residual = next.map((v, i) => v - prices[i]);
+            if (previousResidual) {
+                const change = previousResidual.map((v, i) => v - residual[i]);
+                const normSquared = dot(change, change);
+                if (normSquared > 1e-20) {
+                    inverse.forEach((row, i) => {
+                        const scale = (previousStep[i] - dot(row, change)) / normSquared;
+                        change.forEach((v, j) => { row[j] += scale * v; });
+                    });
+                }
+            }
+            previousResidual = residual;
+            previousStep = inverse.map(row => dot(row, residual));
+            return prices.map((v, i) => v + previousStep[i]);
+        };
+    }
+
+    function* solveGemPriceIterations(warm = null) {
+        // Track the actions read by the whole solve, including tea dependencies.
+        // A trial for an unrelated action can safely reuse the converged prices.
+        const actions = new Set();
+        const dependencies = state.teaTrial ? state.recipeDependencyCache : new Map();
+        const summaries = new Map();
         const gemHrids = [...SUNSTONE_EQUIVALENT_GEM_HRIDS, SUNSTONE_HRID];
         const coupledMaterials = [...gemHrids, MIRROR_OF_PROTECTION_HRID, STAR_FRAGMENT_HRID, ENHANCING_ESSENCE_HRID];
-        let assumedValues = coupledMaterials.map(() => 0);
-        for (let iteration = 0; iteration < 32; iteration += 1) {
+        let assumedValues = warm?.values || coupledMaterials.map(() => 0);
+        const predict = warm && createGemPriceStep(warm);
+        for (let iteration = 0; iteration < (warm ? 8 : 32); iteration += 1) {
             // Never leave temporary prices or recursion guards active between frames.
             const previousLabyrinthCalculation = state.computingLabyrinthRefinementInfo;
             const previousAssumptions = state.assumedMaterialSeconds;
+            const previousDependencies = state.recipeDependencyCache;
             let result;
             try {
-                state.computingGemTransmuteTimePlans = true;
+                state.gemSolveActions = actions;
+                state.recipeDependencyCache = dependencies;
                 state.assumedMaterialSeconds = new Map(coupledMaterials.map((hrid, index) => [hrid, assumedValues[index]]));
                 state.computingLabyrinthRefinementInfo = false;
-                result = useIsolatedCalculationCaches(() => solveGemTransmuteTimePlans(gemHrids));
+                result = useIsolatedCalculationCaches(() => {
+                    // Gear and tea stay fixed across passes. Prices and relations change.
+                    state.actionSummaryCache = summaries;
+                    return solveGemTransmuteTimePlans(gemHrids);
+                });
             } finally {
                 state.assumedMaterialSeconds = previousAssumptions;
                 state.computingLabyrinthRefinementInfo = previousLabyrinthCalculation;
-                state.computingGemTransmuteTimePlans = false;
+                state.recipeDependencyCache = previousDependencies;
+                state.gemSolveActions = null;
             }
             if (!result.values) return result;
             const nextValues = result.values.map((value) => Math.max(0, value));
             if (nextValues.every((value, index) => Math.abs(value - assumedValues[index]) <= 1e-9 * Math.max(1, value))) {
-                return result;
+                if (warm) warm.values = nextValues;
+                return { ...result, actions };
             }
-            assumedValues = nextValues;
+            assumedValues = predict ? predict(assumedValues, nextValues) : nextValues;
+            if (predict && assumedValues.some(value => !Number.isFinite(value) || value < 0)) break;
             yield;
         }
         return { failureReason: isZh ? "宝石与配方成本未能收敛" : "Gem and recipe costs did not converge" };
@@ -6473,35 +6536,55 @@
         };
     }
 
-    function getActionSecondsWithTea(itemHrid, action, summary, inputPrices, outputPrices, useDirectOutput, teaSeconds, selfTeaCount) {
-        const grossOutput = useDirectOutput
-            ? getDirectDisplayOutputCountPerAction(action, itemHrid, summary) * (1 + summary.efficiencyFraction)
-            : getEffectiveOutputCountPerAction(action, itemHrid, summary);
-        const outputCount = grossOutput - selfTeaCount;
-        if (!(outputCount > 0)) return null;
-        const inputSeconds = getAdjustedInputs(action, summary).reduce(
-            (total, input) => total + input.count * inputPrices.get(input.itemHrid), 0
-        );
-        const offsets = getProcessingOutputOffsets(itemHrid, action, summary, (hrid) => outputPrices.get(hrid));
-        const offsetSeconds = offsets.reduce((total, offset) => total + offset.totalSeconds, 0);
-        return Math.max(0, summary.seconds + inputSeconds + teaSeconds - offsetSeconds) / outputCount;
+    function createTeaTrialCalculator(itemHrid, action) {
+        const gemEstimate = {};
+        const byproductPrices = new Map();
+        const byproductHrid = getEnabledProcessedByproductHrid(itemHrid);
+        if (byproductHrid) {
+            byproductPrices.set(byproductHrid, getProcessedByproductCreditUnitSeconds(byproductHrid));
+        }
+        return itemHrids => {
+            const buffs = getTeaBuffs(action.type, "", { itemHrids });
+            const previous = state.teaTrial;
+            const dependencies = state.recipeDependencyCache;
+            const gemPrices = state.gemTransmuteBuffCache;
+            try {
+                state.teaTrial = { actionHrid: action.hrid, buffs, byproductPrices, gemEstimate };
+                // Both the dependency graph (including self-brewed tea) and prices
+                // can change. Never publish trial costs to the equipped loadout.
+                state.recipeDependencyCache = new Map();
+                state.gemTransmuteBuffCache = new Map();
+                const gems = state.calculationRequestCache.get("gem-transmute-plans");
+                if (!gemEstimate.values && gems?.result?.values) {
+                    gemEstimate.values = gems.result.values.map(value => Math.max(0, value));
+                }
+                return useIsolatedCalculationCaches(() => {
+                    if (gems?.result?.actions && !gems.result.actions.has(action.hrid)) {
+                        state.calculationRequestCache.set("gem-transmute-plans", gems);
+                    }
+                    return calculateItemSeconds(itemHrid);
+                }, { isolateRequests: true });
+            } finally {
+                state.gemTransmuteBuffCache = gemPrices;
+                state.recipeDependencyCache = dependencies;
+                state.teaTrial = previous;
+            }
+        };
     }
 
-    function getActionTeaBenefits(itemHrid, action, summary, unitSeconds, costs, processingOffsets, useDirectOutput = false) {
-        if (!Number.isFinite(unitSeconds) || !(unitSeconds > 0) || !(summary.seconds > 0)) return [];
-        const inputPrices = new Map(costs.inputs.map((input) => [input.itemHrid, input.secondsPerItem]));
-        const outputPrices = new Map(processingOffsets.map((offset) => [offset.itemHrid, offset.unitSeconds]));
-        return [...new Set(summary.teaBuffs.activeTeas)].flatMap((teaItemHrid) => {
-            const withoutTea = getActionSummary(action, teaItemHrid);
-            const actionTimeRatio = withoutTea.seconds / summary.seconds;
-            const selfTeaCount = teaItemHrid === itemHrid ? 0 : costs.selfTeaCoefficient * actionTimeRatio;
-            const remainingTeaSeconds = costs.teas.reduce(
-                (total, tea) => total + (tea.itemHrid === teaItemHrid ? 0 : tea.totalSeconds), 0
-            ) * actionTimeRatio;
-            const seconds = getActionSecondsWithTea(
-                itemHrid, action, withoutTea, inputPrices, outputPrices, useDirectOutput, remainingTeaSeconds, selfTeaCount
-            );
-            return Number.isFinite(seconds) ? [{ itemHrid: teaItemHrid, savedSeconds: seconds - unitSeconds }] : [];
+    function getActionTeaBenefits(itemHrid, action, unitSeconds, teas) {
+        if (!action || !Number.isFinite(unitSeconds) || unitSeconds <= 0) return [];
+        const active = getActionSummary(action).teaBuffs.activeTeas;
+        if (!active.length) return [];
+        const estimate = createTeaTrialCalculator(itemHrid, action);
+        return [...new Set(active)].map(teaHrid => {
+            const withoutTea = estimate(active.filter(hrid => hrid !== teaHrid));
+            const costs = teas.filter(tea => tea.itemHrid === teaHrid);
+            return {
+                itemHrid: teaHrid,
+                totalSeconds: costs.length ? costs.reduce((sum, tea) => sum + tea.totalSeconds, 0) : null,
+                savedSeconds: Number.isFinite(withoutTea) ? withoutTea - unitSeconds : null,
+            };
         });
     }
 
@@ -6535,7 +6618,6 @@
         const remainingProcessedOutputCount = inputProcessedOutputCount - creditedOutputCount;
         const additionalProcessedOutputCount = Math.abs(remainingProcessedOutputCount) < 1e-9 ? 0 : remainingProcessedOutputCount;
         const processing = getProcessingProductDetail(action, itemHrid, summary);
-        const byproducts = getSpecialGatheringByproducts(action, itemHrid, summary);
         const rareCount = getSpecialGatheringRareCount(action, itemHrid, summary);
         const displayOutputCount = directOutputCount + additionalProcessedOutputCount + rareCount;
         const effectiveOutputCount = displayOutputCount * efficiencyMultiplier;
@@ -6553,8 +6635,8 @@
             const effectiveCount = processing.expectedCount * (1 + summary.efficiencyFraction);
             outputs.push({ itemHrid: processing.itemHrid, label: isZh ? "加工产出" : "Processed output", count: processing.expectedCount, effectiveCount });
         }
-        for (const byproduct of byproducts) {
-            outputs.push({ ...byproduct, label: isZh ? "副产物" : "Byproduct" });
+        for (const byproduct of getProcessedGatheringByproducts(action, itemHrid, summary)) {
+            outputs.push({ ...byproduct, label: isZh ? "加工副产物" : "Processed byproduct" });
         }
         return {
             kind: "action",
@@ -6575,9 +6657,7 @@
             quantityFraction: Number(summary.gatheringQuantityFraction || 0),
             inputs,
             teas: costs.teas,
-            teaBenefits: getActionTeaBenefits(itemHrid, action, summary, unitSeconds, costs, processingOffsets, useDirectOutput),
-            teaComparisonInputs: inputs === costs.inputs ? undefined : costs.inputs,
-            teaUseDirectOutput: useDirectOutput,
+            teaBenefits: getActionTeaBenefits(itemHrid, action, unitSeconds, costs.teas),
             outputs,
             rareCount,
             inputSecondsTotal,
@@ -6588,133 +6668,58 @@
         };
     }
 
-    function getAlchemySecondsWithTea(breakdown, summary, teaSeconds) {
-        if (!(breakdown.successChance > 0)) return null;
-        const sourceHrid = breakdown.sourceItemHrid;
-        const isTransmute = breakdown.alchemyMode === "transmute";
-        const catalystHrid = breakdown.catalystItemHrid;
-        const catalystBonus = isTransmute
-            ? getAlchemyTransmuteCatalystSuccessBonus(catalystHrid, breakdown.catalystSuccessBonus)
-            : 0;
-        const success = isTransmute
-            ? clamp01(getAlchemyTransmuteSuccessChance(sourceHrid, summary) + catalystBonus)
-            : clamp01(getAlchemyDecomposeSuccessChance(sourceHrid, summary) * (catalystHrid ? 1.25 : 1));
-        const efficiencyRatio = (1 + getAlchemyDecomposeEfficiencyFraction(sourceHrid, summary)) /
-            (1 + breakdown.efficiencyFraction);
-        const successfulOutputRatio = efficiencyRatio * success / breakdown.successChance;
-        const attachedOutput = breakdown.attachedRareOutput;
-        const outputCount = attachedOutput
-            ? (attachedOutput.direct - attachedOutput.fromOtherOutputs) * successfulOutputRatio +
-                attachedOutput.fromInput * efficiencyRatio
-            : breakdown.expectedOutputCount * successfulOutputRatio;
-
-        // Keep the route and its item prices fixed while changing this action's teas.
-        const cost = summary.seconds + teaSeconds + breakdown.sourceTotalSeconds * efficiencyRatio;
-        const catalystTime = (breakdown.catalyst?.totalSeconds ?? 0) * successfulOutputRatio;
-        const returnedTime = breakdown.offsetSecondsTotal * successfulOutputRatio;
-        return outputCount > 0 ? Math.max(0, cost + catalystTime - returnedTime) / outputCount : null;
-    }
-
-    function getAlchemyTeaBenefits(plan, breakdown) {
-        if (!plan.action || !(breakdown.actionSeconds > 0) || !(breakdown.successChance > 0)) return [];
-        const summary = getActionSummary(plan.action);
-        const prices = new Map();
-        for (const tea of breakdown.teas) {
-            prices.set(tea.itemHrid, (prices.get(tea.itemHrid) ?? 0) + tea.totalSeconds);
-        }
-        return [...new Set(summary.teaBuffs.activeTeas)].map((itemHrid) => {
-            const withoutTea = getActionSummary(plan.action, itemHrid);
-            const teaCost = prices.get(itemHrid);
-            const teaTime = (breakdown.teaSecondsTotal - (teaCost ?? 0)) * withoutTea.seconds / breakdown.actionSeconds;
-            const unitSeconds = getAlchemySecondsWithTea(breakdown, withoutTea, teaTime);
-            return {
-                itemHrid,
-                totalSeconds: teaCost ?? null,
-                savedSeconds: Number.isFinite(unitSeconds) ? unitSeconds - breakdown.unitSeconds : null,
-            };
+    function getItemTeaRecommendation(itemHrid, breakdown) {
+        return runCalculationRequest(`tea-recommendation:${itemHrid}`, () => {
+            const trials = iterateTeaRecommendations(itemHrid, breakdown);
+            let step;
+            do { step = trials.next(); } while (!step.done);
+            return step.value;
         });
     }
 
-    function getItemTeaRecommendation(itemHrid, breakdown) {
+    function* iterateTeaRecommendations(itemHrid, breakdown) {
         if (!["action", "alchemy"].includes(breakdown?.kind) || !(breakdown.unitSeconds > 0)) return null;
-        if (!state.calculationScopeDepth) {
-            return runCalculationRequest(`tea-recommendation:${itemHrid}`, () => getItemTeaRecommendation(itemHrid, breakdown));
-        }
         const action = state.actionDetailMap?.[breakdown.actionHrid];
-        if (!action) return null;
-        const summary = getActionSummary(action);
-        const active = summary.teaBuffs.activeTeas;
-        const teaUnitsPerAction = summary.seconds / Math.max(summary.teaBuffs.durationSeconds || 300, 1);
-        if (!(teaUnitsPerAction > 0)) return null;
-        const isAlchemy = breakdown.kind === "alchemy";
-        const currentPrices = new Map(breakdown.teas.map((row) => [row.itemHrid, row.totalSeconds / teaUnitsPerAction]));
-        const selfTea = isAlchemy ? "" : itemHrid;
-        if (active.some((hrid) => hrid !== selfTea && !currentPrices.has(hrid))) return null;
-
-        const stack = new Set([itemHrid]);
+        if (!action || action.type === ENHANCING_ACTION_TYPE) return null;
+        const current = breakdown.unitSeconds;
+        const active = getActionSummary(action).teaBuffs.activeTeas;
+        const estimate = createTeaTrialCalculator(itemHrid, action);
         const skillLevelBuff = `/buff_types/${action.type.split("/").pop()}_level`;
         const candidates = [];
         for (const [hrid, item] of Object.entries(state.itemDetailMap)) {
             const drink = item.consumableDetail;
             if (item.categoryHrid !== "/item_categories/drink" || !drink?.usableInActionTypeMap?.[action.type] || !drink.buffs?.length) continue;
-            let price = hrid === selfTea ? 0 : currentPrices.get(hrid);
-            if (price == null) {
-                if (itemDependsOnCurrentRecipe(hrid, itemHrid)) {
-                    const relation = getDependentTeaTimeRelation(hrid, itemHrid, stack);
-                    if (relation) price = relation.baseSeconds + relation.targetSecondsCoefficient * breakdown.unitSeconds;
-                } else {
-                    price = calculateItemSeconds(hrid, stack);
-                }
-            }
-            if (!Number.isFinite(price) || price < 0) continue;
-            const groups = new Set(drink.buffs.map((buff) => buff.uniqueHrid).filter(Boolean));
-            if (drink.buffs.some((buff) => buff.typeHrid === skillLevelBuff)) groups.add("professional-tea");
-            candidates.push({ hrid, price, groups });
+            const groups = new Set(drink.buffs.map(buff => buff.uniqueHrid).filter(Boolean));
+            if (drink.buffs.some(buff => buff.typeHrid === skillLevelBuff)) groups.add("professional-tea");
+            candidates.push({ hrid, groups });
         }
-        if (!candidates.length) return null;
-
-        const inputs = breakdown.teaComparisonInputs || breakdown.inputs || [];
-        const inputPrices = new Map(inputs.map((input) => [input.itemHrid, input.secondsPerItem]));
-        const outputPrices = new Map((breakdown.processingOffsets || []).map((offset) => [offset.itemHrid, offset.unitSeconds]));
-        const processedHrid = PROCESSABLE_ITEM_MAP.get(itemHrid);
-        if (!isAlchemy && processedHrid && !outputPrices.has(processedHrid) &&
-            candidates.some(({ hrid }) => state.itemDetailMap[hrid].consumableDetail.buffs.some((buff) => buff.typeHrid === "/buff_types/processing"))) {
-            const seconds = calculateItemSeconds(processedHrid);
-            if (Number.isFinite(seconds) && seconds > 0) outputPrices.set(processedHrid, seconds);
-        }
-        const estimate = (trial, teaCost, containsSelfTea) => isAlchemy
-            ? getAlchemySecondsWithTea(breakdown, trial, teaCost)
-            : getActionSecondsWithTea(itemHrid, action, trial, inputPrices, outputPrices, breakdown.teaUseDirectOutput,
-                teaCost, containsSelfTea ? trial.seconds / Math.max(trial.teaBuffs.durationSeconds || 300, 1) : 0);
-        const tolerance = 1e-8 * Math.max(1, breakdown.unitSeconds);
-        const current = estimate(summary, breakdown.teaSecondsTotal, active.includes(selfTea));
-        if (!Number.isFinite(current) || Math.abs(current - breakdown.unitSeconds) > tolerance) return null;
 
         let best = null;
-        const selection = { ...summary.teaBuffs, itemHrids: [] };
+        const tolerance = 1e-8 * Math.max(1, current);
+        const selected = [];
         const usedGroups = new Set();
-        function search(start, price) {
-            const remaining = 3 - selection.itemHrids.length;
+        function* search(start) {
+            const remaining = 3 - selected.length;
             if (!remaining) {
-                const trial = getActionSummary(action, "", selection);
-                const cost = price * (trial.seconds / Math.max(trial.teaBuffs.durationSeconds || 300, 1));
-                const seconds = estimate(trial, cost, selection.itemHrids.includes(selfTea));
-                if (Number.isFinite(seconds) && seconds < (best?.unitSeconds ?? current) - tolerance) {
-                    best = { itemHrids: [...selection.itemHrids], unitSeconds: seconds };
+                if (active.length === 3 && selected.every(hrid => active.includes(hrid))) return;
+                const seconds = estimate(selected);
+                if (Number.isFinite(seconds) && seconds >= 0 && seconds < (best?.unitSeconds ?? current) - tolerance) {
+                    best = { itemHrids: [...selected], unitSeconds: seconds };
                 }
+                yield;
                 return;
             }
             for (let index = start; index <= candidates.length - remaining; index += 1) {
-                const { hrid, price: candidatePrice, groups } = candidates[index];
-                if ([...groups].some((group) => usedGroups.has(group))) continue;
+                const { hrid, groups } = candidates[index];
+                if ([...groups].some(group => usedGroups.has(group))) continue;
                 for (const group of groups) usedGroups.add(group);
-                selection.itemHrids.push(hrid);
-                search(index + 1, price + candidatePrice);
-                selection.itemHrids.pop();
+                selected.push(hrid);
+                yield* search(index + 1);
+                selected.pop();
                 for (const group of groups) usedGroups.delete(group);
             }
         }
-        search(0, 0);
+        yield* search(0);
         return best ? { ...best, currentSeconds: current, savedSeconds: current - best.unitSeconds } : null;
     }
 
@@ -6774,13 +6779,16 @@
                 fromOtherOutputs: plan.knownOutputAttachedTargetExpectedCount,
             } : null,
         };
-        if (includeTeaBenefits) breakdown.teaBenefits = getAlchemyTeaBenefits(plan, breakdown);
+        if (includeTeaBenefits) breakdown.teaBenefits = getActionTeaBenefits(itemHrid, plan.action, breakdown.unitSeconds, breakdown.teas);
         return breakdown;
     }
 
     function getStructuredTooltipBreakdown(itemHrid) {
         if (!state.calculationScopeDepth) {
             return runCalculationRequest(`breakdown:${itemHrid}`, () => getStructuredTooltipBreakdown(itemHrid));
+        }
+        if (isOverflowZeroTimeItem(itemHrid)) {
+            return { kind: "overflow_zero", itemHrid, unitSeconds: 0 };
         }
         if (CRATE_MIRROR_SOURCE_HRIDS.has(itemHrid)) return getCrateMirrorPlan(itemHrid);
         if (itemHrid === STAR_FRAGMENT_HRID) return getStarFragmentTimePlan();
@@ -7818,6 +7826,9 @@
         }
         if (ZERO_TIME_COMBAT_ESSENCE_HRIDS.has(itemHrid)) {
             return isZh ? "战斗精华耗时按 0 计算" : "Combat essence time is treated as zero";
+        }
+        if (isOverflowZeroTimeItem(itemHrid)) {
+            return isZh ? "已在设置中勾选溢出，耗时按 0 计算" : "Marked as overflow in settings; time is treated as zero";
         }
         const timeCalculatorEntry = getConfiguredTimeCalculatorEntry(itemHrid);
         if (timeCalculatorEntry) {
@@ -10229,6 +10240,12 @@
         state.radiantFabricThreadSource = false;
         state.newGatheringRareScrollCoverage = true;
         state.newGatheringTaskCoverage = true;
+        state.holyMilkOverflow = false;
+        state.arcaneLogOverflow = false;
+        state.radiantFiberOverflow = false;
+        state.eternalMilkProcessedByproductCredit = false;
+        state.ancientLogProcessedByproductCredit = false;
+        state.etherealFiberProcessedByproductCredit = false;
 
         state.detailPanelScalePercent = 100;
         state.timeCalculatorEssenceSourceItemHrids = { ...TIME_CALCULATOR_DEFAULT_ESSENCE_SOURCE_ITEM_HRIDS };
@@ -10245,6 +10262,12 @@
             state.radiantFabricThreadSource = parsed?.radiantFabricThreadSource === true;
             state.newGatheringRareScrollCoverage = parsed?.newGatheringRareScrollCoverage !== false;
             state.newGatheringTaskCoverage = parsed?.newGatheringTaskCoverage !== false;
+            state.holyMilkOverflow = parsed?.holyMilkOverflow === true;
+            state.arcaneLogOverflow = parsed?.arcaneLogOverflow === true;
+            state.radiantFiberOverflow = parsed?.radiantFiberOverflow === true;
+            state.eternalMilkProcessedByproductCredit = parsed?.eternalMilkProcessedByproductCredit === true;
+            state.ancientLogProcessedByproductCredit = parsed?.ancientLogProcessedByproductCredit === true;
+            state.etherealFiberProcessedByproductCredit = parsed?.etherealFiberProcessedByproductCredit === true;
             state.detailPanelScalePercent = normalizeDetailPanelScalePercent(parsed?.detailPanelScalePercent);
             const parsedEssenceSources = parsed?.essenceSources && typeof parsed.essenceSources === "object"
                 ? parsed.essenceSources
@@ -10389,6 +10412,12 @@
             radiantFabricThreadSource: state.radiantFabricThreadSource,
             newGatheringRareScrollCoverage: state.newGatheringRareScrollCoverage,
             newGatheringTaskCoverage: state.newGatheringTaskCoverage,
+            holyMilkOverflow: Boolean(state.holyMilkOverflow),
+            arcaneLogOverflow: Boolean(state.arcaneLogOverflow),
+            radiantFiberOverflow: Boolean(state.radiantFiberOverflow),
+            eternalMilkProcessedByproductCredit: Boolean(state.eternalMilkProcessedByproductCredit),
+            ancientLogProcessedByproductCredit: Boolean(state.ancientLogProcessedByproductCredit),
+            etherealFiberProcessedByproductCredit: Boolean(state.etherealFiberProcessedByproductCredit),
 
             detailPanelScalePercent: normalizeDetailPanelScalePercent(state.detailPanelScalePercent),
             essenceSources: {
@@ -12378,28 +12407,71 @@
         gourmetPermanentRow.append(gourmetPermanentInput, gourmetPermanentText);
         bonusGroup.appendChild(gourmetPermanentRow);
 
-        for (const [setting, labelText] of [
-            ["radiantFabricThreadSource", isZh ? "专精之线按光辉袍服计算" : "Calculate Thread of Expertise time using Radiant Robe Top"],
-            ["newGatheringRareScrollCoverage", isZh ? "稀有卷轴常驻：永恒神圣奶牛、远古奥秘树、蜃景星云" : "Keep Rare Find Scroll active for Eternal Holy Cow, Ancient Arcane Tree and Mirage Nebula"],
-            ["newGatheringTaskCoverage", isZh ? "任务覆盖：永恒神圣奶牛、远古奥秘树、蜃景星云" : "Apply task bonuses to Eternal Holy Cow, Ancient Arcane Tree and Mirage Nebula"],
+        const applyBooleanSetting = (setting, checked) => {
+            state[setting] = checked;
+            saveTimeCalculatorData();
+            if (isTestServer) clearCaches();
+            queueTimeCalculatorSummaryRefresh();
+            hideIctimeDetailPanel();
+            refreshOpenTooltips();
+            updateBattleLootTimePanels();
+            renderAlchemyTransmuteInference();
+        };
+
+        for (const [group, setting, labelText] of [
+            [materialGroup, "radiantFabricThreadSource", isZh ? "专精之线按光辉袍服计算" : "Calculate Thread of Expertise time using Radiant Robe Top"],
+            [bonusGroup, "newGatheringRareScrollCoverage", isZh ? "稀有卷轴常驻：永恒神圣奶牛、远古奥秘树、蜃景星云" : "Keep Rare Find Scroll active for Eternal Holy Cow, Ancient Arcane Tree and Mirage Nebula"],
+            [bonusGroup, "newGatheringTaskCoverage", isZh ? "任务覆盖：永恒神圣奶牛、远古奥秘树、蜃景星云" : "Apply task bonuses to Eternal Holy Cow, Ancient Arcane Tree and Mirage Nebula"],
         ]) {
             const row = document.createElement("label");
             row.style.cssText = "display:flex;align-items:center;gap:6px;cursor:pointer;font-size:.82rem";
             const input = document.createElement("input");
             input.type = "checkbox";
             input.checked = state[setting];
-            input.addEventListener("change", () => {
-                state[setting] = input.checked;
-                saveTimeCalculatorData();
-                queueTimeCalculatorSummaryRefresh();
-                hideIctimeDetailPanel();
-                refreshOpenTooltips();
-                updateBattleLootTimePanels();
-                renderAlchemyTransmuteInference();
-            });
+            input.addEventListener("change", () => applyBooleanSetting(setting, input.checked));
             row.append(input, labelText);
-            const group = setting === "radiantFabricThreadSource" ? materialGroup : bonusGroup;
             group.appendChild(row);
+        }
+
+        for (const [rowTitle, rowHint, items] of [
+            [
+                isZh ? "溢出按0" : "Overflow 0s",
+                isZh ? "勾选后对应材料耗时按 0 计算" : "Selected materials are calculated as 0 time",
+                [
+                    ["holyMilkOverflow", isZh ? "神圣牛奶" : "Holy Milk", isZh ? "勾选后神圣牛奶耗时按 0 计算" : "Treat Holy Milk time as 0"],
+                    ["arcaneLogOverflow", isZh ? "神秘原木" : "Arcane Log", isZh ? "勾选后神秘原木耗时按 0 计算" : "Treat Arcane Log time as 0"],
+                    ["radiantFiberOverflow", isZh ? "光辉纤维" : "Radiant Fiber", isZh ? "勾选后光辉纤维耗时按 0 计算" : "Treat Radiant Fiber time as 0"],
+                ],
+            ],
+            [
+                isZh ? "副产物加工抵扣" : "Byproduct",
+                isZh ? "勾选后加工出的副产物（神圣奶酪/神秘木板/光辉布料）耗时可抵扣，默认按对应原料溢出为 0 计算" : "Credit processed companion byproducts (Holy Cheese / Arcane Lumber / Radiant Fabric), priced with base material time = 0",
+                [
+                    ["eternalMilkProcessedByproductCredit", isZh ? "永恒牛奶" : "Eternal Milk", isZh ? "勾选后加工出的神圣奶酪耗时可抵扣永恒牛奶耗时（神圣牛奶按溢出 0 计算）" : "Credit processed Holy Cheese time (Holy Milk treated as 0)"],
+                    ["ancientLogProcessedByproductCredit", isZh ? "远古原木" : "Ancient Log", isZh ? "勾选后加工出的神秘木板耗时可抵扣远古原木耗时（神秘原木按溢出 0 计算）" : "Credit processed Arcane Lumber time (Arcane Log treated as 0)"],
+                    ["etherealFiberProcessedByproductCredit", isZh ? "空灵纤维" : "Ethereal Fiber", isZh ? "勾选后加工出的光辉布料耗时可抵扣空灵纤维耗时（光辉纤维按溢出 0 计算）" : "Credit processed Radiant Fabric time (Radiant Fiber treated as 0)"],
+                ],
+            ],
+        ]) {
+            const row = document.createElement("div");
+            row.style.cssText = "display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap;font-size:.82rem";
+            const prefix = document.createElement("span");
+            prefix.textContent = rowTitle;
+            prefix.title = rowHint;
+            prefix.style.cssText = `color:#bdc5d8;white-space:nowrap;min-width:${isZh ? "7.25em" : "74px"}`;
+            row.appendChild(prefix);
+            for (const [setting, labelText, itemHint] of items) {
+                const label = document.createElement("label");
+                label.title = itemHint;
+                label.style.cssText = "display:inline-flex;align-items:center;gap:4px;cursor:pointer;white-space:nowrap";
+                const input = document.createElement("input");
+                input.type = "checkbox";
+                input.checked = state[setting];
+                input.addEventListener("change", () => applyBooleanSetting(setting, input.checked));
+                label.append(input, labelText);
+                row.appendChild(label);
+            }
+            materialGroup.appendChild(row);
         }
 
         const panelScaleRow = document.createElement("label");
@@ -13119,7 +13191,7 @@
             }
         }
         const baseSecondsPerItem = calculateItemSeconds(config.baseItemHrid);
-        if (!Number.isFinite(baseSecondsPerItem) || baseSecondsPerItem <= 0) return null;
+        if (!Number.isFinite(baseSecondsPerItem) || baseSecondsPerItem < 0) return null;
         const getRates = () => {
             if (!sourceAction) return null;
             const summary = getActionSummary(sourceAction);
@@ -13157,71 +13229,46 @@
     }
 
     function getProcessingScrollTimeSavings(config, durationSeconds, extraBuffs) {
-        const sourceAction = state.actionDetailMap?.[config.sourceActionHrid];
-        if (!sourceAction) {
-            return null;
+        const action = state.actionDetailMap?.[config.sourceActionHrid];
+        if (!action) return null;
+        const outputs = [config.sourceItemHrid, config.baseItemHrid];
+        const processedByproductHrid = getEnabledProcessedByproductHrid(config.sourceItemHrid);
+        if (processedByproductHrid) {
+            outputs.push(processedByproductHrid);
         }
-        const baseSecondsPerProcessedItem = calculateItemSeconds(config.baseItemHrid);
-        const baseSecondsPerSourceItem = calculateItemSeconds(config.sourceItemHrid);
-        if (!Number.isFinite(baseSecondsPerProcessedItem) || baseSecondsPerProcessedItem <= 0) {
-            return null;
-        }
-        if (!Number.isFinite(baseSecondsPerSourceItem) || baseSecondsPerSourceItem <= 0) {
-            return null;
-        }
+        const prices = outputs.map((hrid, index) => (
+            processedByproductHrid && index === 2
+                ? getProcessedByproductCreditUnitSeconds(hrid)
+                : calculateItemSeconds(hrid)
+        ));
+        if (prices.some(price => !Number.isFinite(price) || price < 0) || !(prices[1] > 0)) return null;
         const getRates = () => {
-            const summary = getActionSummary(sourceAction);
-            if (!Number.isFinite(summary?.seconds) || summary.seconds <= 0) {
-                return null;
-            }
-            const processedCount = getEffectiveOutputCountPerAction(sourceAction, config.baseItemHrid, summary);
-            const sourceCount = getEffectiveOutputCountPerAction(sourceAction, config.sourceItemHrid, summary);
-            return {
-                processedRate: Number.isFinite(processedCount) && processedCount > 0 ? processedCount / summary.seconds : 0,
-                sourceRate: Number.isFinite(sourceCount) && sourceCount > 0 ? sourceCount / summary.seconds : 0,
-            };
+            const summary = getActionSummary(action);
+            if (!(summary?.seconds > 0)) return null;
+            return outputs.map(hrid => getEffectiveOutputCountPerAction(action, hrid, summary) / summary.seconds);
         };
         const baseRates = getRates();
         const buffedRates = withTemporaryActionBuffs(config.baseActionTypeHrid, extraBuffs, getRates);
-        if (!baseRates || !buffedRates) {
-            return null;
-        }
-
-        const extraProcessedRate = Math.max(0, Number(buffedRates.processedRate || 0) - Number(baseRates.processedRate || 0));
-        const lostSourceRate = Math.max(0, Number(baseRates.sourceRate || 0) - Number(buffedRates.sourceRate || 0));
-        const savedSeconds = Math.max(
-            0,
-            durationSeconds * (
-                extraProcessedRate * baseSecondsPerProcessedItem -
-                lostSourceRate * baseSecondsPerSourceItem
-            )
-        );
-        const baseItemName = getLocalizedItemName(
-            config.baseItemHrid,
-            state.itemDetailMap?.[config.baseItemHrid]?.name || config.baseItemHrid
-        );
+        if (!baseRates || !buffedRates) return null;
+        const outputSavings = outputs.map((itemHrid, index) => {
+            const extraItemCount = durationSeconds * (buffedRates[index] - baseRates[index]);
+            const secondsPerItem = prices[index];
+            return {
+                itemHrid, itemName: getLocalizedItemName(itemHrid, state.itemDetailMap?.[itemHrid]?.name || itemHrid),
+                extraItemCount, secondsPerItem, savedSeconds: extraItemCount * secondsPerItem,
+            };
+        }).filter(entry => Math.abs(entry.extraItemCount) > 1e-12);
+        const savedSeconds = Math.max(0, outputSavings.reduce((sum, entry) => sum + entry.savedSeconds, 0));
         return {
             itemHrid: config.itemHrid,
             durationSeconds,
             baseItemHrid: config.baseItemHrid,
-            baseItemName,
-            baseSecondsPerItem: baseSecondsPerProcessedItem,
+            baseItemName: getLocalizedItemName(config.baseItemHrid, state.itemDetailMap?.[config.baseItemHrid]?.name || config.baseItemHrid),
+            baseSecondsPerItem: prices[1],
             buffedSecondsPerItem: 0,
-            extraItemCount: savedSeconds / baseSecondsPerProcessedItem,
+            extraItemCount: savedSeconds / prices[1],
             savedSeconds,
-            outputSavings: [{
-                itemHrid: config.sourceItemHrid,
-                itemName: getLocalizedItemName(config.sourceItemHrid, state.itemDetailMap?.[config.sourceItemHrid]?.name || config.sourceItemHrid),
-                extraItemCount: -durationSeconds * lostSourceRate,
-                secondsPerItem: baseSecondsPerSourceItem,
-                savedSeconds: -durationSeconds * lostSourceRate * baseSecondsPerSourceItem,
-            }, {
-                itemHrid: config.baseItemHrid,
-                itemName: baseItemName,
-                extraItemCount: durationSeconds * extraProcessedRate,
-                secondsPerItem: baseSecondsPerProcessedItem,
-                savedSeconds: durationSeconds * extraProcessedRate * baseSecondsPerProcessedItem,
-            }].filter((entry) => Math.abs(entry.extraItemCount) > 1e-12),
+            outputSavings,
         };
     }
 
@@ -13231,7 +13278,7 @@
             loadTimeCalculatorData();
             if (state.newGatheringRareScrollCoverage) return null;
         }
-        const bonusTarget = SPECIAL_GATHERING_BYPRODUCTS[targetItemHrid] ? targetItemHrid : "";
+        const bonusTarget = NEW_GATHERING_RARE_DROP_ITEM_HRIDS.has(targetItemHrid) ? targetItemHrid : "";
         const drops = (action.rareDropTable || []).filter((drop) =>
             drop.itemHrid === bonusTarget || CRATE_MIRROR_SOURCE_HRIDS.has(drop.itemHrid) || METEORITE_CACHE_HRIDS.has(drop.itemHrid));
         if (!drops.length) return null;
@@ -14009,16 +14056,17 @@
             }
         }
         const seconds = calculateItemSeconds(itemHrid);
+        const isOverflowZero = seconds === 0 && isOverflowZeroTimeItem(itemHrid);
         const zeroTimeDungeonMaterial = seconds === 0 && getDungeonTimeCatalog().materials.has(itemHrid) &&
             !ZERO_TIME_COMBAT_ESSENCE_HRIDS.has(itemHrid) ? getStructuredDungeonMaterialBreakdown(itemHrid) : null;
-        const zeroTimeTransmute = seconds === 0 && !zeroTimeDungeonMaterial && !findActionForItem(itemHrid)
+        const zeroTimeTransmute = seconds === 0 && !isOverflowZero && !zeroTimeDungeonMaterial && !findActionForItem(itemHrid)
             ? getCombatMaterialTransmuteTimePlan(itemHrid) : null;
         if (zeroTimeTransmute?.unitSeconds === 0) {
             const data = { itemHrid, seconds, structuredBreakdown: zeroTimeTransmute };
             state.itemTooltipDataCache.set(cacheKey, data);
             return data;
         }
-        if (!zeroTimeDungeonMaterial && (!Number.isFinite(seconds) || seconds <= 0)) {
+        if (!isOverflowZero && !zeroTimeDungeonMaterial && (!Number.isFinite(seconds) || seconds <= 0)) {
             let data = null;
             if (skillingScrollText) {
                 const skillingScrollBreakdown = getSkillingScrollTimeSavings(itemHrid);
@@ -14198,7 +14246,7 @@
     }
 
     function appendIctimeMetricGrid(panel, breakdown) {
-        if (!(breakdown.unitSeconds > 0)) return;
+        if (!(breakdown.unitSeconds > 0) && breakdown.kind !== "overflow_zero") return;
         const card = document.createElement("div");
         card.className = "ictime-primary-metric-card";
         card.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:12px;margin:10px 12px;padding:11px 12px;border:1px solid rgba(129,156,255,.32);border-radius:9px;background:linear-gradient(135deg,rgba(83,105,187,.24),rgba(49,59,99,.16))";
@@ -14326,6 +14374,17 @@
 
     function renderIctimeStructuredBreakdown(panel, breakdown) {
         if (!breakdown) return false;
+        if (breakdown.kind === "overflow_zero") {
+            appendIctimeMetricGrid(panel, breakdown);
+            appendIctimeRowsSection(panel, isZh ? "耗时说明" : "Time note", [{
+                itemHrid: breakdown.itemHrid,
+                name: isZh ? "已勾选溢出" : "Overflow enabled",
+                sub: isZh ? "可在设置 → 材料来源中调整" : "Configurable in Settings → Material sources",
+                value: formatAutoDuration(0),
+                color: "#71d7a0",
+            }], "#71d7a0");
+            return true;
+        }
         if (breakdown.kind === "labyrinth_source") return renderIctimeLabyrinthSourceBreakdown(panel, breakdown);
         if (breakdown.kind === "dungeon") return renderIctimeDungeonBreakdown(panel, breakdown);
         if (breakdown.kind === "dungeon_material") return renderIctimeDungeonMaterialBreakdown(panel, breakdown);
@@ -14626,7 +14685,9 @@
         for (const offset of breakdown.processingOffsets || []) {
             costRows.push({
                 itemHrid: offset.itemHrid,
-                name: isZh ? "加工产出抵扣" : "Processed output credit",
+                name: offset.isProcessedByproduct
+                    ? (isZh ? "加工副产物抵扣" : "Processed byproduct credit")
+                    : (isZh ? "加工产出抵扣" : "Processed output credit"),
                 sub: `${getSafePanelItemName(offset.itemHrid)} · ${formatPreciseNumber(offset.count)} × ${formatAutoDuration(offset.unitSeconds)}`,
                 value: `−${formatAutoDuration(offset.totalSeconds)}`,
                 color: "#ffb36b",
@@ -15251,8 +15312,52 @@
         }
     }
 
-    function appendIctimeTeaRecommendation(panel, itemHrid, breakdown) {
-        const recommendation = getItemTeaRecommendation(itemHrid, breakdown);
+    function loadPanelTeaRecommendation(itemHrid, breakdown, columns, onReady) {
+        if (!["action", "alchemy"].includes(breakdown?.kind) || !(breakdown.unitSeconds > 0)) return null;
+        const key = `tea-recommendation:${itemHrid}`;
+        const cache = state.calculationRequestCache;
+        if (cache.has(key)) return cache.get(key).result;
+
+        // A single combination may require solving the full gem price system.
+        // Yield only between trials, after all temporary prices have been restored.
+        const revision = state.calculationRevision;
+        const trials = iterateTeaRecommendations(itemHrid, breakdown);
+        let pending;
+        const advance = () => {
+            if (state.isShutDown || !columns.isConnected || revision !== state.calculationRevision) {
+                pending?.remove();
+                return;
+            }
+            const step = runCalculationRequest(null, () => {
+                const deadline = performance.now() + 8;
+                let next;
+                do { next = trials.next(); } while (!next.done && performance.now() < deadline);
+                return next;
+            });
+            if (revision !== state.calculationRevision) {
+                pending?.remove();
+                return;
+            }
+            if (!step.done) {
+                if (!pending) {
+                    pending = document.createElement("span");
+                    pending.style.cssText = "flex:none;color:#a8d9c2;font-size:11px";
+                    pending.textContent = isZh ? "正在比较用茶组合…" : "Comparing teas…";
+                    columns.parentElement.querySelector("header strong")?.after(pending);
+                }
+                if (window.scheduler?.yield) window.scheduler.yield().then(advance);
+                else requestAnimationFrame(advance);
+                return;
+            }
+            pending?.remove();
+            cache.set(key, { result: step.value });
+            if (step.value) onReady();
+        };
+        requestAnimationFrame(advance);
+        return null;
+    }
+
+    function appendIctimeTeaRecommendation(panel, recommendation) {
         if (!recommendation) return false;
         const rows = recommendation.itemHrids.map((hrid) => ({
             itemHrid: hrid, name: getSafePanelItemName(hrid),
@@ -15314,7 +15419,11 @@
         appendIctimeSupplementRows(supplementColumn, itemHrid, renderData);
         if (!renderData.structuredBreakdown) appendIctimeDetailSection(supplementColumn, isZh ? "其他" : "Other", renderData.extraText);
         const timeShareColumn = createIctimePanelColumn("ictime-detail-time-share");
-        const hasTeaRecommendation = appendIctimeTeaRecommendation(timeShareColumn, itemHrid, renderData.structuredBreakdown);
+        const recommendation = loadPanelTeaRecommendation(itemHrid, renderData.structuredBreakdown, columns, () => {
+            renderIctimeDetailPanelContent(panel, itemHrid, renderData, Number(panel.dataset.ictimeDisplayedQuantity));
+            if (state.activeDetailTooltip) positionIctimeDetailPanel(panel, state.activeDetailTooltip);
+        });
+        const hasTeaRecommendation = appendIctimeTeaRecommendation(timeShareColumn, recommendation);
         const hasTimeShare = appendIctimeTimeShareSection(timeShareColumn, itemHrid, Number(renderData.enhancementLevel || 0));
         const hasThirdColumn = hasTeaRecommendation || hasTimeShare;
         const hasSupplements = hasTeaRecommendation || Boolean(supplementColumn.children.length);

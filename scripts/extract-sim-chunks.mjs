@@ -32,6 +32,7 @@ const GAME_DATA_KEYS = [
     "itemDetailMap",
     "labyrinthCrateDetailMap",
     "labyrinthUpgradeDetailMap",
+    "talismanModifierDetailMap",
 ];
 
 function findModuleSpan(src, moduleName) {
@@ -60,6 +61,16 @@ function findModuleSpan(src, moduleName) {
 {
     const span = findModuleSpan(workerSrc, "./src/worker.js");
     workerSrc = workerSrc.slice(0, span.start) + workerSrc.slice(span.end + (workerSrc[span.end] === "\n" ? 1 : 0));
+}
+
+// 1b. De-async synchronous CombatSimulator.processEvent to eliminate ~500k wasted Promise allocations per 24h run
+{
+    const target = "async processEvent(event) {";
+    const idx = workerSrc.indexOf(target);
+    if (idx === -1) {
+        throw new Error("Expected 'async processEvent(event) {' in shykai worker chunk");
+    }
+    workerSrc = workerSrc.slice(0, idx) + "processEvent(event) {" + workerSrc.slice(idx + target.length);
 }
 
 // 2. Replace the 13 static JSON data modules with runtime self.__gameData stubs
