@@ -60,8 +60,22 @@
 
     let _simCapturedCharData = null;
     let _simWorkerPool = [];
+    let _simWorkerBlobUrl = null;
     let _simWorkerGameDataRef = null;
     let _simWorkerReqId = 0;
+    const _simJobQueue = [];
+
+    function computeOptimalSimWorkerCount(maxWorkers = 12) {
+        if (typeof navigator === "undefined") return 2;
+        const hw = Math.floor(Number(navigator.hardwareConcurrency || 4));
+        const ua = String(navigator.userAgent || "");
+        const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
+        const cap = isMobile ? Math.min(maxWorkers, 2) : maxWorkers;
+        if (!Number.isFinite(hw) || hw <= 2) return Math.max(1, Math.min(cap, hw || 2));
+        if (hw <= 4) return Math.max(2, Math.min(cap, hw - 1));
+        // Reserve 2 logical threads for the browser UI/game tab
+        return Math.max(2, Math.min(cap, hw - 2));
+    }
 
     const combatSimRunState = {
         running: false,
@@ -622,6 +636,9 @@
     function buildCombatSimWorkerSource(gameData) {
         const gameDataLine = `self.__gameData = ${JSON.stringify(gameData || {})};`;
         const prelude = `"use strict";
+if (typeof console !== "undefined" && console && typeof console.log === "function") {
+  console.log = function () {};
+}
 ${gameDataLine}
 var __webpack_modules__ = {};
 var __webpack_module_cache__ = {};
@@ -664,15 +681,220 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         const suffix = `
 (function () {
   var Player = __webpack_require__("./src/combatsimulator/player.js").default;
+  var CombatUnit = __webpack_require__("./src/combatsimulator/combatUnit.js").default;
+  var EventQueue = __webpack_require__("./src/combatsimulator/events/eventQueue.js").default;
   var Zone = __webpack_require__("./src/combatsimulator/zone.js").default;
   var CombatSimulator = __webpack_require__("./src/combatsimulator/combatSimulator.js").default;
+  var CombatStartEvent = __webpack_require__("./src/combatsimulator/events/combatStartEvent.js").default;
   var ONE_SECOND_NS = 1e9;
   var ONE_HOUR_NS = 3600 * ONE_SECOND_NS;
+
+  // Hot-path optimization 1: Zero-allocation getBuffBoost / getBuffBoosts on CombatUnit (~28% CPU in upstream)
+  var EMPTY_BOOSTS = Object.freeze([]);
+  var ZERO_BOOST = Object.freeze({ ratioBoost: 0, flatBoost: 0 });
+  CombatUnit.prototype.getBuffBoosts = function (type) {
+    var buffs = this.combatBuffs;
+    var first = null;
+    var map = null;
+    for (var k in buffs) {
+      var b = buffs[k];
+      if (!b || b.typeHrid !== type) continue;
+      if (first === null) {
+        first = b;
+      } else if (map === null) {
+        if (first.uniqueHrid === b.uniqueHrid) {
+          var s1 = Math.abs(first.ratioBoost || 0) + Math.abs(first.flatBoost || 0);
+          var s2 = Math.abs(b.ratioBoost || 0) + Math.abs(b.flatBoost || 0);
+          if (s2 > s1) first = b;
+        } else {
+          map = Object.create(null);
+          map[first.uniqueHrid] = first;
+          map[b.uniqueHrid] = b;
+        }
+      } else {
+        var u = b.uniqueHrid;
+        var ex = map[u];
+        if (!ex || (Math.abs(b.ratioBoost || 0) + Math.abs(b.flatBoost || 0)) > (Math.abs(ex.ratioBoost || 0) + Math.abs(ex.flatBoost || 0))) {
+          map[u] = b;
+        }
+      }
+    }
+    if (first === null) return EMPTY_BOOSTS;
+    if (map === null) return [{ ratioBoost: first.ratioBoost, flatBoost: first.flatBoost }];
+    var out = [];
+    for (var uk in map) {
+      var mb = map[uk];
+      out.push({ ratioBoost: mb.ratioBoost, flatBoost: mb.flatBoost });
+    }
+    return out;
+  };
+  CombatUnit.prototype.getBuffBoost = function (type) {
+    var buffs = this.combatBuffs;
+    var first = null;
+    var map = null;
+    for (var k in buffs) {
+      var b = buffs[k];
+      if (!b || b.typeHrid !== type) continue;
+      if (first === null) {
+        first = b;
+      } else if (map === null) {
+        if (first.uniqueHrid === b.uniqueHrid) {
+          var s1 = Math.abs(first.ratioBoost || 0) + Math.abs(first.flatBoost || 0);
+          var s2 = Math.abs(b.ratioBoost || 0) + Math.abs(b.flatBoost || 0);
+          if (s2 > s1) first = b;
+        } else {
+          map = Object.create(null);
+          map[first.uniqueHrid] = first;
+          map[b.uniqueHrid] = b;
+        }
+      } else {
+        var u = b.uniqueHrid;
+        var ex = map[u];
+        if (!ex || (Math.abs(b.ratioBoost || 0) + Math.abs(b.flatBoost || 0)) > (Math.abs(ex.ratioBoost || 0) + Math.abs(ex.flatBoost || 0))) {
+          map[u] = b;
+        }
+      }
+    }
+    if (first === null) return ZERO_BOOST;
+    if (map === null) return { ratioBoost: first.ratioBoost, flatBoost: first.flatBoost };
+    var r = 0;
+    var f = 0;
+    for (var uk in map) {
+      var mb = map[uk];
+      r += mb.ratioBoost;
+      f += mb.flatBoost;
+    }
+    return { ratioBoost: r, flatBoost: f };
+  };
+
+  // Hot-path optimization 2: Native binary min-heap on EventQueue (eliminates heap-js __spreadArray/__read ~17% CPU)
+  function heapSiftUp(arr, i) {
+    var item = arr[i];
+    var t = item.time;
+    while (i > 0) {
+      var p = (i - 1) >> 1;
+      if (arr[p].time <= t) break;
+      arr[i] = arr[p];
+      i = p;
+    }
+    arr[i] = item;
+  }
+  function heapSiftDown(arr, i, n) {
+    var item = arr[i];
+    var t = item.time;
+    var half = n >> 1;
+    while (i < half) {
+      var l = (i << 1) + 1;
+      var r = l + 1;
+      var best = (r < n && arr[r].time < arr[l].time) ? r : l;
+      if (t <= arr[best].time) break;
+      arr[i] = arr[best];
+      i = best;
+    }
+    arr[i] = item;
+  }
+  EventQueue.prototype.clear = function () {
+    this._h = [];
+  };
+  EventQueue.prototype.addEvent = function (event) {
+    var h = this._h || (this._h = []);
+    h.push(event);
+    heapSiftUp(h, h.length - 1);
+  };
+  EventQueue.prototype.getNextEvent = function () {
+    var h = this._h;
+    if (!h || h.length === 0) return undefined;
+    var top = h[0];
+    var last = h.pop();
+    if (h.length > 0) {
+      h[0] = last;
+      heapSiftDown(h, 0, h.length);
+    }
+    return top;
+  };
+  EventQueue.prototype.containsEventOfType = function (type) {
+    var h = this._h;
+    if (!h) return false;
+    for (var i = 0; i < h.length; i += 1) {
+      if (h[i].type === type) return true;
+    }
+    return false;
+  };
+  EventQueue.prototype.containsEventOfTypeAndHrid = function (type, hrid) {
+    var h = this._h;
+    if (!h) return false;
+    for (var i = 0; i < h.length; i += 1) {
+      if (h[i].type === type && h[i].hrid === hrid) return true;
+    }
+    return false;
+  };
+  EventQueue.prototype.clearMatching = function (fn) {
+    var h = this._h;
+    if (!h || h.length === 0) return false;
+    var write = 0;
+    var cleared = false;
+    for (var i = 0; i < h.length; i += 1) {
+      if (fn(h[i])) {
+        cleared = true;
+      } else {
+        h[write++] = h[i];
+      }
+    }
+    if (!cleared) return false;
+    h.length = write;
+    for (var j = (write >> 1) - 1; j >= 0; j -= 1) {
+      heapSiftDown(h, j, write);
+    }
+    return true;
+  };
+  EventQueue.prototype.getMatching = function (fn) {
+    var h = this._h;
+    if (!h) return null;
+    for (var i = 0; i < h.length; i += 1) {
+      if (fn(h[i])) return h[i];
+    }
+    return null;
+  };
 
   function cloneVal(v) {
     if (v === null || v === undefined) return v;
     if (typeof structuredClone === "function") return structuredClone(v);
     return JSON.parse(JSON.stringify(v));
+  }
+
+  function runFastSimulate(simulator, simTimeLimitNs, maxDeathsPerHour) {
+    simulator.reset();
+    simulator.eventQueue.addEvent(new CombatStartEvent(0));
+
+    var checkEarlyDeath = typeof maxDeathsPerHour === "number" && Number.isFinite(maxDeathsPerHour) && maxDeathsPerHour >= 0;
+    var simHoursTotal = simTimeLimitNs / ONE_HOUR_NS;
+    var guaranteedUnsafeDeaths = checkEarlyDeath
+      ? (maxDeathsPerHour <= 0 ? 1 : Math.floor(maxDeathsPerHour * simHoursTotal) + 1)
+      : Infinity;
+    var fastDeathThreshold = Math.max(guaranteedUnsafeDeaths, 5);
+    var abortedEarly = false;
+    var ticks = 0;
+
+    while (simulator.simulationTime < simTimeLimitNs) {
+      var nextEvent = simulator.eventQueue.getNextEvent();
+      if (!nextEvent) break;
+      simulator.processEvent(nextEvent);
+      if (checkEarlyDeath && ((++ticks & 255) === 0)) {
+        var pDeaths = Number((simulator.simResult.deaths && simulator.simResult.deaths["player1"]) || 0);
+        if (pDeaths >= guaranteedUnsafeDeaths && (simulator.simulationTime >= ONE_HOUR_NS || pDeaths >= fastDeathThreshold)) {
+          abortedEarly = true;
+          break;
+        }
+      }
+    }
+
+    simulator.simResult.isDungeon = Boolean(simulator.zone && simulator.zone.isDungeon);
+    simulator.simResult.simulatedTime = simulator.simulationTime;
+    for (var i = 0; i < simulator.players.length; i += 1) {
+      simulator.simResult.setDropRateMultipliers(simulator.players[i]);
+      simulator.simResult.setManaUsed(simulator.players[i]);
+    }
+    return { simResult: simulator.simResult, abortedEarly: abortedEarly };
   }
 
   async function runZoneJob(job) {
@@ -687,13 +909,19 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     player.zoneBuffs = Array.isArray(zone.buffs) ? zone.buffs : [];
 
     var simulator = new CombatSimulator([player], zone, null, { enableHpMpVisualization: false });
-    var simResult = await simulator.simulate(Math.floor(simSeconds * ONE_SECOND_NS));
+    var maxDeathsArg = typeof job.earlyAbortMaxDeathsPerHour === "number" ? job.earlyAbortMaxDeathsPerHour : null;
+    var runOut = runFastSimulate(simulator, Math.floor(simSeconds * ONE_SECOND_NS), maxDeathsArg);
+    var simResult = runOut.simResult;
+    var abortedEarly = runOut.abortedEarly;
 
     var encounters = Math.max(0, Number(simResult && simResult.encounters) || 0);
     var lastFinishNs = Number(simResult && simResult.lastEncounterFinishTime) || 0;
     var simTimeNs = Number(simResult && simResult.simulatedTime) || (simSeconds * ONE_SECOND_NS);
     var completedNs = lastFinishNs > 0 ? lastFinishNs : simTimeNs;
     var completedHours = completedNs > 0 ? completedNs / ONE_HOUR_NS : 0;
+    var deathDenomHours = abortedEarly
+      ? Math.max(completedHours, simTimeNs / ONE_HOUR_NS)
+      : completedHours;
 
     var deaths = (simResult && simResult.deaths) || {};
     var playerDeaths = Math.max(0, Number(deaths["player1"]) || 0);
@@ -747,8 +975,9 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     return {
       encounters: encounters,
       encountersPerHour: completedHours > 0 ? encounters / completedHours : 0,
-      deathsPerHour: completedHours > 0 ? playerDeaths / completedHours : 0,
+      deathsPerHour: deathDenomHours > 0 ? playerDeaths / deathDenomHours : 0,
       simulatedHours: completedHours,
+      abortedEarly: abortedEarly,
       actualConsumables: consumablesPerHour,
       dropRatePct: Number.isFinite(drm) ? Math.max(0, (drm - 1) * 100) : 0,
       rareFindPct: Number.isFinite(rfm) ? Math.max(0, (rfm - 1) * 100) : 0,
@@ -778,15 +1007,21 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
     }
 
     function destroyCombatSimWorkerPool(reason = "Worker pool terminated") {
+        const err = new Error(reason);
+        while (_simJobQueue.length > 0) {
+            const queued = _simJobQueue.shift();
+            try { queued.reject(err); } catch (_err) {}
+        }
         for (let i = 0; i < _simWorkerPool.length; i += 1) {
             const entry = _simWorkerPool[i];
             try { entry.worker.terminate(); } catch (_err) {}
             if (entry.pendingReject) {
-                try { entry.pendingReject(new Error(reason)); } catch (_err) {}
+                try { entry.pendingReject(err); } catch (_err) {}
             }
-            if (entry.blobUrl) {
-                try { URL.revokeObjectURL(entry.blobUrl); } catch (_err) {}
-            }
+        }
+        if (_simWorkerBlobUrl) {
+            try { URL.revokeObjectURL(_simWorkerBlobUrl); } catch (_err) {}
+            _simWorkerBlobUrl = null;
         }
         _simWorkerPool = [];
         _simWorkerGameDataRef = null;
@@ -804,61 +1039,72 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
 
         const workerSource = buildCombatSimWorkerSource(gameData);
         const blob = new Blob([workerSource], { type: "text/javascript" });
-        const poolSize = typeof navigator !== "undefined"
-            ? Math.min(4, Math.max(2, Number(navigator.hardwareConcurrency || 4) - 1))
-            : 2;
+        const blobUrl = URL.createObjectURL(blob);
+        _simWorkerBlobUrl = blobUrl;
+        const poolSize = computeOptimalSimWorkerCount(12);
 
         for (let i = 0; i < poolSize; i += 1) {
-            const blobUrl = URL.createObjectURL(blob);
             const worker = new Worker(blobUrl);
-            _simWorkerPool.push({ worker, blobUrl, busy: false, pendingReject: null });
+            _simWorkerPool.push({ worker, busy: false, pendingReject: null });
         }
         _simWorkerGameDataRef = state.cachedInitClientData;
         return _simWorkerPool;
     }
 
+    function dispatchNextSimJob() {
+        while (_simJobQueue.length > 0) {
+            if (combatSimRunState.cancelled) {
+                const err = new Error("Cancelled");
+                while (_simJobQueue.length > 0) {
+                    const q = _simJobQueue.shift();
+                    try { q.reject(err); } catch (_err) {}
+                }
+                return;
+            }
+            const entry = _simWorkerPool.find((w) => !w.busy);
+            if (!entry) return;
+            const job = _simJobQueue.shift();
+            entry.busy = true;
+            _simWorkerReqId += 1;
+            const reqId = _simWorkerReqId;
+
+            const cleanup = () => {
+                entry.worker.removeEventListener("message", onMsg);
+                entry.worker.removeEventListener("error", onErr);
+                entry.pendingReject = null;
+                entry.busy = false;
+            };
+            const onMsg = (ev) => {
+                const d = ev?.data;
+                if (!d || d.requestId !== reqId) return;
+                cleanup();
+                dispatchNextSimJob();
+                if (d.type === "zone_error") job.reject(new Error(d.error || "Sim failed"));
+                else job.resolve(d);
+            };
+            const onErr = (err) => {
+                cleanup();
+                dispatchNextSimJob();
+                job.reject(new Error(err?.message || "Worker error"));
+            };
+            entry.pendingReject = (reasonErr) => {
+                cleanup();
+                job.reject(reasonErr);
+            };
+            entry.worker.addEventListener("message", onMsg);
+            entry.worker.addEventListener("error", onErr);
+            entry.worker.postMessage({ ...job.payload, type: "simulate_zone", requestId: reqId });
+        }
+    }
+
     function runSimJobInPool(jobPayload) {
         return new Promise((resolve, reject) => {
-            function tryAcquire() {
-                if (combatSimRunState.cancelled) {
-                    reject(new Error("Cancelled"));
-                    return;
-                }
-                const entry = _simWorkerPool.find((w) => !w.busy);
-                if (!entry) {
-                    setTimeout(tryAcquire, 12);
-                    return;
-                }
-                entry.busy = true;
-                _simWorkerReqId += 1;
-                const reqId = _simWorkerReqId;
-
-                const cleanup = () => {
-                    entry.worker.removeEventListener("message", onMsg);
-                    entry.worker.removeEventListener("error", onErr);
-                    entry.pendingReject = null;
-                    entry.busy = false;
-                };
-                const onMsg = (ev) => {
-                    const d = ev?.data;
-                    if (!d || d.requestId !== reqId) return;
-                    cleanup();
-                    if (d.type === "zone_error") reject(new Error(d.error || "Sim failed"));
-                    else resolve(d);
-                };
-                const onErr = (err) => {
-                    cleanup();
-                    reject(new Error(err?.message || "Worker error"));
-                };
-                entry.pendingReject = (reasonErr) => {
-                    cleanup();
-                    reject(reasonErr);
-                };
-                entry.worker.addEventListener("message", onMsg);
-                entry.worker.addEventListener("error", onErr);
-                entry.worker.postMessage({ ...jobPayload, type: "simulate_zone", requestId: reqId });
+            if (combatSimRunState.cancelled) {
+                reject(new Error("Cancelled"));
+                return;
             }
-            tryAcquire();
+            _simJobQueue.push({ payload: jobPayload, resolve, reject });
+            dispatchNextSimJob();
         });
     }
 
@@ -1055,6 +1301,15 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         if (typeof onProgress === "function") onProgress();
 
         const simSeconds = Math.max(3600, Math.round(Number(simHours || 24) * 3600));
+        const safeMaxDeathsLimit = Math.max(0, Number(maxDeathsPerHour || 0));
+        let lastProgressTs = 0;
+        const notifyProgress = (force = false) => {
+            if (typeof onProgress !== "function") return;
+            const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+            if (!force && now - lastProgressTs < 80) return;
+            lastProgressTs = now;
+            onProgress();
+        };
         const resultsByZoneTier = new Map();
         for (const zSpec of resolvedSpecs) {
             for (const t of zSpec.tiers) {
@@ -1078,6 +1333,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                                     zoneHrid: zSpec.zoneHrid,
                                     difficultyTier: tier,
                                     simulationSeconds: simSeconds,
+                                    earlyAbortMaxDeathsPerHour: safeMaxDeathsLimit,
                                     playerDto: srcObj.dto,
                                     playerExtraBuffs: extraBuffs,
                                 });
@@ -1100,7 +1356,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                             } finally {
                                 combatSimRunState.done += 1;
                                 combatSimRunState.currentLabel = jobLabel;
-                                if (typeof onProgress === "function") onProgress();
+                                notifyProgress(combatSimRunState.done >= totalJobs);
                             }
 
                             if (!combatSimRunState.cancelled && shouldPruneHigherTiers(simRes, maxDeathsPerHour)) {
@@ -1120,7 +1376,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                                     prunedJobs += 1;
                                     combatSimRunState.done += 1;
                                     combatSimRunState.currentLabel = `${zSpec.zoneName} T${remTier} · ${srcObj.name} (剪枝跳过)`;
-                                    if (typeof onProgress === "function") onProgress();
+                                    notifyProgress(combatSimRunState.done >= totalJobs);
                                 }
                                 break;
                             }
@@ -1130,6 +1386,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                 }
             }
             await Promise.all(chains);
+            notifyProgress(true);
 
             if (combatSimRunState.cancelled) {
                 combatSimRunState.lastSummaryText = isZh

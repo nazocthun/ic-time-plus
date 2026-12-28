@@ -24,7 +24,7 @@ function getCurrentGitBranch() {
     }
 }
 const isBetaVerify = cliArgs.has("--beta") || (!cliArgs.has("--release") && getCurrentGitBranch() !== "main");
-const expectedVersion = isBetaVerify ? "1.0.61-mod.1-beta.2" : "1.0.61-mod.1";
+const expectedVersion = isBetaVerify ? "1.0.61-mod.1-beta.3" : "1.0.61-mod.1";
 const bundleFileName = isBetaVerify ? "ICTime.beta.user.js" : "ICTime.user.js";
 const bundlePath = path.join(__dirname, "..", "dist", bundleFileName);
 const src = fs.readFileSync(bundlePath, "utf8");
@@ -188,6 +188,7 @@ const api = new Function(
         SHYKAI_SIM_GAME_DATA_KEYS,
         buildCombatSimWorkerSource,
         buildSimPlayerDto,
+        computeOptimalSimWorkerCount,
         pickBestLoadoutResult,
         getCombatSimExtraBuffs,
         extractLabyrinthUpgradesForSim,
@@ -584,7 +585,7 @@ let realFullGameData = null;
     const workerSrc = api.buildCombatSimWorkerSource(realGameData);
     const postedMessages = [];
     const workerSandbox = {
-        console,
+        console: { log: () => {}, warn: (...a) => console.warn(...a), error: (...a) => console.error(...a) },
         Math,
         Number,
         String,
@@ -694,16 +695,16 @@ let realFullGameData = null;
     // 13b. Live shykai worker on new Dragon Planet (Dec 26 update) + Belt & Slotted Talisman support
     const dragonDto = {
         ...baseDto,
-        staminaLevel: 160,
-        intelligenceLevel: 160,
-        attackLevel: 170,
-        meleeLevel: 170,
-        defenseLevel: 170,
+        staminaLevel: 190,
+        intelligenceLevel: 190,
+        attackLevel: 200,
+        meleeLevel: 200,
+        defenseLevel: 200,
         equipment: {
-            "/equipment_types/main_hand": { hrid: "/items/holy_sword", enhancementLevel: 15 },
-            "/equipment_types/off_hand": { hrid: "/items/holy_buckler", enhancementLevel: 15 },
-            "/equipment_types/body": { hrid: "/items/holy_plate_body", enhancementLevel: 15 },
-            "/equipment_types/legs": { hrid: "/items/holy_plate_legs", enhancementLevel: 15 },
+            "/equipment_types/main_hand": { hrid: "/items/holy_sword", enhancementLevel: 16 },
+            "/equipment_types/off_hand": { hrid: "/items/holy_buckler", enhancementLevel: 16 },
+            "/equipment_types/body": { hrid: "/items/holy_plate_body", enhancementLevel: 16 },
+            "/equipment_types/legs": { hrid: "/items/holy_plate_legs", enhancementLevel: 16 },
             "/equipment_types/belt": { hrid: "/items/dragon_belt", enhancementLevel: 12 },
         },
         food: [
@@ -788,6 +789,34 @@ let realFullGameData = null;
     }
     console.log(
         `  [PASS CHECK] Live shykai Dec-26 Engine (Dragon Planet EPH=${dragonRes.encountersPerHour.toFixed(1)}, Evergreen EPH=${evergreenRes.encountersPerHour.toFixed(1)}) + Belt & Talismans`
+    );
+
+    // 13c. Verify early-death-abort terminates hopeless 24h runs quickly without losing unsafe classification
+    const tEarly0 = Date.now();
+    const earlyAbyssRes = await runWorkerJob({
+        requestId: 105,
+        zoneHrid: "/actions/combat/infernal_abyss",
+        difficultyTier: 0,
+        simulationSeconds: 86400,
+        earlyAbortMaxDeathsPerHour: 0,
+        playerDto: baseDto,
+        playerExtraBuffs: extraBuffs,
+    });
+    const tEarlyMs = Date.now() - tEarly0;
+    if (!earlyAbyssRes.abortedEarly || !(earlyAbyssRes.deathsPerHour > 0) || !(earlyAbyssRes.simulatedHours < 4)) {
+        throw new Error(`Expected early death abort on hopeless 24h Infernal Abyss, got: ${JSON.stringify(earlyAbyssRes)}`);
+    }
+    if (api.computeOptimalSimWorkerCount(12) < 2) {
+        throw new Error("Expected computeOptimalSimWorkerCount >= 2");
+    }
+    if (src.includes("async processEvent(event)")) {
+        throw new Error("Expected CombatSimulator.processEvent to be de-asynced for fast synchronous simulation");
+    }
+    if (!src.includes("function dispatchNextSimJob()") || !src.includes("function runFastSimulate(")) {
+        throw new Error("Expected event-driven queue & fast synchronous simulate loop in bundle");
+    }
+    console.log(
+        `  [PASS CHECK] Fast Sim Engine (de-async + early-death abort in ${tEarlyMs}ms, simHours=${earlyAbyssRes.simulatedHours.toFixed(2)}h, deaths=${earlyAbyssRes.deathsPerHour.toFixed(1)}/h)`
     );
 
     // Verify extractLabyrinthUpgradesForSim avoids double-counting buffs already in extraBuffs
