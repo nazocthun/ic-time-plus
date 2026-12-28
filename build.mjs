@@ -27,8 +27,8 @@ function getCurrentGitBranch() {
 
 const CURRENT_BRANCH = getCurrentGitBranch();
 const IS_BETA_BUILD = cliArgs.has("--beta") || (!cliArgs.has("--release") && CURRENT_BRANCH !== "main");
-const BASE_VERSION = "1.0.61-mod.1";
-const BETA_VERSION = "1.0.61-mod.1-beta.3";
+const BASE_VERSION = "2.0.0";
+const BETA_VERSION = "2.0.1-beta.1";
 const BUILD_VERSION = IS_BETA_BUILD ? BETA_VERSION : BASE_VERSION;
 const NAME_SUFFIX = IS_BETA_BUILD ? " (Beta)" : "";
 const NAMESPACE_URI = IS_BETA_BUILD
