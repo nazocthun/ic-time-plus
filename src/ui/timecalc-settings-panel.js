@@ -1227,12 +1227,53 @@
         scaleSel.addEventListener("change", () => setDetailPanelScalePercent(scaleSel.value));
         scaleRow.append(scaleTxt, scaleSel);
         displayCard.appendChild(scaleRow);
+
+        if (typeof validCombatId === "function" && validCombatId(getCurrentCharacterId())) {
+            displayCard.appendChild(makeToggleRow(
+                "关闭原版战斗模拟悬浮窗",
+                Boolean(state.hideCombatSimulation),
+                "ictimeHideCombatSimulation",
+                (val) => {
+                    state.hideCombatSimulation = val;
+                    saveTimeCalculatorData(false);
+                    if (typeof refreshCombatSimulation === "function") refreshCombatSimulation();
+                }
+            ));
+            const clearBtnBar = document.createElement("div");
+            clearBtnBar.style.cssText = "display:flex;flex-wrap:wrap;gap:6px;margin-top:4px;";
+            const addClearBtn = (label, title, resetFn) => {
+                const btn = document.createElement("button");
+                btn.type = "button";
+                btn.className = "ict-btn";
+                btn.style.cssText = "font-size:11px;padding:3px 8px;";
+                btn.textContent = label;
+                btn.title = title;
+                btn.addEventListener("click", async () => {
+                    btn.disabled = true;
+                    try {
+                        await resetFn(null);
+                        btn.textContent = "已" + label;
+                    } catch {
+                        btn.textContent = "清空失败";
+                    }
+                    setTimeout(() => { btn.disabled = false; btn.textContent = label; }, 1600);
+                });
+                clearBtnBar.appendChild(btn);
+            };
+            if (typeof updateCombatScrollHistory === "function") {
+                addClearBtn("清空战斗卷轴价值", "清空此浏览器同服角色共用的历史最高省时", updateCombatScrollHistory);
+            }
+            if (typeof updateCombatTaskHistory === "function") {
+                addClearBtn("清空战斗任务加速时间", "清空此浏览器同服所有角色按怪物记录的历史最高省时", updateCombatTaskHistory);
+            }
+            if (clearBtnBar.children.length > 0) displayCard.appendChild(clearBtnBar);
+        }
         grid.appendChild(displayCard);
 
         // Card 2: Scrolls, Tasks & Gathering Credits
         const bonusCard = makeSettingsCard(isZh ? "📜 卷轴、任务与采集抵扣" : "📜 Scrolls, Tasks & Gathering Credits");
-        const applyBooleanSetting = (settingKey, checked) => {
-            state[settingKey] = checked;
+        const applyCalculationSettings = (changes) => {
+            Object.assign(state, changes);
             saveTimeCalculatorData();
             if (isTestServer) clearCaches();
             rerenderTimeCalculatorPanel();
@@ -1247,6 +1288,12 @@
             "ictimeGourmetScrollPermanent",
             (val) => setGourmetScrollPermanentEnabled(val)
         ));
+        bonusCard.appendChild(makeToggleRow(
+            "宝石时间为 0（含太阳石在内的 7 种宝石时间计为 0，保留粉碎耗时）",
+            Boolean(state.zeroGemTime),
+            "ictimeZeroGemTime",
+            (checked) => applyCalculationSettings({ zeroGemTime: checked })
+        ));
         for (const [settingKey, labelText] of [
             [
                 "newGatheringRareScrollCoverage",
@@ -1258,57 +1305,74 @@
             ],
         ]) {
             bonusCard.appendChild(makeToggleRow(labelText, state[settingKey], "", (checked) => {
-                applyBooleanSetting(settingKey, checked);
+                applyCalculationSettings({ [settingKey]: checked });
             }));
         }
-        for (const [rowTitle, rowHint, items] of [
-            [
-                isZh ? "溢出按 0" : "Overflow 0s",
-                isZh ? "勾选后对应基础材料耗时按 0 计算" : "Selected base materials are calculated as 0 time",
-                [
-                    ["holyMilkOverflow", isZh ? "神圣牛奶" : "Holy Milk", isZh ? "勾选后神圣牛奶耗时按 0 计算" : "Treat Holy Milk time as 0"],
-                    ["arcaneLogOverflow", isZh ? "神秘原木" : "Arcane Log", isZh ? "勾选后神秘原木耗时按 0 计算" : "Treat Arcane Log time as 0"],
-                    ["radiantFiberOverflow", isZh ? "光辉纤维" : "Radiant Fiber", isZh ? "勾选后光辉纤维耗时按 0 计算" : "Treat Radiant Fiber time as 0"],
-                ],
-            ],
-            [
-                isZh ? "副产物加工抵扣" : "Byproduct Credit",
-                isZh
-                    ? "勾选后加工出的副产物（神圣奶酪/神秘木板/光辉布料）耗时可抵扣，默认按对应原料溢出为 0 计算"
-                    : "Credit processed companion byproducts (Holy Cheese / Arcane Lumber / Radiant Fabric), priced with base material time = 0",
-                [
-                    ["eternalMilkProcessedByproductCredit", isZh ? "永恒牛奶" : "Eternal Milk", isZh ? "勾选后加工出的神圣奶酪耗时可抵扣永恒牛奶耗时（神圣牛奶按溢出 0 计算）" : "Credit processed Holy Cheese time (Holy Milk treated as 0)"],
-                    ["ancientLogProcessedByproductCredit", isZh ? "远古原木" : "Ancient Log", isZh ? "勾选后加工出的神秘木板耗时可抵扣远古原木耗时（神秘原木按溢出 0 计算）" : "Credit processed Arcane Lumber time (Arcane Log treated as 0)"],
-                    ["etherealFiberProcessedByproductCredit", isZh ? "空灵纤维" : "Ethereal Fiber", isZh ? "勾选后加工出的光辉布料耗时可抵扣空灵纤维耗时（光辉纤维按溢出 0 计算）" : "Credit processed Radiant Fabric time (Radiant Fiber treated as 0)"],
-                ],
-            ],
-        ]) {
-            const row = document.createElement("div");
-            row.style.cssText = "display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap;font-size:12px;margin-top:4px;";
-            const prefix = document.createElement("span");
-            prefix.textContent = rowTitle;
-            prefix.title = rowHint;
-            prefix.style.cssText = `color:#9ea9c6;white-space:nowrap;min-width:${isZh ? "7.25em" : "88px"};`;
-            row.appendChild(prefix);
-            for (const [settingKey, labelText, itemHint] of items) {
-                const label = document.createElement("label");
-                label.title = itemHint;
-                label.style.cssText = "display:inline-flex;align-items:center;gap:4px;cursor:pointer;white-space:nowrap;color:#dde4f8;";
-                const input = document.createElement("input");
-                input.type = "checkbox";
-                input.checked = Boolean(state[settingKey]);
-                input.addEventListener("change", () => applyBooleanSetting(settingKey, input.checked));
-                label.append(input, labelText);
-                row.appendChild(label);
+        if (typeof GATHERING_BYPRODUCTS === "object" && GATHERING_BYPRODUCTS) {
+            const creditTable = document.createElement("table");
+            creditTable.style.cssText = "width:100%;border-spacing:0 4px;font-size:12px;color:#dde4f8;margin-top:6px;";
+            const theadRow = creditTable.createTHead().insertRow();
+            for (const [i, title] of ["材料", "溢出按0", "100级采集抵扣"].entries()) {
+                const th = document.createElement("th");
+                th.textContent = title;
+                th.style.cssText = `color:#9ea9c6;font-weight:600;padding:0 4px 2px;text-align:${i === 0 ? "left" : "center"};`;
+                theadRow.appendChild(th);
             }
-            bonusCard.appendChild(row);
+            const tbody = creditTable.createTBody();
+            for (const [itemHrid, entry] of Object.entries(GATHERING_BYPRODUCTS)) {
+                const { raw, rawKey, processedKey } = entry;
+                const overflowKey = OVERFLOW_ZERO_TIME_SETTING_BY_ITEM_HRID[raw];
+                const name = getSafePanelItemName(raw);
+                const product = getSafePanelItemName(PROCESSABLE_ITEM_MAP.get(raw));
+                const target = getSafePanelItemName(itemHrid);
+                const row = tbody.insertRow();
+                const lblCell = row.insertCell();
+                lblCell.textContent = name;
+                lblCell.style.cssText = "padding:2px 4px;white-space:nowrap;";
+
+                const ovCell = row.insertCell();
+                ovCell.style.textAlign = "center";
+                const ovInput = document.createElement("input");
+                ovInput.type = "checkbox";
+                ovInput.title = `所有配方中的${name}耗时按 0 计算`;
+                ovCell.appendChild(ovInput);
+
+                const modeCell = row.insertCell();
+                const modeSel = document.createElement("select");
+                modeSel.className = "ict-select";
+                modeSel.style.cssText = "width:100%;padding:2px 6px;font-size:11px;";
+                const fullOpt = new Option("全部抵扣", "full");
+                modeSel.add(new Option("不抵扣", "none"));
+                modeSel.add(new Option("仅加工抵扣", "processing"));
+                modeSel.add(fullOpt);
+                modeCell.appendChild(modeSel);
+
+                const syncMode = () => {
+                    ovInput.checked = Boolean(state[overflowKey]);
+                    fullOpt.disabled = ovInput.checked;
+                    const rawEnabled = typeof isRawByproductCreditEnabled === "function"
+                        ? isRawByproductCreditEnabled(entry)
+                        : (!ovInput.checked && Boolean(state[rawKey]));
+                    modeSel.value = rawEnabled ? "full" : state[processedKey] ? "processing" : "none";
+                    modeSel.title = ovInput.checked
+                        ? `${name}已溢出，${target}最多只能抵扣${product}的加工耗时`
+                        : `${target}全部抵扣时，剩余的${name}和加工出的${product}均按完整单价计算`;
+                };
+                ovInput.addEventListener("change", () => {
+                    applyCalculationSettings({ [overflowKey]: ovInput.checked });
+                    syncMode();
+                });
+                modeSel.addEventListener("change", () => {
+                    const changes = {};
+                    if (!ovInput.checked) changes[rawKey] = modeSel.value === "full";
+                    if (modeSel.value !== "full") changes[processedKey] = modeSel.value === "processing";
+                    applyCalculationSettings(changes);
+                    syncMode();
+                });
+                syncMode();
+            }
+            bonusCard.appendChild(creditTable);
         }
-        const creditHint = document.createElement("div");
-        creditHint.style.cssText = "margin-top:4px;color:#8e9ab8;font-size:11px;line-height:1.45;";
-        creditHint.textContent = isZh
-            ? "提示：「副产物加工抵扣」仅抵扣加工出的神圣奶酪/神秘木板/光辉布料，默认按对应基础料溢出为 0 计价。"
-            : "Tip: Byproduct Credit deducts processed Holy Cheese / Arcane Lumber / Radiant Fabric priced with base material = 0.";
-        bonusCard.appendChild(creditHint);
         grid.appendChild(bonusCard);
 
         // Card 3: Labyrinth & Mirror of Protection (with Live Philosopher's Stone Route)

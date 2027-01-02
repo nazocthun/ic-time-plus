@@ -7,6 +7,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
+import zlib from "node:zlib";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
@@ -24,10 +25,11 @@ function getCurrentGitBranch() {
     }
 }
 const isBetaVerify = cliArgs.has("--beta") || (!cliArgs.has("--release") && getCurrentGitBranch() !== "main");
-const expectedVersion = isBetaVerify ? "2.0.1-beta.1" : "2.0.0";
+const expectedVersion = isBetaVerify ? "2.1.0-beta.1" : "2.1.0";
 const bundleFileName = isBetaVerify ? "ICTime.beta.user.js" : "ICTime.user.js";
 const bundlePath = path.join(__dirname, "..", "dist", bundleFileName);
 const src = fs.readFileSync(bundlePath, "utf8");
+const srcNorm = src.replace(/^\t+/gm, (m) => "    ".repeat(m.length));
 
 // Load real MWI itemDetailMap & openableLootDropMap converted from bundled game-data.json
 const compactPath = path.join(__dirname, "fixtures", "game-data.json");
@@ -68,10 +70,10 @@ for (const [shortId, it] of Object.entries(compact)) {
 }
 
 function extract(startMarker, endMarker) {
-    const s = src.indexOf(startMarker);
-    const e = src.indexOf(endMarker, s);
+    const s = srcNorm.indexOf(startMarker);
+    const e = srcNorm.indexOf(endMarker, s);
     if (s === -1 || e === -1) throw new Error(`Extract failed: ${startMarker} -> ${endMarker}`);
-    return src.slice(s, e);
+    return srcNorm.slice(s, e);
 }
 
 // Verify MutationObserver consolidation in bundle
@@ -84,8 +86,8 @@ if (bodyObsMatches.length !== 1) {
 const constBlock = extract("const TRANSMUTE_CATALYST_SUCCESS_BONUSES", "const MIRROR_TIME_SOURCE_ITEM_HRIDS");
 const fnBlock = extract("function getAlchemyUnderLevelPenalty", "// =========================================================================\n    // [ICTime-Mod] Unified DOM Mutation Hub");
 const domHubBlock = extract("// =========================================================================\n    // [ICTime-Mod] Unified DOM Mutation Hub", "// =========================================================================\n    // [ICTime-Mod] Combat Zone EPH Drop-Time Engine");
-const combatDropBlock = extract("// =========================================================================\n    // [ICTime-Mod] Combat Zone EPH Drop-Time Engine", "// =========================================================================\n    // [ICTime-Mod] Embedded shykai/MWICombatSimulatorTest Engine Chunks");
-const simBlock = extract("// =========================================================================\n    // [ICTime-Mod] Embedded shykai/MWICombatSimulatorTest Engine Chunks", "// =========================================================================\n    // [ICTime-Mod] Unified Transmutation Graph Index");
+const combatDropBlock = extract("// =========================================================================\n    // [ICTime-Mod] Combat Zone EPH Drop-Time Engine", "// =========================================================================\n    // [ICTime-Mod] Solo Combat Simulator Engine Integration");
+const simBlock = extract("// =========================================================================\n    // [ICTime-Mod] Solo Combat Simulator Engine Integration", "// =========================================================================\n    // [ICTime-Mod] Unified Transmutation Graph Index");
 const engineBlock = extract("// [ICTime-Mod] Unified Transmutation Graph Index", "// =========================================================================\n    // [ICTime-Mod] In-Game Rare Transmutation Chain Planner Panel");
 
 const state = {
@@ -162,7 +164,7 @@ const api = new Function(
     "getAlchemyDecomposeEfficiencyFraction", "calculateItemSeconds", "getContainerValues",
     "findActionForItem", "getLocalizedItemName",
     "FIXED_ATTACHED_RARE_TOOLTIP_SOURCE_RULES", "ESSENCE_DECOMPOSE_RULES", "ZERO_TIME_COMBAT_ESSENCE_HRIDS",
-    "SUNSTONE_EQUIVALENT_GEM_HRIDS", "SUNSTONE_HRID", "isZh",
+    "GEM_ITEM_HRIDS", "SUNSTONE_HRID", "isZh",
     `
     ${constBlock}
     ${fnBlock}
@@ -185,13 +187,11 @@ const api = new Function(
         getAlchemyDecomposeSuccessChance,
         getAlchemyCoinifySuccessChance,
         computeCharacterCalcFingerprint,
-        SHYKAI_SIM_GAME_DATA_KEYS,
-        buildCombatSimWorkerSource,
         buildSimPlayerDto,
+        buildWasmCombatBuffsList,
         computeOptimalSimWorkerCount,
         pickBestLoadoutResult,
         getCombatSimExtraBuffs,
-        extractLabyrinthUpgradesForSim,
         normalizeCombatZoneEntry,
         ensureCombatZoneEntry,
         pruneCombatZoneEntry,
@@ -559,204 +559,221 @@ if (src.includes("_combatDropPlanMapCache")) {
     );
 }
 
-// 13. Live shykai combat simulator worker execution in Node VM (Real MWI data + Guild/Labyrinth/maxHP fixes)
+// 13. Live v2.1.20 Rust/WASM combat simulator execution in Node 22 (Real MWI data + Dragon Planet + Belt & Talismans)
 let realActionDetailMap = null;
 let realFullGameData = null;
+let runWasmWorkerJob = null;
 {
-    const shykaiRawPath = path.join(__dirname, "fixtures", "shykai_src_worker.js");
-    if (!fs.existsSync(shykaiRawPath)) {
-        throw new Error(`Missing shykai worker fixture at ${shykaiRawPath}`);
+    const packedMatch = src.match(/const packed = "([^"]+)"/);
+    if (!packedMatch) {
+        throw new Error("Missing embedded v2.1.20 WASM packed archive in bundle");
     }
-    const shykaiRaw = fs.readFileSync(shykaiRawPath, "utf8");
-    const realGameData = {};
-    for (const key of api.SHYKAI_SIM_GAME_DATA_KEYS) {
-        const modHeader = `"./src/combatsimulator/data/${key}.json":`;
-        const idx = shykaiRaw.indexOf(modHeader);
-        if (idx === -1) throw new Error(`Failed to locate ${modHeader} in shykai_src_worker.js`);
-        const pStart = shykaiRaw.indexOf("JSON.parse('", idx);
-        const pEnd = shykaiRaw.indexOf("');\n\n/***/ })", pStart);
-        if (pStart === -1 || pEnd === -1) throw new Error(`Failed to parse JSON payload for ${key}`);
-        const literal = shykaiRaw.slice(pStart + "JSON.parse(".length, pEnd + 1);
-        realGameData[key] = JSON.parse(vm.runInNewContext(literal));
+    const rawArchive = zlib.gunzipSync(Buffer.from(packedMatch[1], "base64"));
+    const wasmLen = rawArchive.readUInt32LE(0);
+    const dataLen = rawArchive.readUInt32LE(4);
+    const wasmBuf = rawArchive.subarray(8, 8 + wasmLen);
+    const dataBuf = rawArchive.subarray(8 + wasmLen, 8 + wasmLen + dataLen);
+    const rawWorkerJs = rawArchive.subarray(8 + wasmLen + dataLen).toString("utf8");
+    const patchedWorkerJs = rawWorkerJs.replace(
+        "H.quantity=c.combatDropQuantity[b]",
+        "H.quantity=c.combatDropQuantity[b],H.dropRateMultiplier=c.dropRateMultiplier?.[b]??1,H.rareFindMultiplier=c.rareFindMultiplier?.[b]??1,H.encounters=c.encounters||0,H.simulatedTime=c.simulatedTime||0"
+    );
+    if (patchedWorkerJs === rawWorkerJs) {
+        throw new Error("Failed to apply WASM metrics patch in Test 13");
     }
-    realActionDetailMap = realGameData.actionDetailMap;
-    realFullGameData = realGameData;
+    const dataText = dataBuf.toString("utf8");
+    const parsedData = JSON.parse(dataText);
+    realFullGameData = parsedData.definitions;
+    realActionDetailMap = realFullGameData.actionDetailMap;
 
-    const workerSrc = api.buildCombatSimWorkerSource(realGameData);
-    const postedMessages = [];
-    const workerSandbox = {
-        console: { log: () => {}, warn: (...a) => console.warn(...a), error: (...a) => console.error(...a) },
-        Math,
-        Number,
-        String,
-        Array,
-        Object,
-        Map,
-        Set,
-        JSON,
-        Promise,
-        Error,
-        EventTarget,
-        Event,
-        CustomEvent,
-        setTimeout,
-        clearTimeout,
-        structuredClone,
-        postMessage(msg) {
-            postedMessages.push(msg);
+    const compiledWasm = await WebAssembly.compile(wasmBuf);
+    const workerSelf = {
+        payload: {
+            wasm: compiledWasm,
+            data: { text: async () => dataText },
         },
+        postMessage() {},
     };
-    workerSandbox.self = workerSandbox;
-    vm.runInNewContext(workerSrc, workerSandbox);
+    new Function("self", patchedWorkerJs)(workerSelf);
 
-    const runWorkerJob = async (job) => {
-        const before = postedMessages.length;
-        await workerSandbox.onmessage({ data: { type: "simulate_zone", ...job } });
-        const reply = postedMessages.slice(before).find((m) => m.requestId === job.requestId);
-        if (!reply || reply.type !== "zone_result") {
-            throw new Error(`Worker failed for ${job.zoneHrid}: ${reply?.error || "no reply"}`);
-        }
-        return reply;
+    runWasmWorkerJob = async ({ zoneHrid, difficultyTier = 0, hours = 24, playerDto }) => {
+        const nowMs = Date.now();
+        const hasActiveSeals = Boolean(playerDto?.buffs?.some((b) => b.key === "seal" && b.end > nowMs));
+        const only = hasActiveSeals ? "on" : "off";
+        const resMap = await workerSelf.simulate({
+            people: [playerDto],
+            zone: { hrid: zoneHrid, difficultyTier },
+            now: nowMs,
+            only,
+            hours,
+        });
+        const out = resMap[only];
+        const p0 = out?.people?.[0] || {};
+        const usedObj = p0.used || {};
+        const actualConsumables = Object.keys(usedObj)
+            .filter((k) => Number(usedObj[k] || 0) > 0)
+            .map((k) => ({ itemHrid: k, perHour: Math.round(Number(usedObj[k]) * 100) / 100 }));
+        const drm = Number(p0.dropRateMultiplier ?? 1);
+        const rfm = Number(p0.rareFindMultiplier ?? 1);
+        const cdq = Number(p0.quantity ?? 0);
+        const simTimeNs = Number(p0.simulatedTime || 0);
+        return {
+            encounters: Math.max(0, Number(p0.encounters || 0)),
+            encountersPerHour: Math.max(0, Number(out?.eph || 0)),
+            deathsPerHour: Math.max(0, Number(p0.deaths || 0)),
+            simulatedHours: simTimeNs > 0 ? simTimeNs / 36e11 : hours,
+            actualConsumables,
+            dropRatePct: Number.isFinite(drm) ? Math.max(0, (drm - 1) * 100) : 0,
+            rareFindPct: Number.isFinite(rfm) ? Math.max(0, (rfm - 1) * 100) : 0,
+            dropQtyPct: Number.isFinite(cdq) ? Math.max(0, cdq * 100) : 0,
+        };
     };
 
     const baseDto = {
-        hrid: "player1",
-        staminaLevel: 90,
-        intelligenceLevel: 90,
-        attackLevel: 95,
-        meleeLevel: 95,
-        defenseLevel: 95,
-        rangedLevel: 90,
-        magicLevel: 90,
-        equipment: {
-            "/equipment_types/main_hand": { hrid: "/items/holy_sword", enhancementLevel: 10 },
-            "/equipment_types/off_hand": { hrid: "/items/holy_buckler", enhancementLevel: 8 },
-            "/equipment_types/body": { hrid: "/items/holy_plate_body", enhancementLevel: 8 },
-            "/equipment_types/legs": { hrid: "/items/holy_plate_legs", enhancementLevel: 8 },
-        },
-        food: [
-            {
-                hrid: "/items/apple_yogurt",
-                triggers: [{ dependencyHrid: "/combat_trigger_dependencies/self", conditionHrid: "/combat_trigger_conditions/missing_hp", comparatorHrid: "/combat_trigger_comparators/greater_than_equal", value: 25 }],
+        raw: {
+            staminaLevel: 90,
+            intelligenceLevel: 90,
+            attackLevel: 95,
+            meleeLevel: 95,
+            defenseLevel: 95,
+            rangedLevel: 90,
+            magicLevel: 90,
+            equipment: {
+                "/equipment_types/main_hand": { hrid: "/items/holy_sword", enhancementLevel: 10 },
+                "/equipment_types/off_hand": { hrid: "/items/holy_buckler", enhancementLevel: 8 },
+                "/equipment_types/body": { hrid: "/items/holy_plate_body", enhancementLevel: 8 },
+                "/equipment_types/legs": { hrid: "/items/holy_plate_legs", enhancementLevel: 8 },
             },
-            null,
-            null,
-        ],
-        drinks: [
-            { hrid: "/items/critical_coffee", triggers: [] },
-            null,
-            null,
-        ],
-        abilities: [null, null, null, null, null, null],
-        houseRooms: { "/house_rooms/dojo": 6, "/house_rooms/gym": 6 },
-        labyrinthUpgrades: { "/buff_uniques/labyrinth_upgrade_combat_damage": 10 },
-        guildBuffs: {},
-        achievements: {},
-        debuffOnLevelGap: 0,
+            characterTalismans: [],
+            food: [
+                {
+                    hrid: "/items/apple_yogurt",
+                    triggers: [{ dependencyHrid: "/combat_trigger_dependencies/self", conditionHrid: "/combat_trigger_conditions/missing_hp", comparatorHrid: "/combat_trigger_comparators/greater_than_equal", value: 25 }],
+                },
+                null,
+                null,
+            ],
+            drinks: [
+                { hrid: "/items/critical_coffee", triggers: [] },
+                null,
+                null,
+            ],
+            abilities: [null, null, null, null, null],
+            houseRooms: { "/house_rooms/dojo": 6, "/house_rooms/gym": 6 },
+            achievements: {},
+            guildCombatBuffs: [
+                { uniqueHrid: "/buff_uniques/guild_drop_rate", typeHrid: "/buff_types/combat_drop_rate", flatBoost: 0.12, ratioBoost: 0, duration: 0 },
+                { uniqueHrid: "/buff_uniques/guild_spirit", typeHrid: "/buff_types/max_hitpoints", flatBoost: 0, ratioBoost: 0.2, duration: 0 },
+            ],
+        },
+        buffs: [],
     };
-    const extraBuffs = [
-        { uniqueHrid: "/buff_uniques/guild_drop_rate", typeHrid: "/buff_types/combat_drop_rate", flatBoost: 0.12, ratioBoost: 0, flatBoostLevelBonus: 0, ratioBoostLevelBonus: 0, startTime: "0001-01-01T00:00:00Z", duration: 0 },
-        { uniqueHrid: "/buff_uniques/test_max_hp", typeHrid: "/buff_types/max_hitpoints", flatBoost: 0, ratioBoost: 0.25, flatBoostLevelBonus: 0, ratioBoostLevelBonus: 0, startTime: "0001-01-01T00:00:00Z", duration: 0 },
-    ];
 
-    const flyRes = await runWorkerJob({
-        requestId: 101,
+    const tFly0 = performance.now();
+    const flyRes = await runWasmWorkerJob({
         zoneHrid: "/actions/combat/fly",
         difficultyTier: 0,
-        simulationSeconds: 3600,
+        hours: 24,
         playerDto: baseDto,
-        playerExtraBuffs: extraBuffs,
     });
+    const tFlyMs = performance.now() - tFly0;
     if (!(flyRes.encounters > 0) || !(flyRes.encountersPerHour > 0) || flyRes.deathsPerHour !== 0) {
-        throw new Error(`Unexpected fly sim result: ${JSON.stringify(flyRes)}`);
+        throw new Error(`Unexpected fly WASM sim result: ${JSON.stringify(flyRes)}`);
     }
     if (!(flyRes.dropRatePct >= 11.99)) {
         throw new Error(`Expected Guild dropRatePct >= 12%, got ${flyRes.dropRatePct}`);
     }
     console.log(
-        `  [PASS CHECK] Live shykai Worker (Solo Fly): EPH=${flyRes.encountersPerHour.toFixed(1)}, deaths=${flyRes.deathsPerHour}, dropRate=${flyRes.dropRatePct.toFixed(1)}%, cons=${flyRes.actualConsumables.map((c) => `${c.itemHrid.split("/").pop()}:${c.perHour}/h`).join(",")}`
+        `  [PASS CHECK] Live Rust/WASM Worker (Solo Fly 24h in ${tFlyMs.toFixed(1)}ms): EPH=${flyRes.encountersPerHour.toFixed(1)}, deaths=${flyRes.deathsPerHour}, dropRate=${flyRes.dropRatePct.toFixed(1)}%, cons=${flyRes.actualConsumables.map((c) => `${c.itemHrid.split("/").pop()}:${c.perHour}/h`).join(",")}`
     );
 
-    const abyssRes = await runWorkerJob({
-        requestId: 102,
+    const tAbyss0 = performance.now();
+    const abyssRes = await runWasmWorkerJob({
         zoneHrid: "/actions/combat/infernal_abyss",
         difficultyTier: 0,
-        simulationSeconds: 10800,
+        hours: 24,
         playerDto: baseDto,
-        playerExtraBuffs: extraBuffs,
     });
+    const tAbyssMs = performance.now() - tAbyss0;
     if (!(abyssRes.encounters > 0) || !(abyssRes.encountersPerHour > 0)) {
-        throw new Error(`Unexpected infernal_abyss sim result: ${JSON.stringify(abyssRes)}`);
+        throw new Error(`Unexpected infernal_abyss WASM sim result: ${JSON.stringify(abyssRes)}`);
     }
     console.log(
-        `  [PASS CHECK] Live shykai Worker (Boss Planet Infernal Abyss): EPH=${abyssRes.encountersPerHour.toFixed(1)}, deaths=${abyssRes.deathsPerHour.toFixed(2)}/h, cons=${abyssRes.actualConsumables.length} items`
+        `  [PASS CHECK] Live Rust/WASM Worker (Infernal Abyss 24h in ${tAbyssMs.toFixed(1)}ms): EPH=${abyssRes.encountersPerHour.toFixed(1)}, deaths=${abyssRes.deathsPerHour.toFixed(2)}/h, cons=${abyssRes.actualConsumables.length} items`
     );
 
-    // 13b. Live shykai worker on new Dragon Planet (Dec 26 update) + Belt & Slotted Talisman support
+    // 13b. Live WASM worker on Dragon Planet + Evergreen Dragon + Belt & Slotted Talisman support
     const dragonDto = {
-        ...baseDto,
-        staminaLevel: 190,
-        intelligenceLevel: 190,
-        attackLevel: 200,
-        meleeLevel: 200,
-        defenseLevel: 200,
-        equipment: {
-            "/equipment_types/main_hand": { hrid: "/items/holy_sword", enhancementLevel: 16 },
-            "/equipment_types/off_hand": { hrid: "/items/holy_buckler", enhancementLevel: 16 },
-            "/equipment_types/body": { hrid: "/items/holy_plate_body", enhancementLevel: 16 },
-            "/equipment_types/legs": { hrid: "/items/holy_plate_legs", enhancementLevel: 16 },
-            "/equipment_types/belt": { hrid: "/items/dragon_belt", enhancementLevel: 12 },
+        raw: {
+            ...baseDto.raw,
+            staminaLevel: 190,
+            intelligenceLevel: 190,
+            attackLevel: 200,
+            meleeLevel: 200,
+            defenseLevel: 200,
+            equipment: {
+                "/equipment_types/main_hand": { hrid: "/items/holy_sword", enhancementLevel: 16 },
+                "/equipment_types/off_hand": { hrid: "/items/holy_buckler", enhancementLevel: 16 },
+                "/equipment_types/body": { hrid: "/items/holy_plate_body", enhancementLevel: 16 },
+                "/equipment_types/legs": { hrid: "/items/holy_plate_legs", enhancementLevel: 16 },
+                "/equipment_types/belt": { hrid: "/items/dragon_belt", enhancementLevel: 12 },
+            },
+            food: [
+                {
+                    hrid: "/items/spaceberry_cake",
+                    triggers: [{ dependencyHrid: "/combat_trigger_dependencies/self", conditionHrid: "/combat_trigger_conditions/missing_hp", comparatorHrid: "/combat_trigger_comparators/greater_than_equal", value: 150 }],
+                },
+                null,
+                null,
+            ],
+            characterTalismans: [
+                {
+                    talismanTypeHrid: "/talisman_types/combat",
+                    slotIndex: 1,
+                    modifiers: [
+                        { hrid: "/talisman_modifiers/attack_speed", grade: 5 },
+                        { hrid: "/talisman_modifiers/armor", grade: 5 },
+                    ],
+                },
+            ],
         },
-        food: [
-            {
-                hrid: "/items/spaceberry_cake",
-                triggers: [{ dependencyHrid: "/combat_trigger_dependencies/self", conditionHrid: "/combat_trigger_conditions/missing_hp", comparatorHrid: "/combat_trigger_comparators/greater_than_equal", value: 150 }],
-            },
-            null,
-            null,
-        ],
-        slottedTalismans: [
-            {
-                talismanTypeHrid: "/talisman_types/combat",
-                slotIndex: 1,
-                modifiers: [
-                    { hrid: "/talisman_modifiers/attack_speed", grade: 5 },
-                    { hrid: "/talisman_modifiers/armor", grade: 5 },
-                ],
-            },
-        ],
+        buffs: [],
     };
-    const dragonRes = await runWorkerJob({
-        requestId: 103,
+    const tDragon0 = performance.now();
+    const dragonRes = await runWasmWorkerJob({
         zoneHrid: "/actions/combat/dragon_planet",
         difficultyTier: 0,
-        simulationSeconds: 10800,
+        hours: 24,
         playerDto: dragonDto,
-        playerExtraBuffs: extraBuffs,
     });
+    const tDragonMs = performance.now() - tDragon0;
     if (!(dragonRes.encounters > 0) || !(dragonRes.encountersPerHour > 0)) {
-        throw new Error(`Unexpected dragon_planet sim result: ${JSON.stringify(dragonRes)}`);
+        throw new Error(`Unexpected dragon_planet WASM sim result: ${JSON.stringify(dragonRes)}`);
     }
-    const evergreenRes = await runWorkerJob({
-        requestId: 104,
+    const evergreenRes = await runWasmWorkerJob({
         zoneHrid: "/actions/combat/evergreen_dragon",
         difficultyTier: 0,
-        simulationSeconds: 7200,
+        hours: 24,
         playerDto: dragonDto,
-        playerExtraBuffs: extraBuffs,
     });
     if (!(evergreenRes.encounters > 0) || !(evergreenRes.encountersPerHour > 0)) {
-        throw new Error(`Unexpected evergreen_dragon sim result: ${JSON.stringify(evergreenRes)}`);
+        throw new Error(`Unexpected evergreen_dragon WASM sim result: ${JSON.stringify(evergreenRes)}`);
     }
-    // Verify buildPlayerDtoFromSource extracts /equipment_types/belt & slottedTalismans for both equipped and loadout
+
+    // Verify buildSimPlayerDto extracts WASM { raw, buffs }, 0-indexed 5-slot abilities, belt, talismans, and comDrop integer level
     const prevCachedIcd = state.cachedInitClientData;
-    state.cachedInitClientData = realGameData;
+    state.cachedInitClientData = realFullGameData;
     const eqSnap = {
         characterSkills: [{ skillHrid: "/skills/melee", level: 100 }],
         characterItems: [
             { itemHrid: "/items/dragon_belt", enhancementLevel: 10, count: 1, itemLocationHrid: "/item_locations/belt" },
             { itemHrid: "/items/holy_sword", enhancementLevel: 10, count: 1, itemLocationHrid: "/item_locations/main_hand" },
         ],
+        combatUnit: {
+            combatAbilities: [
+                { abilityHrid: "/abilities/cleave", level: 80, slotNumber: 1 },
+            ],
+        },
         characterTalismanMap: {
             "501": { id: 501, slotIndex: 1, talismanTypeHrid: "/talisman_types/combat", modifiers: [{ hrid: "/talisman_modifiers/attack_speed", grade: 5 }] },
             "502": { id: 502, slotIndex: 0, talismanTypeHrid: "/talisman_types/combat", modifiers: [{ hrid: "/talisman_modifiers/armor", grade: 5 }] },
@@ -772,63 +789,44 @@ let realFullGameData = null;
                 talismanIdMap: { "1": 502 },
                 foodItemHrids: [],
                 drinkItemHrids: [],
-                abilityMap: {},
+                abilityMap: { "2": "/abilities/cleave" },
             },
         },
+        communityActionTypeBuffsDict: {
+            "/action_types/combat": [{
+                uniqueHrid: "/buff_uniques/combat_community_buff",
+                typeHrid: "/buff_types/combat_drop_quantity",
+                flatBoost: 0.2,
+                flatBoostLevelBonus: 0.095,
+                ratioBoost: 0,
+                ratioBoostLevelBonus: 0,
+            }],
+        },
     };
-    const eqDtoBuilt = api.buildSimPlayerDto("__equipped__", eqSnap, {}, realGameData, []);
-    const loDtoBuilt = api.buildSimPlayerDto("99", eqSnap, {}, realGameData, []);
+    const eqDtoBuilt = api.buildSimPlayerDto("__equipped__", eqSnap, {}, realFullGameData);
+    const loDtoBuilt = api.buildSimPlayerDto("99", eqSnap, {}, realFullGameData);
     state.cachedInitClientData = prevCachedIcd;
-    if (eqDtoBuilt?.equipment?.["/equipment_types/belt"]?.hrid !== "/items/dragon_belt"
-        || eqDtoBuilt?.slottedTalismans?.length !== 1
-        || eqDtoBuilt.slottedTalismans[0].slotIndex !== 1
-        || loDtoBuilt?.equipment?.["/equipment_types/belt"]?.enhancementLevel !== 8
-        || loDtoBuilt?.slottedTalismans?.length !== 1
-        || loDtoBuilt.slottedTalismans[0].modifiers?.[0]?.hrid !== "/talisman_modifiers/armor") {
-        throw new Error(`Belt/talisman DTO extraction failed: eq=${JSON.stringify(eqDtoBuilt?.slottedTalismans)}, lo=${JSON.stringify(loDtoBuilt?.slottedTalismans)}`);
+    if (eqDtoBuilt?.raw?.equipment?.["/equipment_types/belt"]?.hrid !== "/items/dragon_belt"
+        || eqDtoBuilt?.raw?.abilities?.length !== 5
+        || eqDtoBuilt?.raw?.abilities?.[0]?.hrid !== "/abilities/cleave"
+        || eqDtoBuilt?.raw?.characterTalismans?.length !== 1
+        || eqDtoBuilt.raw.characterTalismans[0].slotIndex !== 1
+        || loDtoBuilt?.raw?.equipment?.["/equipment_types/belt"]?.enhancementLevel !== 8
+        || loDtoBuilt?.raw?.abilities?.[1]?.hrid !== "/abilities/cleave"
+        || loDtoBuilt?.raw?.characterTalismans?.length !== 1
+        || loDtoBuilt.raw.characterTalismans[0].modifiers?.[0]?.hrid !== "/talisman_modifiers/armor") {
+        throw new Error(`WASM DTO extraction failed: eq=${JSON.stringify(eqDtoBuilt?.raw)}, lo=${JSON.stringify(loDtoBuilt?.raw)}`);
     }
-    console.log(
-        `  [PASS CHECK] Live shykai Dec-26 Engine (Dragon Planet EPH=${dragonRes.encountersPerHour.toFixed(1)}, Evergreen EPH=${evergreenRes.encountersPerHour.toFixed(1)}) + Belt & Talismans`
-    );
-
-    // 13c. Verify early-death-abort terminates hopeless 24h runs quickly without losing unsafe classification
-    const tEarly0 = Date.now();
-    const earlyAbyssRes = await runWorkerJob({
-        requestId: 105,
-        zoneHrid: "/actions/combat/infernal_abyss",
-        difficultyTier: 0,
-        simulationSeconds: 86400,
-        earlyAbortMaxDeathsPerHour: 0,
-        playerDto: baseDto,
-        playerExtraBuffs: extraBuffs,
-    });
-    const tEarlyMs = Date.now() - tEarly0;
-    if (!earlyAbyssRes.abortedEarly || !(earlyAbyssRes.deathsPerHour > 0) || !(earlyAbyssRes.simulatedHours < 4)) {
-        throw new Error(`Expected early death abort on hopeless 24h Infernal Abyss, got: ${JSON.stringify(earlyAbyssRes)}`);
+    const comDropEntry = eqDtoBuilt?.buffs?.find((b) => b.key === "comDrop");
+    if (comDropEntry?.value !== 20) {
+        throw new Error(`Expected comDrop fallback integer level 20 (for 0.295), got ${JSON.stringify(comDropEntry)}`);
     }
     if (api.computeOptimalSimWorkerCount(12) < 2) {
         throw new Error("Expected computeOptimalSimWorkerCount >= 2");
     }
-    if (src.includes("async processEvent(event)")) {
-        throw new Error("Expected CombatSimulator.processEvent to be de-asynced for fast synchronous simulation");
-    }
-    if (!src.includes("function dispatchNextSimJob()") || !src.includes("function runFastSimulate(")) {
-        throw new Error("Expected event-driven queue & fast synchronous simulate loop in bundle");
-    }
     console.log(
-        `  [PASS CHECK] Fast Sim Engine (de-async + early-death abort in ${tEarlyMs}ms, simHours=${earlyAbyssRes.simulatedHours.toFixed(2)}h, deaths=${earlyAbyssRes.deathsPerHour.toFixed(1)}/h)`
+        `  [PASS CHECK] Live Rust/WASM Engine (Dragon Planet 24h in ${tDragonMs.toFixed(1)}ms EPH=${dragonRes.encountersPerHour.toFixed(1)}, Evergreen EPH=${evergreenRes.encountersPerHour.toFixed(1)}) + Belt/Talismans/0-idx Abilities/comDrop=20`
     );
-
-    // Verify extractLabyrinthUpgradesForSim avoids double-counting buffs already in extraBuffs
-    const dedupUpg = api.extractLabyrinthUpgradesForSim(
-        { characterLabyrinth: { labyrinthAttackSpeedLevel: 8, labyrinthCombatDamageLevel: 10 } },
-        {},
-        [{ uniqueHrid: "/buff_uniques/labyrinth_upgrade_attack_speed", typeHrid: "/buff_types/attack_speed" }]
-    );
-    if ("/buff_uniques/labyrinth_upgrade_attack_speed" in dedupUpg || dedupUpg["/buff_uniques/labyrinth_upgrade_combat_damage"] !== 10) {
-        throw new Error(`extractLabyrinthUpgradesForSim dedup failed: ${JSON.stringify(dedupUpg)}`);
-    }
-    console.log("  [PASS CHECK] extractLabyrinthUpgradesForSim deduplication (no double-counting)");
 }
 
 // 14. Multi-loadout pickBestLoadoutResult verification
@@ -880,7 +878,8 @@ let realFullGameData = null;
 
 // 15. Verify Combat Simulator bundle wiring
 for (const marker of [
-    "SHYKAI_SIM_WORKER_CHUNK",
+    "state.createSharedWasmCombatWorker = () => makeWorker()",
+    "if (data.ictimePlusZone)",
     "initCombatSimWsHook()",
     "pickBestLoadoutResult",
     "runCombatSimForZones",
@@ -1076,26 +1075,35 @@ for (const marker of [
     }
     delete globalThis.localStorage;
 
-    // Verify bundle parseLocalizedItemNamesFromScript extracts combat actions & monsters
-    const parseFnBlock = extract("function parseLocalizedItemNamesFromScript", "async function loadLocalizedItemNames");
+    // Verify bundle loadChineseNames extracts items, combat actions & monsters from i18n zh resource bundle
+    const loadZhBlock = extract("async function loadChineseNames(i18n)", "    function getLocalizedItemName(");
     const mockI18nState = {
+        translationLoadStarted: false,
+        isShutDown: false,
         localizedItemNameMap: new Map(),
         localizedActionNameMap: new Map(),
         localizedMonsterNameMap: new Map(),
+        itemTooltipDataCache: new Map(),
+        timeCalculatorContainer: null,
+        detailPanel: null,
     };
-    const parseFn = new Function(
-        "state", "decodeEscapedJsonString",
-        `${parseFnBlock}\nreturn parseLocalizedItemNamesFromScript;`
-    )(mockI18nState, (s) => JSON.parse(`"${s}"`));
-    const addedI18n = parseFn('{"/items/cheese":"奶酪","/actions/combat/rat":"老杰瑞","/monsters/frog":"绿青蛙","/actions/combat/fly":"Fly"}');
+    const loadZhFn = new Function(
+        "state", "refreshOpenTooltips",
+        `let _cachedCombatZonesRef = null;\n${loadZhBlock}\nreturn loadChineseNames;`
+    )(mockI18nState, () => {});
+    await loadZhFn({
+        getResourceBundle: () => ({
+            itemNames: { "/items/cheese": "奶酪" },
+            actionNames: { "/actions/combat/rat": "老杰瑞" },
+            combatMonsterNames: { "/monsters/frog": "绿青蛙" },
+        }),
+    });
     if (
-        addedI18n !== 3
-        || mockI18nState.localizedItemNameMap.get("/items/cheese") !== "奶酪"
+        mockI18nState.localizedItemNameMap.get("/items/cheese") !== "奶酪"
         || mockI18nState.localizedActionNameMap.get("/actions/combat/rat") !== "老杰瑞"
         || mockI18nState.localizedMonsterNameMap.get("/monsters/frog") !== "绿青蛙"
-        || mockI18nState.localizedActionNameMap.has("/actions/combat/fly")
     ) {
-        throw new Error(`parseLocalizedItemNamesFromScript combat i18n failed: added=${addedI18n}`);
+        throw new Error(`loadChineseNames combat i18n failed`);
     }
 
     // Verify live i18n takes priority over static COMBAT_ZONE_ZH_NAMES fallback
@@ -1135,42 +1143,34 @@ for (const marker of [
         }
         assertClose("getCombatSimExtraBuffs folded flatBoost", extraFromMap[0].flatBoost, 0.295, 1e-6);
 
-        // 18b. Live shykai worker verifies Lucky Coffee (with Guzzling Pouch +10) + Community Buff (+29.5%)
-        const workerSrc18 = api.buildCombatSimWorkerSource(realFullGameData);
-        const msgs18 = [];
-        const sb18 = {
-            console, Math, Number, String, Array, Object, Map, Set, JSON, Promise, Error,
-            EventTarget, Event, CustomEvent, setTimeout, clearTimeout, structuredClone,
-            postMessage(m) { msgs18.push(m); },
-        };
-        sb18.self = sb18;
-        vm.runInNewContext(workerSrc18, sb18);
+        // 18b. Live Rust/WASM worker verifies Lucky Coffee (with Guzzling Pouch +10) + Community Buff (level 20 => +29.5%)
         const luckyTriggers = realFullGameData.itemDetailMap["/items/lucky_coffee"].consumableDetail.defaultCombatTriggers;
-        await sb18.onmessage({
-            data: {
-                type: "simulate_zone",
-                requestId: 1801,
-                zoneHrid: "/actions/combat/fly",
-                difficultyTier: 0,
-                simulationSeconds: 3600,
-                playerDto: {
-                    hrid: "player1",
+        const r18 = await runWasmWorkerJob({
+            zoneHrid: "/actions/combat/fly",
+            difficultyTier: 0,
+            hours: 24,
+            playerDto: {
+                raw: {
                     staminaLevel: 90, intelligenceLevel: 90, attackLevel: 95, meleeLevel: 95, defenseLevel: 95, rangedLevel: 90, magicLevel: 90,
                     equipment: {
                         "/equipment_types/main_hand": { hrid: "/items/holy_sword", enhancementLevel: 10 },
                         "/equipment_types/pouch": { hrid: "/items/guzzling_pouch", enhancementLevel: 10 },
                     },
+                    characterTalismans: [],
                     food: [null, null, null],
                     drinks: [{ hrid: "/items/lucky_coffee", triggers: luckyTriggers }, null, null],
-                    abilities: [null, null, null, null, null, null],
-                    houseRooms: {}, labyrinthUpgrades: {}, guildBuffs: {}, achievements: {}, debuffOnLevelGap: 0,
+                    abilities: [null, null, null, null, null],
+                    houseRooms: {},
+                    achievements: {},
+                    guildCombatBuffs: [],
                 },
-                playerExtraBuffs: extraFromMap,
+                buffs: [
+                    { key: "comDrop", value: 20, end: Date.now() + 86400e3 },
+                ],
             },
         });
-        const r18 = msgs18.find((m) => m.requestId === 1801);
-        assertClose("Live shykai Lucky Coffee + Pouch+10 dropRatePct", r18.dropRatePct, 16.935, 0.05);
-        assertClose("Live shykai Community Buff dropQtyPct", r18.dropQtyPct, 29.5, 0.05);
+        assertClose("Live WASM Lucky Coffee + Pouch+10 dropRatePct", r18.dropRatePct, 16.935, 0.05);
+        assertClose("Live WASM Community Buff (Lv20) dropQtyPct", r18.dropQtyPct, 29.5, 0.05);
 
         // 18c. Manual 1P/2P/3P auto-applies Community Buff & Lucky Coffee when manual overrides are 0
         const prevItemMap = state.itemDetailMap;
@@ -1464,7 +1464,8 @@ for (const marker of [
         "calculateProcessingPair", "getActionSummary", "PROCESSABLE_ITEM_MAP", "SPECIAL_GATHERING_BYPRODUCTS", "isProductionAction",
         "getEffectiveOutputCountPerAction", "getAdjustedInputs", "getDependencyFailureReason",
         "itemDependsOnCurrentRecipe", "getDependentTeaTimeRelation", "isRecursiveDependencyFailureReason",
-        "getProcessingOutputOffsets", "isOverflowZeroTimeItem", "getProcessedGatheringByproductCredits",
+        "getProcessingOutputOffsets", "isOverflowZeroTimeItem", "getGatheringByproductCredits",
+        "getCombatScrollValue", "isCombatEssenceEphPricingEnabled", "GEM_ITEM_HRIDS",
         `
         function getRecipeInputSeconds(_outputItemHrid, inputItemHrid, stack) {
             return calculateItemSeconds(inputItemHrid, stack, false);
@@ -1541,7 +1542,10 @@ for (const marker of [
         () => false,
         () => [],
         () => false,
-        () => []
+        () => [],
+        () => null,
+        () => false,
+        new Set()
     );
 
     // 21a. Unconfigured combat drop returns null (infinite), never 0, and sets failure reason
@@ -1798,16 +1802,16 @@ for (const marker of [
         const f6 = buildLabInfo();
         if (f6 !== null) throw new Error(`Expected F6 / 5h Labyrinth info to be null, got ${JSON.stringify(f6)}`);
 
-        // 24b. Mirage Nebula / Ethereal Fiber mappings
+        // 24b. Mirage Nebula / Ethereal Fiber mappings (v2.1.20 GATHERING_BYPRODUCTS)
         if (!src.includes('["/items/ethereal_fiber", "/items/ethereal_fabric"]')) {
             throw new Error("Missing PROCESSABLE_ITEM_MAP entry for ethereal_fiber -> ethereal_fabric");
         }
-        if (!src.includes('{ itemHrid: "/items/ethereal_fiber", byproductItemHrid: "/items/radiant_fabric"')) {
-            throw new Error("Missing PROCESSED_BYPRODUCT_CREDIT_SETTINGS entry for ethereal_fiber -> radiant_fabric");
+        if (!src.includes('"/items/ethereal_fiber": { raw: "/items/radiant_fiber", rawKey: "etherealFiberRawByproductCredit", processedKey: "etherealFiberProcessedByproductCredit" }')) {
+            throw new Error("Missing GATHERING_BYPRODUCTS entry for ethereal_fiber -> radiant_fiber");
         }
 
         // 24c. Test-server behavior: queueTimeCalculatorRefresh allowed, saveTimeCalculatorData clears caches without writing storage or syncing
-        const queueRefreshBlock = extract("function queueTimeCalculatorRefresh()", "    function getConsumableValueDetail(");
+        const queueRefreshBlock = extract("function queueTimeCalculatorRefresh()", "    function getConsumableValueDetailNormalized(");
         if (queueRefreshBlock.includes("isTestServer")) {
             throw new Error("Expected queueTimeCalculatorRefresh not to bail out on isTestServer");
         }
@@ -1903,7 +1907,7 @@ for (const marker of [
             GM_addValueChangeListener: () => 0, GM_removeValueChangeListener: () => {},
             MutationObserver: class { observe() {} disconnect() {} },
             Element: class {}, HTMLElement: class {}, Node: { TEXT_NODE: 3 }, WebSocket: class { constructor() {} },
-            addEventListener: () => {}, removeEventListener: () => {},
+            addEventListener: () => {}, removeEventListener: () => {}, matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }), crypto: globalThis.crypto, queueMicrotask: (fn) => Promise.resolve().then(fn),
         };
         simSandbox.window = simSandbox;
         simSandbox.globalThis = simSandbox;
@@ -2074,7 +2078,7 @@ for (const marker of [
             GM_addValueChangeListener: () => 0, GM_removeValueChangeListener: () => {},
             MutationObserver: class { observe() {} disconnect() {} },
             Element: class {}, HTMLElement: class {}, Node: { TEXT_NODE: 3 }, WebSocket: class { constructor() {} },
-            addEventListener: () => {}, removeEventListener: () => {},
+            addEventListener: () => {}, removeEventListener: () => {}, matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }), crypto: globalThis.crypto, queueMicrotask: (fn) => Promise.resolve().then(fn),
         };
         simSandbox.window = simSandbox;
         simSandbox.globalThis = simSandbox;
@@ -2259,7 +2263,7 @@ for (const marker of [
             GM_addValueChangeListener: () => 0, GM_removeValueChangeListener: () => {},
             MutationObserver: class { observe() {} disconnect() {} },
             Element: class {}, HTMLElement: class {}, Node: { TEXT_NODE: 3 }, WebSocket: class { constructor() {} },
-            addEventListener: () => {}, removeEventListener: () => {},
+            addEventListener: () => {}, removeEventListener: () => {}, matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }), crypto: globalThis.crypto, queueMicrotask: (fn) => Promise.resolve().then(fn),
         };
         simSandbox.window = simSandbox;
         simSandbox.globalThis = simSandbox;
@@ -2415,7 +2419,7 @@ for (const marker of [
         GM_addValueChangeListener: () => 0, GM_removeValueChangeListener: () => {},
         MutationObserver: class { observe() {} disconnect() {} },
         Element: class {}, HTMLElement: class {}, Node: { TEXT_NODE: 3 }, WebSocket: class { constructor() {} },
-        addEventListener: () => {}, removeEventListener: () => {},
+        addEventListener: () => {}, removeEventListener: () => {}, matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }), crypto: globalThis.crypto, queueMicrotask: (fn) => Promise.resolve().then(fn),
     };
     simSandbox.window = simSandbox;
     simSandbox.globalThis = simSandbox;
@@ -2565,7 +2569,7 @@ for (const marker of [
         GM_addValueChangeListener: () => 0, GM_removeValueChangeListener: () => {},
         MutationObserver: class { observe() {} disconnect() {} },
         Element: class {}, HTMLElement: class {}, Node: { TEXT_NODE: 3 }, WebSocket: class { constructor() {} },
-        addEventListener: () => {}, removeEventListener: () => {},
+        addEventListener: () => {}, removeEventListener: () => {}, matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }), crypto: globalThis.crypto, queueMicrotask: (fn) => Promise.resolve().then(fn),
     };
     simSandbox.window = simSandbox;
     simSandbox.globalThis = simSandbox;
@@ -2660,7 +2664,7 @@ for (const marker of [
         GM_addValueChangeListener: () => 0, GM_removeValueChangeListener: () => {},
         MutationObserver: class { observe() {} disconnect() {} },
         Element: class {}, HTMLElement: class {}, Node: { TEXT_NODE: 3 }, WebSocket: class { constructor() {} },
-        addEventListener: () => {}, removeEventListener: () => {},
+        addEventListener: () => {}, removeEventListener: () => {}, matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }), crypto: globalThis.crypto, queueMicrotask: (fn) => Promise.resolve().then(fn),
     };
     simSandbox.window = simSandbox;
     simSandbox.globalThis = simSandbox;
@@ -2800,7 +2804,7 @@ for (const marker of [
         GM_addValueChangeListener: () => 0, GM_removeValueChangeListener: () => {},
         MutationObserver: class { observe() {} disconnect() {} },
         Element: class {}, HTMLElement: class {}, Node: { TEXT_NODE: 3 }, WebSocket: class { constructor() {} },
-        addEventListener: () => {}, removeEventListener: () => {},
+        addEventListener: () => {}, removeEventListener: () => {}, matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }), crypto: globalThis.crypto, queueMicrotask: (fn) => Promise.resolve().then(fn),
     };
     simSandbox.window = simSandbox;
     simSandbox.globalThis = simSandbox;
@@ -2946,7 +2950,7 @@ for (const marker of [
         GM_addValueChangeListener: () => 0, GM_removeValueChangeListener: () => {},
         MutationObserver: class { observe() {} disconnect() {} },
         Element: class {}, HTMLElement: class {}, Node: { TEXT_NODE: 3 }, WebSocket: class { constructor() {} },
-        addEventListener: () => {}, removeEventListener: () => {},
+        addEventListener: () => {}, removeEventListener: () => {}, matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }), crypto: globalThis.crypto, queueMicrotask: (fn) => Promise.resolve().then(fn),
     };
     simSandbox.window = simSandbox;
     simSandbox.globalThis = simSandbox;
@@ -3102,22 +3106,22 @@ console.log("\n=== Test 35: Narrow vs Wide Responsive Tab Mounting ===");
     }
 
     // 4) Verify relocation, resize, nav-click, and visibility-aware DomMutationHub markers exist in bundle
-    if (!src.includes("state.timeCalculatorResizeHandler") || !src.includes("state.timeCalculatorNavClickHandler") || !src.includes("ictimeTabListBound") || !src.includes("const isTabButtonVisible = Boolean(")) {
-        throw new Error("Expected resize handler, nav-click handler, visibility-aware DomMutationHub, and idempotent tabList binding in bundle");
+    if (!src.includes("state.timeCalculatorResizeHandler") || !src.includes("state.timeCalculatorNavClickHandler") || !src.includes("state.timeCalculatorTabBinding") || !src.includes("const isTabButtonVisible = Boolean(")) {
+        throw new Error("Expected resize handler, nav-click handler, visibility-aware DomMutationHub, and timeCalculatorTabBinding in bundle");
     }
 
     console.log("  [PASS CHECK] Wide prefers right sidebar, narrow falls back to visible MainPanel, visibility-aware DomMutationHub & nav-click wired");
 }
 
 // =========================================================================
-// Test 36: Upstream v1.0.61 Rebase (Overflow 0s, Processed Byproduct Credit, Broyden, Async Tea Trials)
+// Test 36: Upstream v2.1.20 Rebase (WASM Engine, 3-State Gathering Credit, Zero Gem Time, Scrolls/Tasks)
 // =========================================================================
-console.log("\n=== Test 36: Upstream v1.0.61 Rebase ===");
+console.log("\n=== Test 36: Upstream v2.1.20 Rebase & Shared Rust/WASM Engine ===");
 {
-    for (const marker1061 of [
+    for (const marker2120 of [
         "function isOverflowZeroTimeItem(",
-        "function getProcessedByproductCreditUnitSeconds(",
-        "function getProcessedGatheringByproductCredits(",
+        "function isRawByproductCreditEnabled(",
+        "const GATHERING_BYPRODUCTS = {",
         "function createGemPriceStep(",
         "function* solveGemPriceIterations(",
         "function createTeaTrialCalculator(",
@@ -3126,44 +3130,51 @@ console.log("\n=== Test 36: Upstream v1.0.61 Rebase ===");
         "holyMilkOverflow",
         "arcaneLogOverflow",
         "radiantFiberOverflow",
+        "eternalMilkRawByproductCredit",
         "eternalMilkProcessedByproductCredit",
-        "ancientLogProcessedByproductCredit",
-        "etherealFiberProcessedByproductCredit",
+        "zeroGemTime",
+        "hideCombatSimulation",
+        "updateCombatScrollHistory",
+        "updateCombatTaskHistory",
+        "loadCombatEngine",
+        "state.createSharedWasmCombatWorker = () => makeWorker()",
+        "function loadChineseNames(i18n)",
         "正在比较用茶组合…",
         "window.scheduler?.yield",
     ]) {
-        if (!src.includes(marker1061)) {
-            throw new Error(`Missing upstream v1.0.61 marker in bundle: ${marker1061}`);
+        if (!src.includes(marker2120)) {
+            throw new Error(`Missing upstream v2.1.20 marker in bundle: ${marker2120}`);
         }
     }
-    for (const removed1061 of [
+    for (const removed2120 of [
         "function getCountExpectationAtScaledValue(",
         "function getActionSecondsWithTea(",
         "function getAlchemySecondsWithTea(",
         "function getAlchemyTeaBenefits(",
         "newGatheringByproductCredit",
+        "SHYKAI_SIM_WORKER_CHUNK",
     ]) {
-        if (src.includes(removed1061)) {
-            throw new Error(`Expected removed upstream function/setting to be gone in v1.0.61: ${removed1061}`);
+        if (src.includes(removed2120)) {
+            throw new Error(`Expected removed symbol to be gone in v2.1.20: ${removed2120}`);
         }
     }
 
     // Verify linear processing formula in getDropExpectedCounts:
     // drop: min=1, max=1, rate=1, qtyMul=1, proc=0.2, abundance=0.1 -> total=1*(1+0.2)=1.2, converted=0.24, base=0.96, processed=0.12
-    const fnStart = src.indexOf("function getDropExpectedCounts(");
-    const fnEnd = src.indexOf("function getDirectDisplayOutputCountPerAction(", fnStart);
+    const fnStart = srcNorm.indexOf("function getDropExpectedCounts(");
+    const fnEnd = srcNorm.indexOf("function getDirectDisplayOutputCountPerAction(", fnStart);
     if (fnStart === -1 || fnEnd === -1) {
         throw new Error("Could not extract getDropExpectedCounts from bundle");
     }
     const dropSandbox = {
         clamp01: (v) => Math.max(0, Math.min(1, Number(v) || 0)),
     };
-    vm.runInNewContext(`${src.slice(fnStart, fnEnd)}\nthis.getDropExpectedCounts = getDropExpectedCounts;`, dropSandbox);
+    vm.runInNewContext(`${srcNorm.slice(fnStart, fnEnd)}\nthis.getDropExpectedCounts = getDropExpectedCounts;`, dropSandbox);
     const expCounts = dropSandbox.getDropExpectedCounts({ dropRate: 1, minCount: 1, maxCount: 1 }, 1, 0.2, 0.1);
-    assertClose("v1.0.61 totalExpectedCount (abundance=0.1)", expCounts.totalExpectedCount, 1.2, 1e-9);
-    assertClose("v1.0.61 baseItemExpectedCount (proc=0.2)", expCounts.baseItemExpectedCount, 0.96, 1e-9);
-    assertClose("v1.0.61 processedItemExpectedCount (lone 50%)", expCounts.processedItemExpectedCount, 0.12, 1e-9);
-    console.log("  [PASS CHECK] Upstream v1.0.61 linear processing, overflow 0s, processed byproduct credit, Broyden & async tea trials verified");
+    assertClose("v2.1.20 totalExpectedCount (abundance=0.1)", expCounts.totalExpectedCount, 1.2, 1e-9);
+    assertClose("v2.1.20 baseItemExpectedCount (proc=0.2)", expCounts.baseItemExpectedCount, 0.96, 1e-9);
+    assertClose("v2.1.20 processedItemExpectedCount (lone 50%)", expCounts.processedItemExpectedCount, 0.12, 1e-9);
+    console.log("  [PASS CHECK] Upstream v2.1.20 rebase, 3-state gathering credit, zeroGemTime, & shared Rust/WASM engine verified");
 }
 
 console.log("\nALL REFACTORED ICTIME-MOD VERIFICATION TESTS PASSED!");

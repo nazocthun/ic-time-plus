@@ -1,8 +1,8 @@
     // =========================================================================
     // [ICTime-Mod] Solo Combat Simulator Engine Integration
-    // Wraps shykai/MWICombatSimulatorTest engine (with Guild & Labyrinth fixes)
-    // in a lazy on-demand Web Worker pool. Supports multi-loadout comparison
-    // and one-click batch simulation for all solo / 1P planet zones.
+    // Reuses upstream ICTime v2.1.20's embedded Rust/WASM combat simulator in a
+    // lazy on-demand Web Worker pool. Supports multi-loadout comparison and
+    // one-click batch simulation for all solo / 1P planet zones (T0-T5).
     // =========================================================================
     const SIM_SUPPORTED_EQUIP_TYPES = new Set([
         "/equipment_types/head",
@@ -30,13 +30,15 @@
     ];
     const SIM_COMBAT_BUFF_DICT_KEYS = SIM_COMBAT_BUFF_BASES.flatMap((base) => [`${base}Dict`, `${base}Map`]);
 
-    const LABYRINTH_UPGRADE_KEY_MAP = {
-        "/buff_uniques/labyrinth_upgrade_attack_speed": "labyrinthAttackSpeedLevel",
-        "/buff_uniques/labyrinth_upgrade_cast_speed": "labyrinthCastSpeedLevel",
-        "/buff_uniques/labyrinth_upgrade_combat_damage": "labyrinthCombatDamageLevel",
-        "/buff_uniques/labyrinth_upgrade_critical_rate": "labyrinthCriticalRateLevel",
-        "/buff_uniques/labyrinth_upgrade_experience": "labyrinthExperienceLevel",
-    };
+    const SIM_COMBAT_SEAL_TYPES = new Set([
+        "attack_speed",
+        "cast_speed",
+        "combat_drop",
+        "critical_rate",
+        "damage",
+        "rare_find",
+        "wisdom",
+    ]);
 
     const SIM_WS_INCREMENTAL_FIELDS = [
         "characterItems",
@@ -46,13 +48,17 @@
         "actionTypeDrinkSlotsMap",
         "combatUnit",
         "characterAbilities",
+        "characterAbilityMap",
         "abilityCombatTriggersMap",
         "consumableCombatTriggersMap",
         "characterHouseRoomMap",
         "characterAchievements",
+        "characterAchievementMap",
         "characterLoadoutMap",
         "characterTalismanMap",
         "characterTalismans",
+        "characterBuffs",
+        "communityBuffs",
         "characterLabyrinth",
         "characterInfo",
         ...SIM_COMBAT_BUFF_DICT_KEYS,
@@ -60,8 +66,6 @@
 
     let _simCapturedCharData = null;
     let _simWorkerPool = [];
-    let _simWorkerBlobUrl = null;
-    let _simWorkerGameDataRef = null;
     let _simWorkerReqId = 0;
     const _simJobQueue = [];
 
@@ -73,7 +77,6 @@
         const cap = isMobile ? Math.min(maxWorkers, 2) : maxWorkers;
         if (!Number.isFinite(hw) || hw <= 2) return Math.max(1, Math.min(cap, hw || 2));
         if (hw <= 4) return Math.max(2, Math.min(cap, hw - 1));
-        // Reserve 2 logical threads for the browser UI/game tab
         return Math.max(2, Math.min(cap, hw - 2));
     }
 
@@ -111,7 +114,8 @@
                     msg.includes("combatUnit") ||
                     msg.includes("actionType") ||
                     msg.includes("TriggersMap") ||
-                    msg.includes("Talisman")
+                    msg.includes("Talisman") ||
+                    msg.includes("communityBuffs")
                 );
                 if (!maybeInit && !maybeDelta) return msg;
 
@@ -180,7 +184,7 @@
     function mergeReactCharFields(targetObj, srcState) {
         if (!srcState || typeof srcState !== "object") return;
         const keys = [
-            "characterItemMap", "characterItems", "characterEquipment",
+            "characterItemMap", "characterItems", "characterEquipment", "characterItemByLocationMap",
             "characterSkillMap", "characterSkills",
             "actionTypeFoodSlotsDict", "actionTypeFoodSlotsMap",
             "actionTypeDrinkSlotsDict", "actionTypeDrinkSlotsMap",
@@ -190,6 +194,8 @@
             "characterHouseRoomDict", "characterHouseRoomMap",
             "characterAchievements", "characterAchievementMap",
             "characterLoadoutDict", "characterLoadoutMap",
+            "characterTalismanMap", "characterTalismans",
+            "characterBuffs", "communityBuffs",
             "characterLabyrinth", "characterInfo", "character",
             ...SIM_COMBAT_BUFF_DICT_KEYS,
         ];
@@ -205,23 +211,24 @@
         const appState = typeof getGameState === "function" ? getGameState() : null;
         const snap = _simCapturedCharData ? { ..._simCapturedCharData } : {};
 
-        // Always overlay live React fields for items/skills/slots/loadouts/buffs (except fresh WS abilities)
         const wsAbilityFresh = snap._wsAbilityTimestamp && (Date.now() - snap._wsAbilityTimestamp < 10000);
         const savedWsAbilities = wsAbilityFresh ? snap.combatUnit?.combatAbilities?.slice() : null;
 
         if (appState && typeof appState === "object") {
             const directOverlay = [
                 "characterSkillMap", "characterSkills",
-                "characterItemMap", "characterItems",
+                "characterItemMap", "characterItems", "characterItemByLocationMap",
                 "actionTypeDrinkSlotsDict", "actionTypeDrinkSlotsMap",
                 "actionTypeFoodSlotsDict", "actionTypeFoodSlotsMap",
                 "characterLoadoutDict", "characterLoadoutMap",
                 "characterHouseRoomDict", "characterHouseRoomMap",
-                "characterAchievements", "characterLabyrinth",
-                "characterInfo", "character",
+                "characterAchievements", "characterAchievementMap",
+                "characterTalismanMap", "characterTalismans",
+                "characterBuffs", "communityBuffs",
+                "characterLabyrinth", "characterInfo", "character",
                 "abilityCombatTriggersMap", "abilityCombatTriggersDict",
                 "consumableCombatTriggersMap", "consumableCombatTriggersDict",
-                "combatUnit", "characterAbilities",
+                "combatUnit", "characterAbilities", "characterAbilityMap",
                 ...SIM_COMBAT_BUFF_DICT_KEYS,
             ];
             for (const k of directOverlay) {
@@ -229,8 +236,7 @@
             }
         }
 
-        // Shallow walk nearby React fiber nodes for combatUnit / characterAbilities / triggers if still missing
-        if (typeof document !== "undefined" && (!snap.combatUnit || !snap.characterAbilities || !snap.abilityCombatTriggersMap || !snap.characterAchievements)) {
+        if (typeof document !== "undefined" && (!snap.combatUnit || !snap.characterAbilities || !snap.abilityCombatTriggersMap || !snap.characterAchievements || !snap.communityBuffs)) {
             try {
                 const gamePage = document.querySelector('[class^="GamePage"]');
                 const reactKey = gamePage ? Object.keys(gamePage).find((k) => k.startsWith("__reactFiber$")) : "";
@@ -288,7 +294,7 @@
 
         const sources = [{
             id: "__equipped__",
-            name: isZh ? "当前穿戴装备" : "Currently Equipped",
+            name: "当前穿戴装备",
             isEquipped: true,
             isCombatLoadout: true,
         }];
@@ -356,30 +362,86 @@
         return buffs;
     }
 
-    function extractLabyrinthUpgradesForSim(snap, appState, extraBuffs) {
-        const existingUniques = new Set((extraBuffs || []).map((b) => b.uniqueHrid).filter(Boolean));
-        const candidates = [
-            snap?.characterLabyrinth,
-            appState?.characterLabyrinth,
-            state?.characterLabyrinth,
-            snap?.characterInfo,
-            appState?.characterInfo,
-            appState?.character,
-        ];
-        const upgrades = {};
-        for (const [uniqueHrid, propKey] of Object.entries(LABYRINTH_UPGRADE_KEY_MAP)) {
-            if (existingUniques.has(uniqueHrid)) continue; // already in personalActionTypeBuffsDict
-            let level = 0;
-            for (const obj of candidates) {
-                const v = Math.floor(Number(obj?.[propKey] || 0));
-                if (v > 0) {
-                    level = v;
-                    break;
+    function buildWasmCombatBuffsList(snap, appState, now = Date.now()) {
+        const buffs = [];
+        const sources = [appState, snap, state];
+        const seenSeals = new Set();
+        let hasComDrop = false;
+        let hasComExp = false;
+        let hasMooPass = false;
+
+        // 1) Personal combat seals from characterBuffs
+        for (const src of sources) {
+            if (!Array.isArray(src?.characterBuffs) || src.characterBuffs.length === 0) continue;
+            for (const b of src.characterBuffs) {
+                const type = String(b?.hrid || "").split("/").pop();
+                if (!SIM_COMBAT_SEAL_TYPES.has(type)) continue;
+                const end = Date.parse(b.expiresAt);
+                if (!(end > now)) continue;
+                const sealItem = `/items/seal_of_${type}`;
+                if (seenSeals.has(sealItem)) continue;
+                seenSeals.add(sealItem);
+                buffs.push({ key: "seal", value: sealItem, end });
+            }
+            break;
+        }
+
+        // 2) Community buffs (level integer, NOT decimal!)
+        for (const src of sources) {
+            if (!Array.isArray(src?.communityBuffs) || src.communityBuffs.length === 0) continue;
+            for (const b of src.communityBuffs) {
+                const tail = String(b?.hrid || "").split("/").pop();
+                const key = tail === "combat_drop_quantity" ? "comDrop" : (tail === "experience" ? "comExp" : "");
+                if (!key || b.isDone) continue;
+                const startMs = Date.parse(b.startTime);
+                const endMs = Date.parse(b.expireTime);
+                if (Number.isFinite(startMs) && startMs > now) continue;
+                if (!(endMs > now)) continue;
+                const lv = Math.max(1, Math.floor(Number(b.level || 1)));
+                buffs.push({ key, value: lv, end: endMs });
+                if (key === "comDrop") hasComDrop = true;
+                if (key === "comExp") hasComExp = true;
+            }
+            break;
+        }
+
+        // Fallback: derive community buff integer level from communityActionTypeBuffsDict if communityBuffs wasn't populated
+        if (!hasComDrop || !hasComExp) {
+            const comList = readFirstNonEmptyCombatBuffList("communityActionTypeBuffs", sources);
+            for (const raw of comList) {
+                const norm = normalizeSimBuffEntry(raw);
+                if (!norm) continue;
+                if (!hasComDrop && norm.typeHrid === "/buff_types/combat_drop_quantity" && norm.flatBoost > 0) {
+                    const lv = Math.max(1, Math.round((norm.flatBoost - 0.2) / 0.005) + 1);
+                    buffs.push({ key: "comDrop", value: lv, end: now + 86400e3 });
+                    hasComDrop = true;
+                } else if (!hasComExp && norm.typeHrid === "/buff_types/wisdom" && norm.flatBoost > 0) {
+                    const lv = Math.max(1, Math.round((norm.flatBoost - 0.2) / 0.005) + 1);
+                    buffs.push({ key: "comExp", value: lv, end: now + 86400e3 });
+                    hasComExp = true;
                 }
             }
-            if (level > 0) upgrades[uniqueHrid] = level;
         }
-        return upgrades;
+
+        // 3) MooPass
+        for (const src of sources) {
+            const expStr = src?.characterInfo?.mooPassExpireTime;
+            if (!expStr) continue;
+            const endMs = Date.parse(expStr);
+            if (endMs > now) {
+                buffs.push({ key: "mooPass", value: true, end: endMs });
+                hasMooPass = true;
+            }
+            break;
+        }
+        if (!hasMooPass) {
+            const mooList = readFirstNonEmptyCombatBuffList("mooPassActionTypeBuffs", sources);
+            if (mooList.length > 0) {
+                buffs.push({ key: "mooPass", value: true, end: now + 86400e3 });
+            }
+        }
+
+        return buffs;
     }
 
     function resolveSimTriggers(hrid, triggerMap, initClientData) {
@@ -387,6 +449,7 @@
         const raw = Array.isArray(explicit) && explicit.length > 0
             ? explicit
             : (initClientData?.abilityDetailMap?.[hrid]?.defaultCombatTriggers
+                || initClientData?.itemDetailMap?.[hrid]?.consumableDetail?.defaultCombatTriggers
                 || initClientData?.itemDetailMap?.[hrid]?.defaultCombatTriggers
                 || []);
         if (!Array.isArray(raw)) return [];
@@ -400,7 +463,7 @@
             .filter((t) => t.dependencyHrid && t.conditionHrid && t.comparatorHrid);
     }
 
-    function buildSimPlayerDto(sourceId, snap, appState, initClientData, extraBuffs) {
+    function buildSimPlayerDto(sourceId, snap, appState, initClientData) {
         if (!initClientData) return null;
         const skillLevels = {
             attackLevel: 1,
@@ -439,7 +502,8 @@
 
         // Ability level lookup
         const abilityLevelMap = {};
-        for (const ab of simContainerToValues(snap.characterAbilities || snap.characterAbilityMap)) {
+        const charAbilityRows = simContainerToValues(snap.characterAbilities || snap.characterAbilityMap);
+        for (const ab of charAbilityRows) {
             if (ab?.abilityHrid) abilityLevelMap[ab.abilityHrid] = Math.max(1, Number(ab.level || 1));
         }
 
@@ -447,7 +511,9 @@
         const equipment = {};
         const food = [null, null, null];
         const drinks = [null, null, null];
-        const abilities = [null, null, null, null, null, null];
+        // Upstream v2.1.20 Rust/WASM engine expects 0-indexed 5-slot abilities array
+        const abilities = [null, null, null, null, null];
+
         const rawTalismanContainer = snap.characterTalismanMap || snap.characterTalismans || appState?.characterTalismanMap || state.characterTalismanMap;
         const talismanById = new Map();
         for (const t of simContainerToValues(rawTalismanContainer)) {
@@ -478,21 +544,23 @@
                 slotIndex,
             };
         };
-        let slottedTalismans = [];
+        let characterTalismans = [];
 
         if (sourceId === "__equipped__") {
             if (charItems.length > 0) {
                 for (const it of charItems) {
                     if (!it?.itemHrid || !it.itemLocationHrid) continue;
                     if (it.itemLocationHrid === "/item_locations/inventory" || !(Number(it.count ?? 1) > 0)) continue;
-                    const eqType = it.itemLocationHrid.replace("/item_locations/", "/equipment_types/");
+                    const eqType = initClientData?.itemDetailMap?.[it.itemHrid]?.equipmentDetail?.type
+                        || it.itemLocationHrid.replace("/item_locations/", "/equipment_types/");
                     if (!SIM_SUPPORTED_EQUIP_TYPES.has(eqType)) continue;
                     equipment[eqType] = { hrid: it.itemHrid, enhancementLevel: Math.max(0, Number(it.enhancementLevel || 0)) };
                 }
             } else if (snap.characterEquipment) {
                 for (const it of simContainerToValues(snap.characterEquipment)) {
                     if (!it?.itemHrid || !it.itemLocationHrid) continue;
-                    const eqType = it.itemLocationHrid.replace("/item_locations/", "/equipment_types/");
+                    const eqType = initClientData?.itemDetailMap?.[it.itemHrid]?.equipmentDetail?.type
+                        || it.itemLocationHrid.replace("/item_locations/", "/equipment_types/");
                     if (!SIM_SUPPORTED_EQUIP_TYPES.has(eqType)) continue;
                     equipment[eqType] = { hrid: it.itemHrid, enhancementLevel: Math.max(0, Number(it.enhancementLevel || 0)) };
                 }
@@ -515,24 +583,29 @@
                 if (dh) drinks[i] = { hrid: dh, triggers: resolveSimTriggers(dh, triggerMap, initClientData) };
             }
 
-            const rawAbilities = Array.isArray(snap.combatUnit?.combatAbilities) ? snap.combatUnit.combatAbilities : [];
+            const rawAbilities = Array.isArray(snap.combatUnit?.combatAbilities) && snap.combatUnit.combatAbilities.length > 0
+                ? snap.combatUnit.combatAbilities
+                : charAbilityRows.filter((a) => a?.slotNumber > 0);
             const seenAb = new Set();
             const deduped = rawAbilities
                 .filter((a) => a?.abilityHrid && !seenAb.has(a.abilityHrid) && seenAb.add(a.abilityHrid))
                 .sort((a, b) => (a.slotNumber || 0) - (b.slotNumber || 0));
-            let nextSlot = 1;
+            let nextIdx = 0;
             for (const ab of deduped) {
                 const lv = Math.max(1, Number(ab.level || abilityLevelMap[ab.abilityHrid] || 1));
                 const entry = { hrid: ab.abilityHrid, level: lv, triggers: resolveSimTriggers(ab.abilityHrid, triggerMap, initClientData) };
-                if (ab.slotNumber > 0 && ab.slotNumber <= 5) {
-                    abilities[ab.slotNumber] = entry;
-                } else if (nextSlot <= 5) {
-                    abilities[nextSlot] = entry;
-                    nextSlot += 1;
+                if (ab.slotNumber >= 1 && ab.slotNumber <= 5) {
+                    abilities[ab.slotNumber - 1] = entry;
+                } else {
+                    while (nextIdx < 5 && abilities[nextIdx] !== null) nextIdx += 1;
+                    if (nextIdx < 5) {
+                        abilities[nextIdx] = entry;
+                        nextIdx += 1;
+                    }
                 }
             }
 
-            slottedTalismans = simContainerToValues(rawTalismanContainer)
+            characterTalismans = simContainerToValues(rawTalismanContainer)
                 .map((t) => toTalismanDto(t))
                 .filter(Boolean)
                 .sort((a, b) => a.slotIndex - b.slotIndex);
@@ -553,14 +626,15 @@
                 }
             }
 
-            for (const [slotHrid, raw] of Object.entries(loadout.wearableMap || {})) {
-                if (!raw) continue;
-                const eqType = slotHrid.replace("/item_locations/", "/equipment_types/");
-                if (!SIM_SUPPORTED_EQUIP_TYPES.has(eqType)) continue;
-                const parts = String(raw).split("::");
+            for (const [slotHrid, rawVal] of Object.entries(loadout.wearableMap || {})) {
+                if (!rawVal) continue;
+                const parts = String(rawVal).split("::");
                 if (parts.length < 4) continue;
                 const itemHrid = parts[2];
                 if (!itemHrid || itemHrid.includes("task_badge")) continue;
+                const eqType = initClientData?.itemDetailMap?.[itemHrid]?.equipmentDetail?.type
+                    || slotHrid.replace("/item_locations/", "/equipment_types/");
+                if (!SIM_SUPPORTED_EQUIP_TYPES.has(eqType)) continue;
                 const enhRaw = parseInt(parts[3], 10);
                 const fallbackEnh = Number.isFinite(enhRaw) ? enhRaw : 0;
                 const enh = useExact
@@ -586,7 +660,7 @@
             for (const [slotStr, abHrid] of Object.entries(loadout.abilityMap || {})) {
                 const slot = parseInt(slotStr, 10);
                 if (!abHrid || !(slot >= 1 && slot <= 5)) continue;
-                abilities[slot] = {
+                abilities[slot - 1] = {
                     hrid: abHrid,
                     level: Math.max(1, Number(abilityLevelMap[abHrid] || 1)),
                     triggers: resolveSimTriggers(abHrid, triggerMap, initClientData),
@@ -601,409 +675,28 @@
                 const dto = toTalismanDto(t, slot);
                 if (dto) loadoutTalismans.push(dto);
             }
-            slottedTalismans = loadoutTalismans.sort((a, b) => a.slotIndex - b.slotIndex);
+            characterTalismans = loadoutTalismans.sort((a, b) => a.slotIndex - b.slotIndex);
         }
 
-        const labyrinthUpgrades = extractLabyrinthUpgradesForSim(snap, appState, extraBuffs);
+        // Only pass genuine guild combat buffs in guildCombatBuffs so W() shrine parsing is clean
+        const guildCombatBuffs = readFirstNonEmptyCombatBuffList("guildActionTypeBuffs", [appState, snap, state])
+            .map(normalizeSimBuffEntry)
+            .filter(Boolean);
 
-        return {
-            hrid: "player1",
+        const raw = {
             ...skillLevels,
             equipment,
-            slottedTalismans,
+            characterTalismans,
             food,
             drinks,
             abilities,
             houseRooms,
-            labyrinthUpgrades,
-            guildBuffs: {},
             achievements,
-            debuffOnLevelGap: 0,
+            guildCombatBuffs,
         };
-    }
+        const buffs = buildWasmCombatBuffsList(snap, appState);
 
-    function buildCombatSimGameDataPayload() {
-        const icd = state.cachedInitClientData;
-        if (!icd) return null;
-        const payload = {};
-        for (let i = 0; i < SHYKAI_SIM_GAME_DATA_KEYS.length; i += 1) {
-            const key = SHYKAI_SIM_GAME_DATA_KEYS[i];
-            payload[key] = icd[key] || state[key] || {};
-        }
-        return payload;
-    }
-
-    function buildCombatSimWorkerSource(gameData) {
-        const gameDataLine = `self.__gameData = ${JSON.stringify(gameData || {})};`;
-        const prelude = `"use strict";
-if (typeof console !== "undefined" && console && typeof console.log === "function") {
-  console.log = function () {};
-}
-${gameDataLine}
-var __webpack_modules__ = {};
-var __webpack_module_cache__ = {};
-function __webpack_require__(moduleId) {
-  var cached = __webpack_module_cache__[moduleId];
-  if (cached !== undefined) return cached.exports;
-  var module = (__webpack_module_cache__[moduleId] = { exports: {} });
-  var factory = __webpack_modules__[moduleId];
-  if (!factory) throw new Error("Missing webpack module: " + moduleId);
-  factory(module, module.exports, __webpack_require__);
-  return module.exports;
-}
-__webpack_require__.o = function (obj, prop) {
-  return Object.prototype.hasOwnProperty.call(obj, prop);
-};
-__webpack_require__.d = function (exports, definition) {
-  for (var key in definition) {
-    if (__webpack_require__.o(definition, key) && !__webpack_require__.o(exports, key)) {
-      Object.defineProperty(exports, key, { enumerable: true, get: definition[key] });
-    }
-  }
-};
-__webpack_require__.r = function (exports) {
-  if (typeof Symbol !== "undefined" && Symbol.toStringTag) {
-    Object.defineProperty(exports, Symbol.toStringTag, { value: "Module" });
-  }
-  Object.defineProperty(exports, "__esModule", { value: true });
-};
-var __webpack_chunk_array__ = [];
-__webpack_chunk_array__.push = function (data) {
-  var moreModules = data[1] || {};
-  for (var moduleId in moreModules) {
-    if (__webpack_require__.o(moreModules, moduleId)) {
-      __webpack_modules__[moduleId] = moreModules[moduleId];
-    }
-  }
-};
-self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
-
-        const suffix = `
-(function () {
-  var Player = __webpack_require__("./src/combatsimulator/player.js").default;
-  var CombatUnit = __webpack_require__("./src/combatsimulator/combatUnit.js").default;
-  var EventQueue = __webpack_require__("./src/combatsimulator/events/eventQueue.js").default;
-  var Zone = __webpack_require__("./src/combatsimulator/zone.js").default;
-  var CombatSimulator = __webpack_require__("./src/combatsimulator/combatSimulator.js").default;
-  var CombatStartEvent = __webpack_require__("./src/combatsimulator/events/combatStartEvent.js").default;
-  var ONE_SECOND_NS = 1e9;
-  var ONE_HOUR_NS = 3600 * ONE_SECOND_NS;
-
-  // Hot-path optimization 1: Zero-allocation getBuffBoost / getBuffBoosts on CombatUnit (~28% CPU in upstream)
-  var EMPTY_BOOSTS = Object.freeze([]);
-  var ZERO_BOOST = Object.freeze({ ratioBoost: 0, flatBoost: 0 });
-  CombatUnit.prototype.getBuffBoosts = function (type) {
-    var buffs = this.combatBuffs;
-    var first = null;
-    var map = null;
-    for (var k in buffs) {
-      var b = buffs[k];
-      if (!b || b.typeHrid !== type) continue;
-      if (first === null) {
-        first = b;
-      } else if (map === null) {
-        if (first.uniqueHrid === b.uniqueHrid) {
-          var s1 = Math.abs(first.ratioBoost || 0) + Math.abs(first.flatBoost || 0);
-          var s2 = Math.abs(b.ratioBoost || 0) + Math.abs(b.flatBoost || 0);
-          if (s2 > s1) first = b;
-        } else {
-          map = Object.create(null);
-          map[first.uniqueHrid] = first;
-          map[b.uniqueHrid] = b;
-        }
-      } else {
-        var u = b.uniqueHrid;
-        var ex = map[u];
-        if (!ex || (Math.abs(b.ratioBoost || 0) + Math.abs(b.flatBoost || 0)) > (Math.abs(ex.ratioBoost || 0) + Math.abs(ex.flatBoost || 0))) {
-          map[u] = b;
-        }
-      }
-    }
-    if (first === null) return EMPTY_BOOSTS;
-    if (map === null) return [{ ratioBoost: first.ratioBoost, flatBoost: first.flatBoost }];
-    var out = [];
-    for (var uk in map) {
-      var mb = map[uk];
-      out.push({ ratioBoost: mb.ratioBoost, flatBoost: mb.flatBoost });
-    }
-    return out;
-  };
-  CombatUnit.prototype.getBuffBoost = function (type) {
-    var buffs = this.combatBuffs;
-    var first = null;
-    var map = null;
-    for (var k in buffs) {
-      var b = buffs[k];
-      if (!b || b.typeHrid !== type) continue;
-      if (first === null) {
-        first = b;
-      } else if (map === null) {
-        if (first.uniqueHrid === b.uniqueHrid) {
-          var s1 = Math.abs(first.ratioBoost || 0) + Math.abs(first.flatBoost || 0);
-          var s2 = Math.abs(b.ratioBoost || 0) + Math.abs(b.flatBoost || 0);
-          if (s2 > s1) first = b;
-        } else {
-          map = Object.create(null);
-          map[first.uniqueHrid] = first;
-          map[b.uniqueHrid] = b;
-        }
-      } else {
-        var u = b.uniqueHrid;
-        var ex = map[u];
-        if (!ex || (Math.abs(b.ratioBoost || 0) + Math.abs(b.flatBoost || 0)) > (Math.abs(ex.ratioBoost || 0) + Math.abs(ex.flatBoost || 0))) {
-          map[u] = b;
-        }
-      }
-    }
-    if (first === null) return ZERO_BOOST;
-    if (map === null) return { ratioBoost: first.ratioBoost, flatBoost: first.flatBoost };
-    var r = 0;
-    var f = 0;
-    for (var uk in map) {
-      var mb = map[uk];
-      r += mb.ratioBoost;
-      f += mb.flatBoost;
-    }
-    return { ratioBoost: r, flatBoost: f };
-  };
-
-  // Hot-path optimization 2: Native binary min-heap on EventQueue (eliminates heap-js __spreadArray/__read ~17% CPU)
-  function heapSiftUp(arr, i) {
-    var item = arr[i];
-    var t = item.time;
-    while (i > 0) {
-      var p = (i - 1) >> 1;
-      if (arr[p].time <= t) break;
-      arr[i] = arr[p];
-      i = p;
-    }
-    arr[i] = item;
-  }
-  function heapSiftDown(arr, i, n) {
-    var item = arr[i];
-    var t = item.time;
-    var half = n >> 1;
-    while (i < half) {
-      var l = (i << 1) + 1;
-      var r = l + 1;
-      var best = (r < n && arr[r].time < arr[l].time) ? r : l;
-      if (t <= arr[best].time) break;
-      arr[i] = arr[best];
-      i = best;
-    }
-    arr[i] = item;
-  }
-  EventQueue.prototype.clear = function () {
-    this._h = [];
-  };
-  EventQueue.prototype.addEvent = function (event) {
-    var h = this._h || (this._h = []);
-    h.push(event);
-    heapSiftUp(h, h.length - 1);
-  };
-  EventQueue.prototype.getNextEvent = function () {
-    var h = this._h;
-    if (!h || h.length === 0) return undefined;
-    var top = h[0];
-    var last = h.pop();
-    if (h.length > 0) {
-      h[0] = last;
-      heapSiftDown(h, 0, h.length);
-    }
-    return top;
-  };
-  EventQueue.prototype.containsEventOfType = function (type) {
-    var h = this._h;
-    if (!h) return false;
-    for (var i = 0; i < h.length; i += 1) {
-      if (h[i].type === type) return true;
-    }
-    return false;
-  };
-  EventQueue.prototype.containsEventOfTypeAndHrid = function (type, hrid) {
-    var h = this._h;
-    if (!h) return false;
-    for (var i = 0; i < h.length; i += 1) {
-      if (h[i].type === type && h[i].hrid === hrid) return true;
-    }
-    return false;
-  };
-  EventQueue.prototype.clearMatching = function (fn) {
-    var h = this._h;
-    if (!h || h.length === 0) return false;
-    var write = 0;
-    var cleared = false;
-    for (var i = 0; i < h.length; i += 1) {
-      if (fn(h[i])) {
-        cleared = true;
-      } else {
-        h[write++] = h[i];
-      }
-    }
-    if (!cleared) return false;
-    h.length = write;
-    for (var j = (write >> 1) - 1; j >= 0; j -= 1) {
-      heapSiftDown(h, j, write);
-    }
-    return true;
-  };
-  EventQueue.prototype.getMatching = function (fn) {
-    var h = this._h;
-    if (!h) return null;
-    for (var i = 0; i < h.length; i += 1) {
-      if (fn(h[i])) return h[i];
-    }
-    return null;
-  };
-
-  function cloneVal(v) {
-    if (v === null || v === undefined) return v;
-    if (typeof structuredClone === "function") return structuredClone(v);
-    return JSON.parse(JSON.stringify(v));
-  }
-
-  function runFastSimulate(simulator, simTimeLimitNs, maxDeathsPerHour) {
-    simulator.reset();
-    simulator.eventQueue.addEvent(new CombatStartEvent(0));
-
-    var checkEarlyDeath = typeof maxDeathsPerHour === "number" && Number.isFinite(maxDeathsPerHour) && maxDeathsPerHour >= 0;
-    var simHoursTotal = simTimeLimitNs / ONE_HOUR_NS;
-    var guaranteedUnsafeDeaths = checkEarlyDeath
-      ? (maxDeathsPerHour <= 0 ? 1 : Math.floor(maxDeathsPerHour * simHoursTotal) + 1)
-      : Infinity;
-    var fastDeathThreshold = Math.max(guaranteedUnsafeDeaths, 5);
-    var abortedEarly = false;
-    var ticks = 0;
-
-    while (simulator.simulationTime < simTimeLimitNs) {
-      var nextEvent = simulator.eventQueue.getNextEvent();
-      if (!nextEvent) break;
-      simulator.processEvent(nextEvent);
-      if (checkEarlyDeath && ((++ticks & 255) === 0)) {
-        var pDeaths = Number((simulator.simResult.deaths && simulator.simResult.deaths["player1"]) || 0);
-        if (pDeaths >= guaranteedUnsafeDeaths && (simulator.simulationTime >= ONE_HOUR_NS || pDeaths >= fastDeathThreshold)) {
-          abortedEarly = true;
-          break;
-        }
-      }
-    }
-
-    simulator.simResult.isDungeon = Boolean(simulator.zone && simulator.zone.isDungeon);
-    simulator.simResult.simulatedTime = simulator.simulationTime;
-    for (var i = 0; i < simulator.players.length; i += 1) {
-      simulator.simResult.setDropRateMultipliers(simulator.players[i]);
-      simulator.simResult.setManaUsed(simulator.players[i]);
-    }
-    return { simResult: simulator.simResult, abortedEarly: abortedEarly };
-  }
-
-  async function runZoneJob(job) {
-    var simSeconds = Math.max(60, Number(job.simulationSeconds) || 86400);
-    var tier = Math.max(0, Math.floor(Number(job.difficultyTier) || 0));
-    var zone = new Zone(job.zoneHrid, tier);
-    if (zone.monsterSpawnInfo && Array.isArray(zone.monsterSpawnInfo.bossSpawns) && zone.monsterSpawnInfo.bossSpawns.length === 0) {
-      zone.monsterSpawnInfo.bossSpawns = null;
-    }
-    var player = Player.createFromDTO(cloneVal(job.playerDto));
-    player.extraBuffs = Array.isArray(job.playerExtraBuffs) ? cloneVal(job.playerExtraBuffs) : [];
-    player.zoneBuffs = Array.isArray(zone.buffs) ? zone.buffs : [];
-
-    var simulator = new CombatSimulator([player], zone, null, { enableHpMpVisualization: false });
-    var maxDeathsArg = typeof job.earlyAbortMaxDeathsPerHour === "number" ? job.earlyAbortMaxDeathsPerHour : null;
-    var runOut = runFastSimulate(simulator, Math.floor(simSeconds * ONE_SECOND_NS), maxDeathsArg);
-    var simResult = runOut.simResult;
-    var abortedEarly = runOut.abortedEarly;
-
-    var encounters = Math.max(0, Number(simResult && simResult.encounters) || 0);
-    var lastFinishNs = Number(simResult && simResult.lastEncounterFinishTime) || 0;
-    var simTimeNs = Number(simResult && simResult.simulatedTime) || (simSeconds * ONE_SECOND_NS);
-    var completedNs = lastFinishNs > 0 ? lastFinishNs : simTimeNs;
-    var completedHours = completedNs > 0 ? completedNs / ONE_HOUR_NS : 0;
-    var deathDenomHours = abortedEarly
-      ? Math.max(completedHours, simTimeNs / ONE_HOUR_NS)
-      : completedHours;
-
-    var deaths = (simResult && simResult.deaths) || {};
-    var playerDeaths = Math.max(0, Number(deaths["player1"]) || 0);
-    var rawConsUsed = (simResult && simResult.consumablesUsed && simResult.consumablesUsed["player1"]) || {};
-    var consumablesPerHour = [];
-    for (var chrid in rawConsUsed) {
-      if (!Object.prototype.hasOwnProperty.call(rawConsUsed, chrid)) continue;
-      var cnt = Number(rawConsUsed[chrid] || 0);
-      if (cnt > 0 && completedHours > 0) {
-        consumablesPerHour.push({
-          itemHrid: chrid,
-          perHour: Math.round((cnt / completedHours) * 100) / 100,
-        });
-      }
-    }
-
-    var drm = Number(simResult && simResult.dropRateMultiplier && simResult.dropRateMultiplier["player1"]);
-    var rfm = Number(simResult && simResult.rareFindMultiplier && simResult.rareFindMultiplier["player1"]);
-    var cdq = Number(simResult && simResult.combatDropQuantity && simResult.combatDropQuantity["player1"]);
-    if (!Number.isFinite(drm)) drm = 1;
-    if (!Number.isFinite(rfm)) rfm = 1;
-    if (!Number.isFinite(cdq)) cdq = 0;
-
-    // If a drink buff (e.g. Lucky Coffee) was consumed during combat but expired right before simulation ended,
-    // supplement its uptime-weighted drop boost so it isn't dropped at simulation end.
-    var drinkConc = Math.max(0, Number(player.combatDetails && player.combatDetails.combatStats && player.combatDetails.combatStats.drinkConcentration) || 0);
-    var pDrinks = Array.isArray(player.drinks) ? player.drinks : [];
-    for (var di = 0; di < pDrinks.length; di += 1) {
-      var pDrink = pDrinks[di];
-      var dUsed = pDrink && pDrink.hrid ? Number(rawConsUsed[pDrink.hrid] || 0) : 0;
-      if (!(dUsed > 0) || !Array.isArray(pDrink.buffs)) continue;
-      for (var bi = 0; bi < pDrink.buffs.length; bi += 1) {
-        var db = pDrink.buffs[bi];
-        if (!db || !db.typeHrid) continue;
-        if (player.combatBuffs && db.uniqueHrid && player.combatBuffs[db.uniqueHrid]) continue;
-        var baseDurSec = Number(db.duration || pDrink.cooldownDuration || 300e9) / 1e9;
-        var effDurSec = Math.max(10, baseDurSec / (1 + drinkConc));
-        var uptime = completedHours > 0 ? Math.min(1, (dUsed * effDurSec) / (completedHours * 3600)) : 0;
-        var effFlat = (Number(db.flatBoost || 0) || 0) * (1 + drinkConc) * uptime;
-        var effRatio = (Number(db.ratioBoost || 0) || 0) * (1 + drinkConc) * uptime;
-        if (db.typeHrid === "/buff_types/combat_drop_rate") {
-          drm += drm * effRatio + effFlat;
-        } else if (db.typeHrid === "/buff_types/rare_find") {
-          rfm += rfm * effRatio + effFlat;
-        } else if (db.typeHrid === "/buff_types/combat_drop_quantity") {
-          cdq += (1 + cdq) * effRatio + effFlat;
-        }
-      }
-    }
-
-    return {
-      encounters: encounters,
-      encountersPerHour: completedHours > 0 ? encounters / completedHours : 0,
-      deathsPerHour: deathDenomHours > 0 ? playerDeaths / deathDenomHours : 0,
-      simulatedHours: completedHours,
-      abortedEarly: abortedEarly,
-      actualConsumables: consumablesPerHour,
-      dropRatePct: Number.isFinite(drm) ? Math.max(0, (drm - 1) * 100) : 0,
-      rareFindPct: Number.isFinite(rfm) ? Math.max(0, (rfm - 1) * 100) : 0,
-      dropQtyPct: Number.isFinite(cdq) ? Math.max(0, cdq * 100) : 0,
-    };
-  }
-
-  self.onmessage = async function (event) {
-    var data = event && event.data ? event.data : {};
-    if (data.type !== "simulate_zone") return;
-    try {
-      var res = await runZoneJob(data);
-      res.type = "zone_result";
-      res.requestId = data.requestId;
-      self.postMessage(res);
-    } catch (err) {
-      self.postMessage({
-        type: "zone_error",
-        requestId: data.requestId,
-        error: err && err.message ? err.message : String(err),
-      });
-    }
-  };
-})();`;
-
-        return [prelude, SHYKAI_SIM_VENDOR_CHUNK, SHYKAI_SIM_WORKER_CHUNK, suffix].join("\n\n");
+        return { raw, buffs };
     }
 
     function destroyCombatSimWorkerPool(reason = "Worker pool terminated") {
@@ -1019,35 +712,23 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                 try { entry.pendingReject(err); } catch (_err) {}
             }
         }
-        if (_simWorkerBlobUrl) {
-            try { URL.revokeObjectURL(_simWorkerBlobUrl); } catch (_err) {}
-            _simWorkerBlobUrl = null;
-        }
         _simWorkerPool = [];
-        _simWorkerGameDataRef = null;
     }
 
-    function ensureCombatSimWorkerPool() {
-        const gameData = buildCombatSimGameDataPayload();
-        if (!gameData) {
-            throw new Error(isZh ? "缺少 initClientData 游戏数据，无法启动战斗模拟器" : "Missing initClientData");
+    async function ensureCombatSimWorkerPool() {
+        if (typeof state.createSharedWasmCombatWorker !== "function") {
+            throw new Error("内置 WASM 战斗模拟引擎尚未初始化，请稍候或刷新页面重试");
         }
-        if (_simWorkerPool.length > 0 && _simWorkerGameDataRef === state.cachedInitClientData) {
+        if (_simWorkerPool.length > 0) {
             return _simWorkerPool;
         }
-        destroyCombatSimWorkerPool("Refreshing game data");
-
-        const workerSource = buildCombatSimWorkerSource(gameData);
-        const blob = new Blob([workerSource], { type: "text/javascript" });
-        const blobUrl = URL.createObjectURL(blob);
-        _simWorkerBlobUrl = blobUrl;
         const poolSize = computeOptimalSimWorkerCount(12);
-
-        for (let i = 0; i < poolSize; i += 1) {
-            const worker = new Worker(blobUrl);
+        const workers = await Promise.all(
+            Array.from({ length: poolSize }, () => state.createSharedWasmCombatWorker())
+        );
+        for (const worker of workers) {
             _simWorkerPool.push({ worker, busy: false, pendingReject: null });
         }
-        _simWorkerGameDataRef = state.cachedInitClientData;
         return _simWorkerPool;
     }
 
@@ -1093,7 +774,26 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             };
             entry.worker.addEventListener("message", onMsg);
             entry.worker.addEventListener("error", onErr);
-            entry.worker.postMessage({ ...job.payload, type: "simulate_zone", requestId: reqId });
+
+            const nowMs = Date.now();
+            const hasActiveSeals = Boolean(
+                job.payload.playerDto?.buffs?.some((b) => b.key === "seal" && b.end > nowMs)
+            );
+            const hours = Math.max(1, Math.round((Number(job.payload.simulationSeconds) || 86400) / 3600));
+            entry.worker.postMessage({
+                ictimePlusZone: true,
+                requestId: reqId,
+                simPayload: {
+                    people: [job.payload.playerDto],
+                    zone: {
+                        hrid: job.payload.zoneHrid,
+                        difficultyTier: Math.max(0, Math.floor(Number(job.payload.difficultyTier) || 0)),
+                    },
+                    now: nowMs,
+                    only: hasActiveSeals ? "on" : "off",
+                    hours,
+                },
+            });
         }
     }
 
@@ -1251,18 +951,17 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         onProgress = null,
     }) {
         if (combatSimRunState.running) {
-            throw new Error(isZh ? "已有战斗模拟正在运行中" : "Simulation already running");
+            throw new Error("已有战斗模拟正在运行中");
         }
         const icd = state.cachedInitClientData;
         if (!icd) {
-            throw new Error(isZh ? "等待游戏静态数据加载" : "Game data not ready");
+            throw new Error("等待游戏静态数据加载");
         }
 
         if (typeof hydrateFromReactState === "function") {
             hydrateFromReactState({ refreshTooltips: false });
         }
         const { snap, appState } = getLiveCombatSimCharacterSnapshot();
-        const extraBuffs = getCombatSimExtraBuffs(snap, appState);
         const allSources = getAvailableCombatSimSources();
         const sourceMap = new Map(allSources.map((s) => [s.id, s]));
 
@@ -1270,14 +969,14 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         for (const sid of (sourceIds && sourceIds.length ? sourceIds : ["__equipped__"])) {
             const meta = sourceMap.get(String(sid));
             if (!meta) continue;
-            const dto = buildSimPlayerDto(meta.id, snap, appState, icd, extraBuffs);
+            const dto = buildSimPlayerDto(meta.id, snap, appState, icd);
             if (dto) preparedSources.push({ id: meta.id, name: meta.name, dto });
         }
         if (preparedSources.length === 0) {
-            throw new Error(isZh ? "未能读取到所选配装的玩家战斗数据（请确认角色已进入游戏）" : "No valid player loadouts found");
+            throw new Error("未能读取到所选配装的玩家战斗数据（请确认角色已进入游戏）");
         }
 
-        ensureCombatSimWorkerPool();
+        await ensureCombatSimWorkerPool();
 
         const resolvedSpecs = zoneSpecs.map((zSpec) => {
             const maxTier = Math.min(MAX_COMBAT_DIFFICULTY_TIER, Math.max(0, Number(zSpec.maxTier ?? zSpec.tier ?? 0)));
@@ -1297,11 +996,10 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
         combatSimRunState.cancelled = false;
         combatSimRunState.done = 0;
         combatSimRunState.total = totalJobs;
-        combatSimRunState.currentLabel = isZh ? "准备中..." : "Preparing...";
+        combatSimRunState.currentLabel = "准备中...";
         if (typeof onProgress === "function") onProgress();
 
         const simSeconds = Math.max(3600, Math.round(Number(simHours || 24) * 3600));
-        const safeMaxDeathsLimit = Math.max(0, Number(maxDeathsPerHour || 0));
         let lastProgressTs = 0;
         const notifyProgress = (force = false) => {
             if (typeof onProgress !== "function") return;
@@ -1333,9 +1031,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                                     zoneHrid: zSpec.zoneHrid,
                                     difficultyTier: tier,
                                     simulationSeconds: simSeconds,
-                                    earlyAbortMaxDeathsPerHour: safeMaxDeathsLimit,
                                     playerDto: srcObj.dto,
-                                    playerExtraBuffs: extraBuffs,
                                 });
                                 simRes = {
                                     ...res,
@@ -1362,8 +1058,8 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
                             if (!combatSimRunState.cancelled && shouldPruneHigherTiers(simRes, maxDeathsPerHour)) {
                                 const dStr = Math.round(Number(simRes.deathsPerHour || 0) * 100) / 100;
                                 const pruneReason = !(Number(simRes.encounters || 0) > 0)
-                                    ? (isZh ? `T${tier} 无法通关，剪枝跳过高层` : `Skipped (0 clears at T${tier})`)
-                                    : (isZh ? `T${tier} 死亡 ${dStr}/h 达上限，剪枝跳过高层` : `Skipped (T${tier} deaths ${dStr}/h reached limit)`);
+                                    ? `T${tier} 无法通关，剪枝跳过高层`
+                                    : `T${tier} 死亡 ${dStr}/h 达上限，剪枝跳过高层`;
                                 for (let rem = idx + 1; rem < zSpec.tiers.length; rem += 1) {
                                     const remTier = zSpec.tiers[rem];
                                     resultsByZoneTier.get(`${zSpec.zoneHrid}::${remTier}`).push({
@@ -1389,9 +1085,7 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             notifyProgress(true);
 
             if (combatSimRunState.cancelled) {
-                combatSimRunState.lastSummaryText = isZh
-                    ? `已手动中止（完成 ${combatSimRunState.done}/${totalJobs}）`
-                    : `Cancelled (${combatSimRunState.done}/${totalJobs})`;
+                combatSimRunState.lastSummaryText = `已手动中止（完成 ${combatSimRunState.done}/${totalJobs}）`;
                 return { updatedZones: 0, updatedTiers: 0, unsafeTiers: 0, prunedJobs, cancelled: true };
             }
 
@@ -1439,11 +1133,8 @@ self["webpackChunkmwicombatsimulator"] = __webpack_chunk_array__;`;
             }
 
             saveCombatEphConfig();
-            const pruneTxtZh = prunedJobs > 0 ? `，剪枝跳过 ${prunedJobs} 项高层` : "";
-            const pruneTxtEn = prunedJobs > 0 ? `, pruned ${prunedJobs} higher tiers` : "";
-            combatSimRunState.lastSummaryText = isZh
-                ? `模拟完成（${preparedSources.length} 套配装 × ${resolvedSpecs.length} 图 × T0–T5）：${updatedZones} 图可用（${updatedTiers} 个安全难度档，${unsafeTiers} 个超死亡${pruneTxtZh}），2P/3P 未改动`
-                : `Done (${preparedSources.length} loadouts × ${resolvedSpecs.length} zones × T0–T5): ${updatedZones} zones active (${updatedTiers} safe tiers, ${unsafeTiers} unsafe${pruneTxtEn}), 2P/3P preserved`;
+            const pruneTxt = prunedJobs > 0 ? `，剪枝跳过 ${prunedJobs} 项高层` : "";
+            combatSimRunState.lastSummaryText = `模拟完成（${preparedSources.length} 套配装 × ${resolvedSpecs.length} 图 × T0–T5）：${updatedZones} 图可用（${updatedTiers} 个安全难度档，${unsafeTiers} 个超死亡${pruneTxt}），2P/3P 未改动`;
             return { updatedZones, updatedTiers, unsafeTiers, prunedJobs, cancelled: false };
         } finally {
             combatSimRunState.running = false;

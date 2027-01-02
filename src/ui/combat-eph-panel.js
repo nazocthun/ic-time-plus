@@ -452,7 +452,7 @@
     function isPureCombatDropItem(itemHrid) {
         if (!itemHrid || itemHrid === "/items/coin") return false;
         if (ZERO_TIME_COMBAT_ESSENCE_HRIDS.has(itemHrid)) return false;
-        if (SUNSTONE_EQUIVALENT_GEM_HRIDS.has(itemHrid) || itemHrid === SUNSTONE_HRID) return false;
+        if (GEM_ITEM_HRIDS.has(itemHrid) || itemHrid === SUNSTONE_HRID) return false;
         if (typeof LOOT_CONTAINER_HRIDS !== "undefined" && LOOT_CONTAINER_HRIDS.has(itemHrid)) return false;
         if (typeof CRATE_MIRROR_SOURCE_HRIDS !== "undefined" && CRATE_MIRROR_SOURCE_HRIDS.has(itemHrid)) return false;
         if (typeof findActionForItem === "function" && findActionForItem(itemHrid)) return false;

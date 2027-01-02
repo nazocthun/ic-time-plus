@@ -1082,7 +1082,7 @@
     function getCombatZoneDropTimePlan(itemHrid) {
         if (!itemHrid) return null;
         if (ZERO_TIME_COMBAT_ESSENCE_HRIDS.has(itemHrid) && !isCombatEssenceEphPricingEnabled()) return null;
-        if (SUNSTONE_EQUIVALENT_GEM_HRIDS.has(itemHrid) || itemHrid === SUNSTONE_HRID) return null;
+        if (GEM_ITEM_HRIDS.has(itemHrid) || itemHrid === SUNSTONE_HRID) return null;
         const map = getCombatDropTimeMap();
         return map.get(itemHrid) || null;
     }

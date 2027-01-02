@@ -27,8 +27,8 @@ function getCurrentGitBranch() {
 
 const CURRENT_BRANCH = getCurrentGitBranch();
 const IS_BETA_BUILD = cliArgs.has("--beta") || (!cliArgs.has("--release") && CURRENT_BRANCH !== "main");
-const BASE_VERSION = "2.0.0";
-const BETA_VERSION = "2.0.1-beta.1";
+const BASE_VERSION = "2.1.0";
+const BETA_VERSION = "2.1.0-beta.1";
 const BUILD_VERSION = IS_BETA_BUILD ? BETA_VERSION : BASE_VERSION;
 const NAME_SUFFIX = IS_BETA_BUILD ? " (Beta)" : "";
 const NAMESPACE_URI = IS_BETA_BUILD
@@ -53,7 +53,6 @@ function replaceExact(src, target, replacement, label) {
 let code = read("ICTime.orig.user.js");
 const domHubCode = read("src/core/dom-hub.js");
 const combatDropEngineCode = read("src/core/combat-drop-engine.js");
-const shykaiSimChunksCode = read("src/vendor/shykai-combat-sim-chunks.js");
 const combatSimEngineCode = read("src/core/combat-sim-engine.js");
 const transmuteEngineCode = read("src/core/transmute-engine.js");
 const combatEphPanelCode = read("src/ui/combat-eph-panel.js");
@@ -63,21 +62,18 @@ const enhancingEngineCode = read("src/core/enhancing-engine.js");
 const enhancingCalcPanelCode = read("src/ui/enhancing-calc-panel.js");
 const essenceSourcePanelCode = read("src/ui/essence-source-panel.js");
 
-// Normalize CRLF -> LF for clean patching
-const hadCRLF = code.includes("\r\n");
-if (hadCRLF) code = code.replace(/\r\n/g, "\n");
+// Normalize CRLF -> LF and leading Tabs -> 4 spaces for clean anchor patching (converted back to Tabs on emit for compact <2MB bundle)
+if (code.includes("\r\n")) code = code.replace(/\r\n/g, "\n");
+code = code.replace(/^\t+/gm, (m) => "    ".repeat(m.length));
 
 // 1. Metadata & MIT header (unique @name & @namespace to avoid collision with upstream ICTime)
 code = replaceExact(
     code,
     `// @name         ICTime
-// @name:en      ICTime
 // @name:zh-CN   ICTime 时间计算
 // @namespace    http://tampermonkey.net/
-// @version      1.0.61
-// @description  Show item time cost and related helper info in Milky Way Idle.
-// @description:en  Show item time cost and related helper info in Milky Way Idle.
-// @description:zh-CN  在 Milky Way Idle 中显示物品时间成本及相关辅助信息。
+// @version      2.1.20
+// @description  在 Milky Way Idle 中显示物品时间成本及相关辅助信息。
 // @author       dakonglong`,
     `// @name         ICTime Plus${NAME_SUFFIX}
 // @name:en      ICTime Plus${NAME_SUFFIX}
@@ -93,8 +89,9 @@ code = replaceExact(
 
 code = replaceExact(
     code,
-    `    window.__ICTIME_VERSION__ = "1.0.61";`,
-    `    window.__ICTIME_VERSION__ = "${BUILD_VERSION}";`,
+    `    window.__ICTIME_VERSION__ = "2.1.20";`,
+    `    window.__ICTIME_VERSION__ = "${BUILD_VERSION}";
+    const isZh = true;`,
     "runtime-version"
 );
 
@@ -179,158 +176,31 @@ code = replaceExact(
 
 code = replaceExact(
     code,
-    `    function parseLocalizedItemNamesFromScript(scriptText) {
-        if (typeof scriptText !== "string" || !scriptText.includes('"/items/')) {
-            return 0;
-        }
-        let added = 0;
-        const regex = /"((?:\\\\\\/|\\/)items\\/[^"]+)":\\s*"((?:\\\\.|[^"\\\\])*)"/g;
-        let match;
-        while ((match = regex.exec(scriptText))) {
-            const rawKey = match[1].replace(/\\\\\\//g, "/");
-            const decodedValue = decodeEscapedJsonString(match[2]);
-            if (!rawKey.startsWith("/items/") || !decodedValue) {
-                continue;
-            }
-            if (/^[\\x00-\\x7F]+$/.test(decodedValue)) {
-                continue;
-            }
-            // The client lists item names before descriptions under the same keys.
-            if (state.localizedItemNameMap.has(rawKey)) continue;
-            state.localizedItemNameMap.set(rawKey, decodedValue);
-            added += 1;
-        }
-        return added;
-    }
-
-    async function loadLocalizedItemNames() {
-        if (!isZh || state.translationLoadStarted || state.localizedItemNameMap.size > 0) {
-            return;
-        }
-        state.translationLoadStarted = true;
-        try {
-            const scriptUrls = Array.from(document.querySelectorAll("script[src]"))
-                .map((node) => node.src)
-                .filter((src) => src && src.startsWith(location.origin) && src.endsWith(".js"));
-            let added = 0;
-            for (const src of scriptUrls) {
-                if (state.localizedItemNameMap.size > 500) {
-                    break;
-                }
-                try {
-                    const response = await fetch(src, { credentials: "same-origin", cache: "force-cache" });
-                    if (!response.ok) {
-                        continue;
-                    }
-                    const text = await response.text();
-                    added += parseLocalizedItemNamesFromScript(text);
-                } catch (_error) {
-                    continue;
+    `            const names = i18n.getResourceBundle("zh", "translation")?.itemNames;
+            if (names && !state.isShutDown) {
+                for (const [id, name] of Object.entries(names)) {
+                    if (name) state.localizedItemNameMap.set(id, name);
+                }`,
+    `            const zhBundle = i18n.getResourceBundle("zh", "translation");
+            const names = zhBundle?.itemNames;
+            const actionNames = zhBundle?.actionNames;
+            const monsterNames = zhBundle?.combatMonsterNames;
+            if (actionNames && !state.isShutDown) {
+                for (const [id, name] of Object.entries(actionNames)) {
+                    if (name && id.startsWith("/actions/combat/")) state.localizedActionNameMap.set(id, name);
                 }
             }
-            if (added > 0) {
-                refreshOpenTooltips();
-            }
-        } finally {
-            state.translationLoadStarted = false;
-        }
-    }`,
-    `    function parseLocalizedItemNamesFromScript(scriptText) {
-        if (
-            typeof scriptText !== "string"
-            || (!scriptText.includes('"/items/') && !scriptText.includes('"/actions/combat/') && !scriptText.includes('"/monsters/') && !scriptText.includes("_sprite."))
-        ) {
-            return 0;
-        }
-        let added = 0;
-        const spriteRegex = /(?:^|["'(\\s])(\\/?static\\/media\\/(combat_monsters|actions|items|skills|misc)_sprite\\.[a-zA-Z0-9_-]+\\.svg)/g;
-        let sMatch;
-        while ((sMatch = spriteRegex.exec(scriptText))) {
-            const rawPath = sMatch[1];
-            const spriteKey = sMatch[2];
-            if (spriteKey && rawPath && !state.discoveredSpriteBaseMap.has(spriteKey)) {
-                const normPath = rawPath.startsWith("/") ? rawPath : \`/\${rawPath}\`;
-                state.discoveredSpriteBaseMap.set(spriteKey, \`\${location.origin}\${normPath}\`);
-                added += 1;
-            }
-        }
-        const regex = /"((?:\\\\\\/|\\/)items\\/[^"]+)":\\s*"((?:\\\\.|[^"\\\\])*)"/g;
-        let match;
-        while ((match = regex.exec(scriptText))) {
-            const rawKey = match[1].replace(/\\\\\\//g, "/");
-            const decodedValue = decodeEscapedJsonString(match[2]);
-            if (!rawKey.startsWith("/items/") || !decodedValue) {
-                continue;
-            }
-            if (/^[\\x00-\\x7F]+$/.test(decodedValue)) {
-                continue;
-            }
-            // The client lists item names before descriptions under the same keys.
-            if (state.localizedItemNameMap.has(rawKey)) continue;
-            state.localizedItemNameMap.set(rawKey, decodedValue);
-            added += 1;
-        }
-        const combatRegex = /"((?:\\\\\\/|\\/)actions\\/combat\\/[^"]+)":\\s*"((?:\\\\.|[^"\\\\])*)"/g;
-        while ((match = combatRegex.exec(scriptText))) {
-            const rawKey = match[1].replace(/\\\\\\//g, "/");
-            const decodedValue = decodeEscapedJsonString(match[2]);
-            if (!rawKey.startsWith("/actions/combat/") || !decodedValue) continue;
-            if (!/[\\u4e00-\\u9fff]/.test(decodedValue)) continue;
-            if (state.localizedActionNameMap.has(rawKey)) continue;
-            state.localizedActionNameMap.set(rawKey, decodedValue);
-            added += 1;
-        }
-        const monsterRegex = /"((?:\\\\\\/|\\/)monsters\\/[^"]+)":\\s*"((?:\\\\.|[^"\\\\])*)"/g;
-        while ((match = monsterRegex.exec(scriptText))) {
-            const rawKey = match[1].replace(/\\\\\\//g, "/");
-            const decodedValue = decodeEscapedJsonString(match[2]);
-            if (!rawKey.startsWith("/monsters/") || !decodedValue) continue;
-            if (!/[\\u4e00-\\u9fff]/.test(decodedValue)) continue;
-            if (state.localizedMonsterNameMap.has(rawKey)) continue;
-            state.localizedMonsterNameMap.set(rawKey, decodedValue);
-            added += 1;
-        }
-        return added;
-    }
-
-    async function loadLocalizedItemNames() {
-        if (!isZh || state.translationLoadStarted || (state.localizedItemNameMap.size > 0 && state.localizedActionNameMap.size > 0)) {
-            return;
-        }
-        state.translationLoadStarted = true;
-        try {
-            const scriptUrls = Array.from(document.querySelectorAll("script[src]"))
-                .map((node) => node.src)
-                .filter((src) => src && src.startsWith(location.origin) && src.endsWith(".js"));
-            let added = 0;
-            for (const src of scriptUrls) {
-                if (state.localizedItemNameMap.size > 500 && state.localizedActionNameMap.size > 20) {
-                    break;
-                }
-                try {
-                    const response = await fetch(src, { credentials: "same-origin", cache: "force-cache" });
-                    if (!response.ok) {
-                        continue;
-                    }
-                    const text = await response.text();
-                    added += parseLocalizedItemNamesFromScript(text);
-                } catch (_error) {
-                    continue;
+            if (monsterNames && !state.isShutDown) {
+                for (const [id, name] of Object.entries(monsterNames)) {
+                    if (name && id.startsWith("/monsters/")) state.localizedMonsterNameMap.set(id, name);
                 }
             }
-            if (added > 0) {
+            if (names && !state.isShutDown) {
+                for (const [id, name] of Object.entries(names)) {
+                    if (name) state.localizedItemNameMap.set(id, name);
+                }
                 _cachedCombatZonesRef = null;
-                state.combatDropPlanMapCache = null;
-                refreshOpenTooltips();
-                const combatPanel = document.querySelector(".ictime-combat-eph-panel");
-                if (combatPanel?.isConnected && typeof renderCombatEphSubPanel === "function") {
-                    renderCombatEphSubPanel(combatPanel);
-                }
-            }
-        } finally {
-            state.translationLoadStarted = false;
-        }
-    }`,
+                state.combatDropPlanMapCache = null;`,
     "i18n-combat-actions"
 );
 
@@ -448,9 +318,6 @@ code = replaceExact(
         if (obj.talismanModifierDetailMap) {
             state.talismanModifierDetailMap = obj.talismanModifierDetailMap;
         }
-        if (isZh) {
-            loadLocalizedItemNames();
-        }
     }`,
     `        const actionDetailMap = normalizeActionDetailMap(obj);
         const itemDetailMap = normalizeItemDetailMap(obj);
@@ -459,7 +326,7 @@ code = replaceExact(
         const itemChanged = Boolean(itemDetailMap && (itemDetailMap !== state.itemDetailMap || state.itemNameToHrid.size === 0));
         if (actionChanged) {
             state.actionDetailMap = actionDetailMap;
-            clearStructuralCaches();
+            state.outputActionCache = null;
         }
         if (itemChanged) {
             state.itemDetailMap = itemDetailMap;
@@ -478,9 +345,6 @@ code = replaceExact(
         }
         if (obj.talismanModifierDetailMap) {
             state.talismanModifierDetailMap = obj.talismanModifierDetailMap;
-        }
-        if (isZh && (itemChanged || state.localizedItemNameMap.size === 0)) {
-            loadLocalizedItemNames();
         }
     }`,
     "smart-hydration-client"
@@ -633,7 +497,7 @@ code = replaceExact(
 code = replaceExact(
     code,
     `    function getAlchemyDecomposeEnhancingEssenceOutput(itemLevel, enhancementLevel) {`,
-    `${domHubCode}\n\n${combatDropEngineCode}\n\n${shykaiSimChunksCode}\n\n${combatSimEngineCode}\n\n${transmuteEngineCode}\n\n${combatEphPanelCode}\n\n${rareChainPanelCode}\n\n${timecalcSettingsPanelCode}\n\n${enhancingEngineCode}\n\n${enhancingCalcPanelCode}\n\n${essenceSourcePanelCode}\n\n    function getAlchemyDecomposeEnhancingEssenceOutput(itemLevel, enhancementLevel) {`,
+    `${domHubCode}\n\n${combatDropEngineCode}\n\n${combatSimEngineCode}\n\n${transmuteEngineCode}\n\n${combatEphPanelCode}\n\n${rareChainPanelCode}\n\n${timecalcSettingsPanelCode}\n\n${enhancingEngineCode}\n\n${enhancingCalcPanelCode}\n\n${essenceSourcePanelCode}\n\n    function getAlchemyDecomposeEnhancingEssenceOutput(itemLevel, enhancementLevel) {`,
     "inject-modules"
 );
 
@@ -801,19 +665,17 @@ code = replaceExact(
 code = replaceExact(
     code,
     `        if (ZERO_TIME_COMBAT_ESSENCE_HRIDS.has(itemHrid)) {
-            return isZh ? "战斗精华耗时按 0 计算" : "Combat essence time is treated as zero";
+            return "战斗精华耗时按 0 计算";
         }`,
     `        if (ZERO_TIME_COMBAT_ESSENCE_HRIDS.has(itemHrid)) {
             if (typeof isCombatEssenceEphPricingEnabled === "function" && isCombatEssenceEphPricingEnabled()) {
                 const essencePlan = typeof getCombatZoneDropTimePlan === "function" ? getCombatZoneDropTimePlan(itemHrid) : null;
                 if (essencePlan && Number.isFinite(essencePlan.secondsPerItem) && essencePlan.secondsPerItem > 0) {
-                    return isZh
-                        ? \`战斗精华 · \${essencePlan.zoneName} \${essencePlan.partySize}P T\${essencePlan.tier}（\${formatNumber(essencePlan.dropsPerHour)}/时）\`
-                        : \`Combat essence · \${essencePlan.zoneName} \${essencePlan.partySize}P T\${essencePlan.tier} (\${formatNumber(essencePlan.dropsPerHour)}/h)\`;
+                    return \`战斗精华 · \${essencePlan.zoneName} \${essencePlan.partySize}P T\${essencePlan.tier}（\${formatNumber(essencePlan.dropsPerHour)}/时）\`;
                 }
-                return isZh ? "战斗精华（对应星球未配 EPH，回退按 0 计算）" : "Combat essence (zone EPH unconfigured, fallback 0s)";
+                return "战斗精华（对应星球未配 EPH，回退按 0 计算）";
             }
-            return isZh ? "战斗精华耗时按 0 计算" : "Combat essence time is treated as zero";
+            return "战斗精华耗时按 0 计算";
         }`,
     "hook-combat-essence-eph-tooltip"
 );
@@ -1022,7 +884,7 @@ code = replaceExact(
         const transmuteDrop = (sourceItemDetail?.alchemyDetail?.transmuteDropTable || []).find((drop) => drop?.itemHrid === itemHrid);
         if (!transmuteAction || !sourceItemDetail || !transmuteDrop) {
             const failureReason = !transmuteDrop
-                ? (isZh ? "转化产出无效，已截断" : "Truncated: invalid transmute output")
+                ? "转化产出无效，已截断"
                 : getDependencyFailureReason(sourceItemHrid);
             state.itemFailureReasonCache.set(itemHrid, failureReason);
             state.fixedTransmutePlanCache.set(itemHrid, null);
@@ -1036,7 +898,7 @@ code = replaceExact(
         const averageTargetCount = ((Number(transmuteDrop.minCount || 0) + Number(transmuteDrop.maxCount || 0)) / 2) * Number(transmuteDrop.dropRate || 0);
         const expectedOutputCount = successChance * averageTargetCount * efficiencyMultiplier;
         if (!Number.isFinite(expectedOutputCount) || expectedOutputCount <= 0) {
-            const failureReason = isZh ? "转化期望无效，已截断" : "Truncated: invalid transmute expectation";
+            const failureReason = "转化期望无效，已截断";
             state.itemFailureReasonCache.set(itemHrid, failureReason);
             state.fixedTransmutePlanCache.set(itemHrid, null);
             return null;
@@ -1066,7 +928,7 @@ code = replaceExact(
         if (itemHrid === "/items/philosophers_stone" && !getMirrorTimeSettings().useLabyrinthPhiloRoute) {
             const fallbackPlan = tryPhiloTransmuteFallback();
             if (fallbackPlan) return fallbackPlan;
-            const failureReason = isZh ? "贤者之石转化来源不可用" : "Philosopher's Stone transmute source unavailable";
+            const failureReason = "贤者之石转化来源不可用";
             state.itemFailureReasonCache.set(itemHrid, failureReason);
             state.fixedTransmutePlanCache.set(itemHrid, null);
             return null;
@@ -1080,7 +942,7 @@ code = replaceExact(
             const fallbackPlan = tryPhiloTransmuteFallback();
             if (fallbackPlan) return fallbackPlan;
             const failureReason = !transmuteDrop
-                ? (isZh ? "转化产出无效，已截断" : "Truncated: invalid transmute output")
+                ? "转化产出无效，已截断"
                 : getDependencyFailureReason(sourceItemHrid);
             state.itemFailureReasonCache.set(itemHrid, failureReason);
             state.fixedTransmutePlanCache.set(itemHrid, null);
@@ -1096,7 +958,7 @@ code = replaceExact(
         if (!Number.isFinite(expectedOutputCount) || expectedOutputCount <= 0) {
             const fallbackPlan = tryPhiloTransmuteFallback();
             if (fallbackPlan) return fallbackPlan;
-            const failureReason = isZh ? "转化期望无效，已截断" : "Truncated: invalid transmute expectation";
+            const failureReason = "转化期望无效，已截断";
             state.itemFailureReasonCache.set(itemHrid, failureReason);
             state.fixedTransmutePlanCache.set(itemHrid, null);
             return null;
@@ -1259,7 +1121,7 @@ code = replaceExact(
     code,
     `        const fixedTransmutePlan = getFixedTransmutePlan(itemHrid);
         if (fixedTransmutePlan) {
-            return \`\${isZh ? \`转化: \${fixedTransmutePlan.itemName}\` : \`Transmute: \${fixedTransmutePlan.itemName}\`} | \${getLoadoutDisplayText(fixedTransmutePlan.action)}\`;
+            return \`\${\`转化: \${fixedTransmutePlan.itemName}\`} | \${getLoadoutDisplayText(fixedTransmutePlan.action)}\`;
         }`,
     `        const fixedTransmutePlan = getFixedTransmutePlan(itemHrid) || getTeaLeafTransmuteFallbackPlan(itemHrid);
         if (fixedTransmutePlan) {
@@ -1267,13 +1129,13 @@ code = replaceExact(
                 const catName = fixedTransmutePlan.catalystItemHrid
                     ? getLocalizedItemName(fixedTransmutePlan.catalystItemHrid, state.itemDetailMap?.[fixedTransmutePlan.catalystItemHrid]?.name || fixedTransmutePlan.catalystItemHrid)
                     : "";
-                const catText = catName ? \` | \${isZh ? \`催化剂: \${catName}\` : \`Catalyst: \${catName}\`}\` : "";
-                return \`\${isZh ? \`转化(转化来源): \${fixedTransmutePlan.itemName}\` : \`Transmute (Source): \${fixedTransmutePlan.itemName}\`}\${catText} | \${getLoadoutDisplayText(fixedTransmutePlan.action)}\`;
+                const catText = catName ? \` | 催化剂: \${catName}\` : "";
+                return \`转化(转化来源): \${fixedTransmutePlan.itemName}\${catText} | \${getLoadoutDisplayText(fixedTransmutePlan.action)}\`;
             }
             if (fixedTransmutePlan.routeKind === "labyrinth") {
-                return \`\${isZh ? \`转化(迷宫路线): \${fixedTransmutePlan.itemName}\` : \`Transmute (Labyrinth): \${fixedTransmutePlan.itemName}\`} | \${getLoadoutDisplayText(fixedTransmutePlan.action)}\`;
+                return \`转化(迷宫路线): \${fixedTransmutePlan.itemName} | \${getLoadoutDisplayText(fixedTransmutePlan.action)}\`;
             }
-            return \`\${isZh ? \`转化: \${fixedTransmutePlan.itemName}\` : \`Transmute: \${fixedTransmutePlan.itemName}\`} | \${getLoadoutDisplayText(fixedTransmutePlan.action)}\`;
+            return \`转化: \${fixedTransmutePlan.itemName} | \${getLoadoutDisplayText(fixedTransmutePlan.action)}\`;
         }`,
     "hook-philo-loadout-detail"
 );
@@ -1350,7 +1212,7 @@ code = replaceExact(
             const efficiencyMultiplier = 1 + efficiencyFraction;
             const expectedOutputCount = outputCount * successChance * efficiencyMultiplier;
             if (!expectedOutputCount) {
-                failureReason = isZh ? "分解期望无效，已截断" : "Truncated: invalid decompose expectation";`,
+                failureReason = "分解期望无效，已截断";`,
     `            const successChance = getAlchemyDecomposeSuccessChance(sourceItemHrid, actionSummary);
             const efficiencyFraction = getAlchemyDecomposeEfficiencyFraction(sourceItemHrid, actionSummary);
             const efficiencyMultiplier = 1 + efficiencyFraction;
@@ -1363,7 +1225,7 @@ code = replaceExact(
                 : 0;
             const expectedOutputCount = directExpectedOutputCount + attachedFromSource + attachedFromDecompose;
             if (!expectedOutputCount) {
-                failureReason = isZh ? "分解期望无效，已截断" : "Truncated: invalid decompose expectation";`,
+                failureReason = "分解期望无效，已截断";`,
     "hook-essence-attached-yield"
 );
 code = replaceExact(
@@ -1819,8 +1681,11 @@ code = replaceExact(
 code = replaceExact(
     code,
     `    function getTimeCalculatorPanelRoots() {
-        const tabsContainer = document.querySelector('[class^="CharacterManagement_tabsComponentContainer"] [class*="TabsComponent_tabsContainer"]');
-        const tabPanelsContainer = document.querySelector('[class^="CharacterManagement_tabsComponentContainer"] [class*="TabsComponent_tabPanelsContainer"]');
+        // On phones the inventory page and the hidden desktop sidebar coexist.
+        const roots = document.querySelectorAll('[class^="CharacterManagement_tabsComponentContainer"]');
+        const visible = Array.from(roots).find((node) => node.getClientRects().length) || roots[0];
+        const tabsContainer = visible?.querySelector('[class*="TabsComponent_tabsContainer"]');
+        const tabPanelsContainer = visible?.querySelector('[class*="TabsComponent_tabPanelsContainer"]');
         return {
             tabsContainer,
             tabPanelsContainer,
@@ -1899,148 +1764,88 @@ code = replaceExact(
     "responsive-timecalc-roots"
 );
 
+// Share upstream v2.1.20 embedded Rust/WASM combat engine with ICTime Plus Combat EPH batch simulator
 code = replaceExact(
     code,
-    `        const { tabsContainer, tabPanelsContainer } = getTimeCalculatorPanelRoots();
-        if (!tabsContainer || !tabPanelsContainer) {
-            return;
-        }
-        syncTimeCalculatorPanelHiddenState(tabPanelsContainer);
-
-        if (!state.timeCalculatorTabButton || !state.timeCalculatorTabButton.isConnected) {`,
-    `        const { tabsContainer, tabPanelsContainer } = getTimeCalculatorPanelRoots();
-        if (!tabsContainer || !tabPanelsContainer) {
-            return;
-        }
-        syncTimeCalculatorPanelHiddenState(tabPanelsContainer);
-
-        // If layout switched between wide right-sidebar and narrow MainPanel, relocate from the stale/hidden container.
-        const buttonInTarget = Boolean(
-            state.timeCalculatorTabButton &&
-            state.timeCalculatorTabButton.isConnected &&
-            tabsContainer.contains(state.timeCalculatorTabButton)
-        );
-        const panelInTarget = Boolean(
-            state.timeCalculatorTabPanel &&
-            state.timeCalculatorTabPanel.isConnected &&
-            tabPanelsContainer.contains(state.timeCalculatorTabPanel)
-        );
-        if ((state.timeCalculatorTabButton && !buttonInTarget) || (state.timeCalculatorTabPanel && !panelInTarget)) {
-            const oldTabList = state.timeCalculatorTabButton?.parentElement;
-            const oldPanelsContainer = state.timeCalculatorTabPanel?.parentElement;
-            const wasSelectedInOld = Boolean(state.timeCalculatorTabButton?.classList?.contains("Mui-selected"));
-            try {
-                state.timeCalculatorTabButton?.remove();
-                state.timeCalculatorTabPanel?.remove();
-            } catch {
-                // ignore detach errors
-            }
-            if (wasSelectedInOld && oldTabList && oldPanelsContainer) {
-                const firstNativeBtn = Array.from(oldTabList.children).find((el) => el.tagName === "BUTTON");
-                const firstNativePanel = Array.from(oldPanelsContainer.children).find((el) =>
-                    el instanceof HTMLElement && Array.from(el.classList).some((name) => name.startsWith("TabPanel_tabPanel__")));
-                if (firstNativeBtn) {
-                    firstNativeBtn.classList.add("Mui-selected");
-                    firstNativeBtn.setAttribute("aria-selected", "true");
-                    firstNativeBtn.tabIndex = 0;
-                }
-                if (firstNativePanel) {
-                    firstNativePanel.classList.remove("TabPanel_hidden__26UM3");
-                    firstNativePanel.hidden = false;
-                }
-            }
-            state.timeCalculatorTabButton = null;
-            state.timeCalculatorTabPanel = null;
-            state.timeCalculatorContainer = null;
-        }
-
-        if (!state.timeCalculatorTabButton || !state.timeCalculatorTabButton.isConnected) {`,
-    "responsive-timecalc-relocate"
+    `        function installCombatWorker() {
+            let archive;
+            self.onmessage = async ({ data }) => {
+                try {
+                    if (data.wasm) { self.payload = data; archive = data.data; return; }
+                    if (data.task) self.combatData ??= await archive.text();
+                    const { batch, only, ...common } = data;`,
+    `        function installCombatWorker() {
+            let archive;
+            self.onmessage = async ({ data }) => {
+                try {
+                    if (data.wasm) { self.payload = data; archive = data.data; return; }
+                    if (data.task) self.combatData ??= await archive.text();
+                    if (data.ictimePlusZone) {
+                        const { requestId, simPayload } = data;
+                        try {
+                            const resMap = await self.simulate(simPayload);
+                            const out = resMap[simPayload.only || "off"];
+                            const p0 = out?.people?.[0] || {};
+                            const usedObj = p0.used || {};
+                            const actualConsumables = [];
+                            for (const chrid of Object.keys(usedObj)) {
+                                const rate = Number(usedObj[chrid] || 0);
+                                if (rate > 0) {
+                                    actualConsumables.push({ itemHrid: chrid, perHour: Math.round(rate * 100) / 100 });
+                                }
+                            }
+                            const drm = Number(p0.dropRateMultiplier ?? 1);
+                            const rfm = Number(p0.rareFindMultiplier ?? 1);
+                            const cdq = Number(p0.quantity ?? 0);
+                            const simTimeNs = Number(p0.simulatedTime || 0);
+                            const simHoursOut = simTimeNs > 0 ? simTimeNs / 36e11 : Number(simPayload.hours || 24);
+                            self.postMessage({
+                                type: "zone_result",
+                                requestId,
+                                encounters: Math.max(0, Number(p0.encounters || 0)),
+                                encountersPerHour: Math.max(0, Number(out?.eph || 0)),
+                                deathsPerHour: Math.max(0, Number(p0.deaths || 0)),
+                                simulatedHours: simHoursOut,
+                                actualConsumables,
+                                dropRatePct: Number.isFinite(drm) ? Math.max(0, (drm - 1) * 100) : 0,
+                                rareFindPct: Number.isFinite(rfm) ? Math.max(0, (rfm - 1) * 100) : 0,
+                                dropQtyPct: Number.isFinite(cdq) ? Math.max(0, cdq * 100) : 0,
+                            });
+                        } catch (zoneErr) {
+                            self.postMessage({
+                                type: "zone_error",
+                                requestId,
+                                error: zoneErr?.message || String(zoneErr),
+                            });
+                        }
+                        return;
+                    }
+                    const { batch, only, ...common } = data;`,
+    "wasm-worker-ictime-zone-handler"
 );
 
 code = replaceExact(
     code,
-    `            const tabList = state.timeCalculatorTabButton.parentElement;
-            const getSourceTabs = () => Array.from(tabList.children).filter((button) => button !== state.timeCalculatorTabButton);
-            const getSourcePanels = () => Array.from(tabPanelsContainer.children).filter((panelNode) => panelNode !== state.timeCalculatorTabPanel);
-            tabList.addEventListener("click", (event) => {
-                const button = event.target instanceof Element ? event.target.closest("button") : null;
-                if (!button || button.parentElement !== tabList || button === state.timeCalculatorTabButton || !state.timeCalculatorTabPanel) {
-                    return;
-                }
-                const sourceButtons = getSourceTabs();
-                const sourcePanels = getSourcePanels();
-                const index = sourceButtons.indexOf(button);
-                if (index < 0) {
-                    return;
-                }
-                state.timeCalculatorTabPanel.hidden = true;
-                state.timeCalculatorTabPanel.classList.add("TabPanel_hidden__26UM3");
-                state.timeCalculatorTabButton.classList.remove("Mui-selected");
-                state.timeCalculatorTabButton.setAttribute("aria-selected", "false");
-                state.timeCalculatorTabButton.tabIndex = -1;
-                sourceButtons.forEach((sourceButton, sourceIndex) => {
-                    const selected = sourceIndex === index;
-                    sourceButton.classList.toggle("Mui-selected", selected);
-                    sourceButton.setAttribute("aria-selected", String(selected));
-                    sourceButton.tabIndex = selected ? 0 : -1;
-                });
-                sourcePanels.forEach((panelNode, panelIndex) => {
-                    const selected = panelIndex === index;
-                    panelNode.classList.toggle("TabPanel_hidden__26UM3", !selected);
-                    panelNode.hidden = !selected;
-                    if (selected && panelNode.style.display === "none") {
-                        panelNode.style.removeProperty("display");
-                    }
-                });
-                requestAnimationFrame(() => syncTimeCalculatorPanelHiddenState(tabPanelsContainer));
-            }, true);`,
-    `            const tabList = state.timeCalculatorTabButton.parentElement;
-            const getSourceTabs = () => Array.from(tabList.children).filter((button) => button !== state.timeCalculatorTabButton);
-            const getSourcePanels = () => Array.from(tabPanelsContainer.children).filter((panelNode) => panelNode !== state.timeCalculatorTabPanel);
-            if (!tabList.dataset.ictimeTabListBound) {
-                tabList.dataset.ictimeTabListBound = "1";
-                tabList.addEventListener("click", (event) => {
-                    if (!state.timeCalculatorTabButton || !state.timeCalculatorTabPanel || !tabList.contains(state.timeCalculatorTabButton)) {
-                        return;
-                    }
-                    const activePanelsContainer = state.timeCalculatorTabPanel.parentElement;
-                    if (!activePanelsContainer) {
-                        return;
-                    }
-                    const button = event.target instanceof Element ? event.target.closest("button") : null;
-                    if (!button || button.parentElement !== tabList || button === state.timeCalculatorTabButton) {
-                        return;
-                    }
-                    const sourceButtons = Array.from(tabList.children).filter((b) => b !== state.timeCalculatorTabButton);
-                    const sourcePanels = Array.from(activePanelsContainer.children).filter((panelNode) => panelNode !== state.timeCalculatorTabPanel);
-                    const index = sourceButtons.indexOf(button);
-                    if (index < 0) {
-                        return;
-                    }
-                    state.timeCalculatorTabPanel.hidden = true;
-                    state.timeCalculatorTabPanel.classList.add("TabPanel_hidden__26UM3");
-                    state.timeCalculatorTabButton.classList.remove("Mui-selected");
-                    state.timeCalculatorTabButton.setAttribute("aria-selected", "false");
-                    state.timeCalculatorTabButton.tabIndex = -1;
-                    sourceButtons.forEach((sourceButton, sourceIndex) => {
-                        const selected = sourceIndex === index;
-                        sourceButton.classList.toggle("Mui-selected", selected);
-                        sourceButton.setAttribute("aria-selected", String(selected));
-                        sourceButton.tabIndex = selected ? 0 : -1;
-                    });
-                    sourcePanels.forEach((panelNode, panelIndex) => {
-                        const selected = panelIndex === index;
-                        panelNode.classList.toggle("TabPanel_hidden__26UM3", !selected);
-                        panelNode.hidden = !selected;
-                        if (selected && panelNode.style.display === "none") {
-                            panelNode.style.removeProperty("display");
-                        }
-                    });
-                    requestAnimationFrame(() => syncTimeCalculatorPanelHiddenState(activePanelsContainer));
-                }, true);
-            }`,
-    "responsive-timecalc-tablist-listener"
+    `            const code = new Blob([archive.slice(js), "\\nself.prepareCombatTask = ", prepareCombatTask.toString(),
+                ";(", installCombatWorker.toString(), ")();"],
+                { type: "text/javascript" });`,
+    `            const rawWorkerJs = await archive.slice(js).text();
+            const patchedWorkerJs = rawWorkerJs.replace(
+                "H.quantity=c.combatDropQuantity[b]",
+                "H.quantity=c.combatDropQuantity[b],H.dropRateMultiplier=c.dropRateMultiplier?.[b]??1,H.rareFindMultiplier=c.rareFindMultiplier?.[b]??1,H.encounters=c.encounters||0,H.simulatedTime=c.simulatedTime||0"
+            );
+            const code = new Blob([patchedWorkerJs, "\\nself.prepareCombatTask = ", prepareCombatTask.toString(),
+                ";(", installCombatWorker.toString(), ")();"],
+                { type: "text/javascript" });`,
+    "wasm-worker-patch-metrics"
+);
+
+code = replaceExact(
+    code,
+    `        async function makeWorker() {`,
+    `        state.createSharedWasmCombatWorker = () => makeWorker();
+        async function makeWorker() {`,
+    "wasm-expose-worker-factory"
 );
 
 code = replaceExact(
@@ -2064,13 +1869,16 @@ code = replaceExact(
 
 code = replaceExact(
     code,
-    `    loadCachedClientData();
-    startWhenReady();`,
+    `    preloadClientData();
+})();`,
     `    initCombatSimWsHook();
-    loadCachedClientData();
-    startWhenReady();`,
+    preloadClientData();
+})();`,
     "hook-sim-ws-startup"
 );
+
+// Convert leading 4-space indentation back to Tabs to keep unminified bundle safely under Greasy Fork's 2 MB limit
+code = code.replace(/^(?:    )+/gm, (m) => "\t".repeat(m.length / 4));
 
 const distDir = path.join(__dirname, "dist");
 fs.mkdirSync(distDir, { recursive: true });
