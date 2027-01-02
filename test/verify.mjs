@@ -25,7 +25,7 @@ function getCurrentGitBranch() {
     }
 }
 const isBetaVerify = cliArgs.has("--beta") || (!cliArgs.has("--release") && getCurrentGitBranch() !== "main");
-const expectedVersion = isBetaVerify ? "2.1.0-beta.1" : "2.1.0";
+const expectedVersion = isBetaVerify ? "2.1.0-beta.2" : "2.1.0";
 const bundleFileName = isBetaVerify ? "ICTime.beta.user.js" : "ICTime.user.js";
 const bundlePath = path.join(__dirname, "..", "dist", bundleFileName);
 const src = fs.readFileSync(bundlePath, "utf8");
@@ -197,6 +197,8 @@ const api = new Function(
         pruneCombatZoneEntry,
         hasAnyActiveZoneEph,
         applySimTierWinnerToZone,
+        applyPartySimResultToZone,
+        runCurrentPartyCombatSim,
         getCombatDropTimeMap,
         getCombatZoneDropTimePlan,
         COMBAT_ZONE_ZH_NAMES,
@@ -576,7 +578,7 @@ let runWasmWorkerJob = null;
     const rawWorkerJs = rawArchive.subarray(8 + wasmLen + dataLen).toString("utf8");
     const patchedWorkerJs = rawWorkerJs.replace(
         "H.quantity=c.combatDropQuantity[b]",
-        "H.quantity=c.combatDropQuantity[b],H.dropRateMultiplier=c.dropRateMultiplier?.[b]??1,H.rareFindMultiplier=c.rareFindMultiplier?.[b]??1,H.encounters=c.encounters||0,H.simulatedTime=c.simulatedTime||0"
+        "H.quantity=c.combatDropQuantity[b],H.dropRateMultiplier=c.dropRateMultiplier?.[b]??1,H.rareFindMultiplier=c.rareFindMultiplier?.[b]??1,H.debuffOnLevelGap=c.debuffOnLevelGap?.[b]??0,H.encounters=c.encounters||0,H.simulatedTime=c.simulatedTime||0"
     );
     if (patchedWorkerJs === rawWorkerJs) {
         throw new Error("Failed to apply WASM metrics patch in Test 13");
@@ -596,36 +598,44 @@ let runWasmWorkerJob = null;
     };
     new Function("self", patchedWorkerJs)(workerSelf);
 
-    runWasmWorkerJob = async ({ zoneHrid, difficultyTier = 0, hours = 24, playerDto }) => {
+    runWasmWorkerJob = async ({ zoneHrid, difficultyTier = 0, hours = 24, playerDto, people = null, selfIndex = 0 }) => {
         const nowMs = Date.now();
-        const hasActiveSeals = Boolean(playerDto?.buffs?.some((b) => b.key === "seal" && b.end > nowMs));
+        const simPeople = Array.isArray(people) && people.length > 0 ? people : [playerDto];
+        const hasActiveSeals = simPeople.some((p) => Array.isArray(p?.buffs) && p.buffs.some((b) => b.key === "seal" && b.end > nowMs));
         const only = hasActiveSeals ? "on" : "off";
         const resMap = await workerSelf.simulate({
-            people: [playerDto],
+            people: simPeople,
             zone: { hrid: zoneHrid, difficultyTier },
             now: nowMs,
             only,
             hours,
         });
         const out = resMap[only];
-        const p0 = out?.people?.[0] || {};
-        const usedObj = p0.used || {};
+        const peopleOut = Array.isArray(out?.people) ? out.people : [];
+        const pSelf = peopleOut[selfIndex] || peopleOut[0] || {};
+        const usedObj = pSelf.used || {};
         const actualConsumables = Object.keys(usedObj)
             .filter((k) => Number(usedObj[k] || 0) > 0)
             .map((k) => ({ itemHrid: k, perHour: Math.round(Number(usedObj[k]) * 100) / 100 }));
-        const drm = Number(p0.dropRateMultiplier ?? 1);
-        const rfm = Number(p0.rareFindMultiplier ?? 1);
-        const cdq = Number(p0.quantity ?? 0);
-        const simTimeNs = Number(p0.simulatedTime || 0);
+        const drm = Number(pSelf.dropRateMultiplier ?? 1);
+        const rfm = Number(pSelf.rareFindMultiplier ?? 1);
+        const cdq = Number(pSelf.quantity ?? 0);
+        const levelGap = Number(pSelf.debuffOnLevelGap ?? 0);
+        const simTimeNs = Number(pSelf.simulatedTime || 0);
+        const selfDeaths = Math.max(0, Number(pSelf.deaths || 0));
+        const teamMaxDeaths = Math.max(selfDeaths, ...peopleOut.map((p) => Math.max(0, Number(p?.deaths || 0))));
         return {
-            encounters: Math.max(0, Number(p0.encounters || 0)),
+            encounters: Math.max(0, Number(pSelf.encounters || 0)),
             encountersPerHour: Math.max(0, Number(out?.eph || 0)),
-            deathsPerHour: Math.max(0, Number(p0.deaths || 0)),
+            deathsPerHour: selfDeaths,
+            teamMaxDeathsPerHour: teamMaxDeaths,
+            wipesPerHour: Math.max(0, Number(out?.wipes || 0)),
             simulatedHours: simTimeNs > 0 ? simTimeNs / 36e11 : hours,
             actualConsumables,
             dropRatePct: Number.isFinite(drm) ? Math.max(0, (drm - 1) * 100) : 0,
             rareFindPct: Number.isFinite(rfm) ? Math.max(0, (rfm - 1) * 100) : 0,
             dropQtyPct: Number.isFinite(cdq) ? Math.max(0, cdq * 100) : 0,
+            debuffOnLevelGap: Number.isFinite(levelGap) ? levelGap : 0,
         };
     };
 
@@ -3175,6 +3185,177 @@ console.log("\n=== Test 36: Upstream v2.1.20 Rebase & Shared Rust/WASM Engine ==
     assertClose("v2.1.20 baseItemExpectedCount (proc=0.2)", expCounts.baseItemExpectedCount, 0.96, 1e-9);
     assertClose("v2.1.20 processedItemExpectedCount (lone 50%)", expCounts.processedItemExpectedCount, 0.12, 1e-9);
     console.log("  [PASS CHECK] Upstream v2.1.20 rebase, 3-state gathering credit, zeroGemTime, & shared Rust/WASM engine verified");
+}
+
+// =========================================================================
+// Test 37: Current Party 2P / 3P Simulation Integration & Floating Window Write-Back
+// =========================================================================
+console.log("\n=== Test 37: Current Party 2P/3P WASM Simulation & Write-Back ===");
+{
+    for (const markerParty of [
+        "state.getCurrentPartySimInfo =",
+        "state.collectCurrentPartyForSim =",
+        "function applyPartySimResultToZone(",
+        "async function runCurrentPartyCombatSim(",
+        "function importPartyEphFromFloatingReport(",
+        "function partyEphImportButton(",
+        'data-a="importPartyEph"',
+        "H.debuffOnLevelGap=c.debuffOnLevelGap?.[b]??0",
+        "teamMaxDeathsPerHour",
+    ]) {
+        if (!src.includes(markerParty)) {
+            throw new Error(`Missing 2P/3P party simulation marker in bundle: ${markerParty}`);
+        }
+    }
+
+    // 37a. Live 2P Rust/WASM simulation with selfIndex=1, Lucky Coffee + Community Buff + Level Gap
+    const mkPlayer = (lv, hasLucky, comDropLv) => ({
+        raw: {
+            staminaLevel: lv,
+            intelligenceLevel: lv,
+            attackLevel: lv,
+            meleeLevel: lv,
+            defenseLevel: lv,
+            rangedLevel: lv,
+            magicLevel: lv,
+            equipment: {
+                "/equipment_types/main_hand": { hrid: "/items/holy_sword", enhancementLevel: 12 },
+                "/equipment_types/off_hand": { hrid: "/items/holy_buckler", enhancementLevel: 10 },
+                "/equipment_types/body": { hrid: "/items/holy_plate_body", enhancementLevel: 10 },
+                "/equipment_types/legs": { hrid: "/items/holy_plate_legs", enhancementLevel: 10 },
+            },
+            characterTalismans: [],
+            food: [null, null, null],
+            drinks: [
+                hasLucky
+                    ? { hrid: "/items/lucky_coffee", triggers: realFullGameData.itemDetailMap["/items/lucky_coffee"].consumableDetail.defaultCombatTriggers }
+                    : null,
+                null,
+                null,
+            ],
+            abilities: [null, null, null, null, null],
+            houseRooms: {},
+            achievements: {},
+            guildCombatBuffs: [],
+        },
+        buffs: comDropLv > 0 ? [{ key: "comDrop", value: comDropLv, end: Date.now() + 86400e3 }] : [],
+    });
+
+    const pCarry = mkPlayer(140, false, 0);
+    const pSelf = mkPlayer(100, true, 20);
+    const party2pRes = await runWasmWorkerJob({
+        zoneHrid: "/actions/combat/smelly_planet",
+        difficultyTier: 0,
+        hours: 24,
+        people: [pCarry, pSelf],
+        selfIndex: 1,
+    });
+    if (!(party2pRes.encountersPerHour > 0) || party2pRes.deathsPerHour !== 0) {
+        throw new Error(`Unexpected 2P WASM sim result: ${JSON.stringify(party2pRes)}`);
+    }
+    assertClose("Live 2P WASM selfIndex=1 Lucky Coffee dropRatePct", party2pRes.dropRatePct, 15, 0.05);
+    assertClose("Live 2P WASM selfIndex=1 Community Lv20 dropQtyPct", party2pRes.dropQtyPct, 29.5, 0.05);
+    if (!(party2pRes.debuffOnLevelGap < -0.5)) {
+        throw new Error(`Expected negative debuffOnLevelGap for Lv100 paired with Lv140, got ${party2pRes.debuffOnLevelGap}`);
+    }
+
+    // 37b. applyPartySimResultToZone writes 2P/3P with simMeta, preserves 1P, and competes in getCombatDropTimeMap
+    const prevZones = api.combatEphState.zones;
+    const prevActionMap37 = state.actionDetailMap;
+    const prevMonsterMap37 = state.cachedInitClientData.combatMonsterDetailMap;
+    const prevItemMap37 = state.itemDetailMap;
+    const prevDropCache37 = state.combatDropPlanMapCache;
+    try {
+        state.actionDetailMap = realFullGameData.actionDetailMap;
+        state.cachedInitClientData.combatMonsterDetailMap = realFullGameData.combatMonsterDetailMap;
+        state.itemDetailMap = realFullGameData.itemDetailMap;
+        api.combatEphState.zones = {
+            "/actions/combat/swamp_planet": {
+                parties: {
+                    "1": {
+                        activeTier: 0,
+                        tiers: {
+                            "0": { eph: 100, consumables: [], simMeta: { allUnsafe: false, loadoutName: "1P单刷", dropRatePct: 0, dropQtyPct: 0, rareFindPct: 0 } },
+                        },
+                    },
+                },
+            },
+        };
+        const ok2p = api.applyPartySimResultToZone(
+            "/actions/combat/swamp_planet",
+            3,
+            2,
+            2,
+            {
+                encountersPerHour: 480,
+                deathsPerHour: 0,
+                teamMaxDeathsPerHour: 0,
+                simulatedHours: 24,
+                actualConsumables: [{ itemHrid: "/items/lucky_coffee", perHour: 12 }],
+                dropRatePct: 15,
+                dropQtyPct: 29.5,
+                rareFindPct: 0,
+                debuffOnLevelGap: 0,
+            },
+            {
+                source: "party_sim",
+                partyMembers: ["玩家A", "我"],
+                loadoutName: "2P 队伍模拟",
+                simHours: 24,
+                save: false,
+            }
+        );
+        if (!ok2p) throw new Error("applyPartySimResultToZone returned false for valid 2P planet");
+
+        // Reject solo-only monster (maxPartySize = 1)
+        const badSolo = api.applyPartySimResultToZone("/actions/combat/fly", 1, 2, 0, { encountersPerHour: 500 }, { save: false });
+        if (badSolo) throw new Error("applyPartySimResultToZone must reject 2P on maxPartySize=1 solo zone");
+
+        // Verify 1P untouched & 2P simMeta preserved through normalizeCombatZoneEntry
+        const normSwamp = api.normalizeCombatZoneEntry(api.combatEphState.zones["/actions/combat/swamp_planet"], 3);
+        if (normSwamp.parties["1"]?.tiers?.["0"]?.eph !== 100) {
+            throw new Error("2P party write must not overwrite 1P");
+        }
+        if (normSwamp.parties["2"]?.eph !== 480 || normSwamp.parties["2"]?.tier !== 2 || normSwamp.parties["2"]?.simMeta?.dropQtyPct !== 29.5 || normSwamp.parties["2"]?.simMeta?.partyMembers?.length !== 2) {
+            throw new Error(`2P simMeta not preserved: ${JSON.stringify(normSwamp.parties["2"])}`);
+        }
+
+        // Verify 2P wins global min drop time over slower 1P (480 EPH / 2P * T2 * 1.15 * 1.295 >> 100 EPH / 1P * T0)
+        state.combatDropPlanMapCache = null;
+        const dropMap37 = api.getCombatDropTimeMap();
+        const swampPlan = Array.from(dropMap37.values()).find((p) => p.zoneHrid === "/actions/combat/swamp_planet");
+        if (!swampPlan || swampPlan.partySize !== 2 || swampPlan.tier !== 2) {
+            throw new Error(`Expected 2P T2 to win swamp_planet drop pricing, got ${JSON.stringify(swampPlan)}`);
+        }
+
+        // Verify debuffOnLevelGap scales drops proportionally in computeZoneExpectedDropsPerHour
+        const zoneAct = realFullGameData.actionDetailMap["/actions/combat/swamp_planet"];
+        const dphNoGap = api.computeZoneExpectedDropsPerHour(zoneAct, {
+            eph: 400, tier: 0, partySize: 2, consumables: [],
+            simMeta: { allUnsafe: false, dropRatePct: 0, dropQtyPct: 0, rareFindPct: 0, debuffOnLevelGap: 0 },
+        });
+        const dphHalfGap = api.computeZoneExpectedDropsPerHour(zoneAct, {
+            eph: 400, tier: 0, partySize: 2, consumables: [],
+            simMeta: { allUnsafe: false, dropRatePct: 0, dropQtyPct: 0, rareFindPct: 0, debuffOnLevelGap: -0.5 },
+        });
+        const sampleKey = Array.from(dphNoGap.keys())[0];
+        assertClose("debuffOnLevelGap -50% drop ratio", dphHalfGap.get(sampleKey) / dphNoGap.get(sampleKey), 0.5, 1e-6);
+
+        // Verify shouldPruneHigherTiers triggers when teammate dies even if self deaths = 0
+        if (!api.shouldPruneHigherTiers({ encounters: 100, deathsPerHour: 0, teamMaxDeathsPerHour: 0.5 }, 0)) {
+            throw new Error("Expected teamMaxDeathsPerHour > 0 to prune higher tiers when maxDeathsPerHour = 0");
+        }
+    } finally {
+        api.combatEphState.zones = prevZones;
+        state.actionDetailMap = prevActionMap37;
+        state.cachedInitClientData.combatMonsterDetailMap = prevMonsterMap37;
+        state.itemDetailMap = prevItemMap37;
+        state.combatDropPlanMapCache = prevDropCache37;
+    }
+
+    console.log(
+        `  [PASS CHECK] Live 2P Rust/WASM (Swamp T2 EPH=${party2pRes.encountersPerHour.toFixed(1)}, gap=${party2pRes.debuffOnLevelGap.toFixed(2)}), 2P/3P simMeta preservation, team death pruning & global pricing`
+    );
 }
 
 console.log("\nALL REFACTORED ICTIME-MOD VERIFICATION TESTS PASSED!");

@@ -776,15 +776,19 @@
             entry.worker.addEventListener("error", onErr);
 
             const nowMs = Date.now();
-            const hasActiveSeals = Boolean(
-                job.payload.playerDto?.buffs?.some((b) => b.key === "seal" && b.end > nowMs)
+            const simPeople = Array.isArray(job.payload.people) && job.payload.people.length > 0
+                ? job.payload.people
+                : [job.payload.playerDto];
+            const hasActiveSeals = simPeople.some((p) =>
+                Array.isArray(p?.buffs) && p.buffs.some((b) => b.key === "seal" && b.end > nowMs)
             );
             const hours = Math.max(1, Math.round((Number(job.payload.simulationSeconds) || 86400) / 3600));
             entry.worker.postMessage({
                 ictimePlusZone: true,
                 requestId: reqId,
+                selfIndex: Number.isInteger(job.payload.selfIndex) ? job.payload.selfIndex : 0,
                 simPayload: {
-                    people: [job.payload.playerDto],
+                    people: simPeople,
                     zone: {
                         hrid: job.payload.zoneHrid,
                         difficultyTier: Math.max(0, Math.floor(Number(job.payload.difficultyTier) || 0)),
@@ -936,10 +940,14 @@
         if (!simRes || simRes.error) return false;
         if (!(Number(simRes.encounters || 0) > 0)) return true;
         const limit = Math.max(0, Number(maxDeathsPerHour || 0));
+        const effDeaths = Math.max(
+            Number(simRes.deathsPerHour || 0),
+            Number(simRes.teamMaxDeathsPerHour || 0)
+        );
         if (limit <= 0) {
-            return Number(simRes.deathsPerHour || 0) > 1e-9;
+            return effDeaths > 1e-9;
         }
-        return Number(simRes.deathsPerHour || 0) >= limit - 1e-9;
+        return effDeaths >= limit - 1e-9;
     }
 
     async function runCombatSimForZones({
@@ -1136,6 +1144,209 @@
             const pruneTxt = prunedJobs > 0 ? `，剪枝跳过 ${prunedJobs} 项高层` : "";
             combatSimRunState.lastSummaryText = `模拟完成（${preparedSources.length} 套配装 × ${resolvedSpecs.length} 图 × T0–T5）：${updatedZones} 图可用（${updatedTiers} 个安全难度档，${unsafeTiers} 个超死亡${pruneTxt}），2P/3P 未改动`;
             return { updatedZones, updatedTiers, unsafeTiers, prunedJobs, cancelled: false };
+        } finally {
+            combatSimRunState.running = false;
+            if (typeof onProgress === "function") onProgress();
+        }
+    }
+
+    async function runCurrentPartyCombatSim({
+        zoneSpecs,
+        simHours = 24,
+        optMode = "ironcow_time",
+        maxDeathsPerHour = 0,
+        onProgress = null,
+    }) {
+        if (combatSimRunState.running) {
+            throw new Error("已有战斗模拟正在运行中");
+        }
+        if (!state.cachedInitClientData) {
+            throw new Error("等待游戏静态数据加载");
+        }
+        if (typeof state.collectCurrentPartyForSim !== "function") {
+            throw new Error("队伍数据采集模块尚未初始化，请稍候重试");
+        }
+        if (typeof hydrateFromReactState === "function") {
+            hydrateFromReactState({ refreshTooltips: false });
+        }
+
+        const party = await state.collectCurrentPartyForSim();
+        const partySize = Number(party?.partySize || 0);
+        if (partySize !== 2 && partySize !== 3) {
+            throw new Error(`当前队伍人数为 ${partySize}P，仅支持 2P 或 3P 队伍模拟`);
+        }
+
+        const resolvedSpecs = (zoneSpecs || [])
+            .filter((zSpec) => Math.max(1, Number(zSpec.maxPartySize || 1)) >= partySize)
+            .map((zSpec) => {
+                const maxTier = Math.min(MAX_COMBAT_DIFFICULTY_TIER, Math.max(0, Number(zSpec.maxTier ?? zSpec.tier ?? 0)));
+                const tiers = (Array.isArray(zSpec.tiers) && zSpec.tiers.length > 0
+                    ? zSpec.tiers.map((x) => Math.min(MAX_COMBAT_DIFFICULTY_TIER, Math.max(0, Math.floor(Number(x)))))
+                    : Array.from({ length: maxTier + 1 }, (_, i) => i)
+                ).sort((a, b) => a - b);
+                return {
+                    ...zSpec,
+                    maxPartySize: Math.max(partySize, Number(zSpec.maxPartySize || 3)),
+                    tiers,
+                };
+            });
+
+        if (resolvedSpecs.length === 0) {
+            throw new Error(`没有支持 ${partySize}P 组队的战斗地图可模拟`);
+        }
+
+        await ensureCombatSimWorkerPool();
+
+        const totalJobs = resolvedSpecs.reduce((acc, z) => acc + z.tiers.length, 0);
+        const memberLabel = (party.members || []).join(" / ");
+        combatSimRunState.running = true;
+        combatSimRunState.cancelled = false;
+        combatSimRunState.done = 0;
+        combatSimRunState.total = totalJobs;
+        combatSimRunState.currentLabel = `${partySize}P 队伍准备中...`;
+        if (typeof onProgress === "function") onProgress();
+
+        const simSeconds = Math.max(3600, Math.round(Number(simHours || 24) * 3600));
+        let lastProgressTs = 0;
+        const notifyProgress = (force = false) => {
+            if (typeof onProgress !== "function") return;
+            const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+            if (!force && now - lastProgressTs < 80) return;
+            lastProgressTs = now;
+            onProgress();
+        };
+
+        const resultsByZone = new Map();
+        for (const zSpec of resolvedSpecs) {
+            resultsByZone.set(zSpec.zoneHrid, []);
+        }
+
+        let prunedJobs = 0;
+        try {
+            const chains = resolvedSpecs.map((zSpec) => (async () => {
+                for (let idx = 0; idx < zSpec.tiers.length; idx += 1) {
+                    if (combatSimRunState.cancelled) break;
+                    const tier = zSpec.tiers[idx];
+                    const jobLabel = `${partySize}P · ${zSpec.zoneName} T${tier}`;
+                    let simRes = null;
+                    try {
+                        const res = await runSimJobInPool({
+                            zoneHrid: zSpec.zoneHrid,
+                            difficultyTier: tier,
+                            simulationSeconds: simSeconds,
+                            people: party.people,
+                            selfIndex: party.selfIndex,
+                        });
+                        const effDeaths = Math.max(
+                            Number(res.deathsPerHour || 0),
+                            Number(res.teamMaxDeathsPerHour || 0)
+                        );
+                        simRes = {
+                            ...res,
+                            tier,
+                            deathsPerHour: effDeaths,
+                            selfDeathsPerHour: Number(res.deathsPerHour || 0),
+                            sourceId: `party_${partySize}p_T${tier}`,
+                            sourceName: `${partySize}P T${tier}`,
+                        };
+                        resultsByZone.get(zSpec.zoneHrid).push(simRes);
+                    } catch (err) {
+                        if (!combatSimRunState.cancelled) {
+                            resultsByZone.get(zSpec.zoneHrid).push({
+                                tier,
+                                sourceId: `party_${partySize}p_T${tier}`,
+                                sourceName: `${partySize}P T${tier}`,
+                                error: err?.message || String(err),
+                                encountersPerHour: 0,
+                                deathsPerHour: Infinity,
+                            });
+                        }
+                    } finally {
+                        combatSimRunState.done += 1;
+                        combatSimRunState.currentLabel = jobLabel;
+                        notifyProgress(combatSimRunState.done >= totalJobs);
+                    }
+
+                    if (!combatSimRunState.cancelled && shouldPruneHigherTiers(simRes, maxDeathsPerHour)) {
+                        const dStr = Math.round(Number(simRes.deathsPerHour || 0) * 100) / 100;
+                        const pruneReason = !(Number(simRes.encounters || 0) > 0)
+                            ? `T${tier} 无法通关，剪枝跳过高层`
+                            : `T${tier} 队伍最高死亡 ${dStr}/h 达上限，剪枝跳过高层`;
+                        for (let rem = idx + 1; rem < zSpec.tiers.length; rem += 1) {
+                            const remTier = zSpec.tiers[rem];
+                            resultsByZone.get(zSpec.zoneHrid).push({
+                                tier: remTier,
+                                sourceId: `party_${partySize}p_T${remTier}`,
+                                sourceName: `${partySize}P T${remTier}`,
+                                error: pruneReason,
+                                encountersPerHour: 0,
+                                deathsPerHour: Infinity,
+                            });
+                            prunedJobs += 1;
+                            combatSimRunState.done += 1;
+                            combatSimRunState.currentLabel = `${partySize}P · ${zSpec.zoneName} T${remTier} (剪枝跳过)`;
+                            notifyProgress(combatSimRunState.done >= totalJobs);
+                        }
+                        break;
+                    }
+                }
+            })());
+            await Promise.all(chains);
+            notifyProgress(true);
+
+            if (combatSimRunState.cancelled) {
+                combatSimRunState.lastSummaryText = `${partySize}P 队伍模拟已中止（完成 ${combatSimRunState.done}/${totalJobs}）`;
+                return { partySize, updatedZones: 0, unsafeZones: 0, prunedJobs, cancelled: true };
+            }
+
+            let updatedZones = 0;
+            let unsafeZones = 0;
+            for (const zSpec of resolvedSpecs) {
+                const tierResults = resultsByZone.get(zSpec.zoneHrid) || [];
+                const pick = pickBestLoadoutResult(tierResults, optMode, maxDeathsPerHour);
+                if (pick.winner) {
+                    const w = pick.winner;
+                    const compactSummary = (pick.ranked || []).map((r) => ({
+                        sourceId: r.sourceId,
+                        sourceName: r.sourceName,
+                        eph: Math.round((r.encountersPerHour || 0) * 10) / 10,
+                        deathsPerHour: Math.round((r.deathsPerHour || 0) * 1000) / 1000,
+                        effectiveHourSec: Math.round(r.effectiveHourSec || 3600),
+                        ironCowScore: Number.isFinite(r.ironCowScore) ? r.ironCowScore : null,
+                        safe: Boolean(r.safe),
+                        error: r.error || "",
+                    }));
+                    applyPartySimResultToZone(
+                        zSpec.zoneHrid,
+                        zSpec.maxPartySize,
+                        partySize,
+                        w.tier,
+                        {
+                            ...w,
+                            deathsPerHour: w.selfDeathsPerHour ?? w.deathsPerHour,
+                            teamMaxDeathsPerHour: w.teamMaxDeathsPerHour ?? w.deathsPerHour,
+                        },
+                        {
+                            source: "party_sim",
+                            partyMembers: party.members,
+                            loadoutName: `${partySize}P 队伍模拟`,
+                            simHours,
+                            optMode,
+                            comparedCount: compactSummary.length,
+                            summary: compactSummary,
+                            save: false,
+                        }
+                    );
+                    updatedZones += 1;
+                } else {
+                    unsafeZones += 1;
+                }
+            }
+
+            saveCombatEphConfig();
+            const pruneTxt = prunedJobs > 0 ? `，剪枝跳过 ${prunedJobs} 项高层` : "";
+            combatSimRunState.lastSummaryText = `${partySize}P 队伍模拟完成（${memberLabel} · ${resolvedSpecs.length} 图）：${updatedZones} 图已写入 ${partySize}P${unsafeZones > 0 ? `，${unsafeZones} 图全阶超死亡` : ""}${pruneTxt}，1P 未改动`;
+            return { partySize, updatedZones, unsafeZones, prunedJobs, cancelled: false };
         } finally {
             combatSimRunState.running = false;
             if (typeof onProgress === "function") onProgress();

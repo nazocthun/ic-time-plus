@@ -28,7 +28,7 @@ function getCurrentGitBranch() {
 const CURRENT_BRANCH = getCurrentGitBranch();
 const IS_BETA_BUILD = cliArgs.has("--beta") || (!cliArgs.has("--release") && CURRENT_BRANCH !== "main");
 const BASE_VERSION = "2.1.0";
-const BETA_VERSION = "2.1.0-beta.1";
+const BETA_VERSION = "2.1.0-beta.2";
 const BUILD_VERSION = IS_BETA_BUILD ? BETA_VERSION : BASE_VERSION;
 const NAME_SUFFIX = IS_BETA_BUILD ? " (Beta)" : "";
 const NAMESPACE_URI = IS_BETA_BUILD
@@ -1781,12 +1781,14 @@ code = replaceExact(
                     if (data.wasm) { self.payload = data; archive = data.data; return; }
                     if (data.task) self.combatData ??= await archive.text();
                     if (data.ictimePlusZone) {
-                        const { requestId, simPayload } = data;
+                        const { requestId, simPayload, selfIndex } = data;
                         try {
                             const resMap = await self.simulate(simPayload);
                             const out = resMap[simPayload.only || "off"];
-                            const p0 = out?.people?.[0] || {};
-                            const usedObj = p0.used || {};
+                            const peopleOut = Array.isArray(out?.people) ? out.people : [];
+                            const idx = Number.isInteger(selfIndex) && selfIndex >= 0 && selfIndex < peopleOut.length ? selfIndex : 0;
+                            const pSelf = peopleOut[idx] || peopleOut[0] || {};
+                            const usedObj = pSelf.used || {};
                             const actualConsumables = [];
                             for (const chrid of Object.keys(usedObj)) {
                                 const rate = Number(usedObj[chrid] || 0);
@@ -1794,22 +1796,32 @@ code = replaceExact(
                                     actualConsumables.push({ itemHrid: chrid, perHour: Math.round(rate * 100) / 100 });
                                 }
                             }
-                            const drm = Number(p0.dropRateMultiplier ?? 1);
-                            const rfm = Number(p0.rareFindMultiplier ?? 1);
-                            const cdq = Number(p0.quantity ?? 0);
-                            const simTimeNs = Number(p0.simulatedTime || 0);
+                            const drm = Number(pSelf.dropRateMultiplier ?? 1);
+                            const rfm = Number(pSelf.rareFindMultiplier ?? 1);
+                            const cdq = Number(pSelf.quantity ?? 0);
+                            const levelGap = Number(pSelf.debuffOnLevelGap ?? 0);
+                            const simTimeNs = Number(pSelf.simulatedTime || 0);
                             const simHoursOut = simTimeNs > 0 ? simTimeNs / 36e11 : Number(simPayload.hours || 24);
+                            const selfDeaths = Math.max(0, Number(pSelf.deaths || 0));
+                            let teamMaxDeaths = selfDeaths;
+                            for (let pi = 0; pi < peopleOut.length; pi += 1) {
+                                const pd = Math.max(0, Number(peopleOut[pi]?.deaths || 0));
+                                if (pd > teamMaxDeaths) teamMaxDeaths = pd;
+                            }
                             self.postMessage({
                                 type: "zone_result",
                                 requestId,
-                                encounters: Math.max(0, Number(p0.encounters || 0)),
+                                encounters: Math.max(0, Number(pSelf.encounters || 0)),
                                 encountersPerHour: Math.max(0, Number(out?.eph || 0)),
-                                deathsPerHour: Math.max(0, Number(p0.deaths || 0)),
+                                deathsPerHour: selfDeaths,
+                                teamMaxDeathsPerHour: teamMaxDeaths,
+                                wipesPerHour: Math.max(0, Number(out?.wipes || 0)),
                                 simulatedHours: simHoursOut,
                                 actualConsumables,
                                 dropRatePct: Number.isFinite(drm) ? Math.max(0, (drm - 1) * 100) : 0,
                                 rareFindPct: Number.isFinite(rfm) ? Math.max(0, (rfm - 1) * 100) : 0,
                                 dropQtyPct: Number.isFinite(cdq) ? Math.max(0, cdq * 100) : 0,
+                                debuffOnLevelGap: Number.isFinite(levelGap) ? levelGap : 0,
                             });
                         } catch (zoneErr) {
                             self.postMessage({
@@ -1832,7 +1844,7 @@ code = replaceExact(
     `            const rawWorkerJs = await archive.slice(js).text();
             const patchedWorkerJs = rawWorkerJs.replace(
                 "H.quantity=c.combatDropQuantity[b]",
-                "H.quantity=c.combatDropQuantity[b],H.dropRateMultiplier=c.dropRateMultiplier?.[b]??1,H.rareFindMultiplier=c.rareFindMultiplier?.[b]??1,H.encounters=c.encounters||0,H.simulatedTime=c.simulatedTime||0"
+                "H.quantity=c.combatDropQuantity[b],H.dropRateMultiplier=c.dropRateMultiplier?.[b]??1,H.rareFindMultiplier=c.rareFindMultiplier?.[b]??1,H.debuffOnLevelGap=c.debuffOnLevelGap?.[b]??0,H.encounters=c.encounters||0,H.simulatedTime=c.simulatedTime||0"
             );
             const code = new Blob([patchedWorkerJs, "\\nself.prepareCombatTask = ", prepareCombatTask.toString(),
                 ";(", installCombatWorker.toString(), ")();"],
@@ -1844,8 +1856,284 @@ code = replaceExact(
     code,
     `        async function makeWorker() {`,
     `        state.createSharedWasmCombatWorker = () => makeWorker();
+        function resolveLivePartyContext(s) {
+            if (!s?.character?.id) return null;
+            const myId = s.character.id;
+            const a = s.characterActions?.[0];
+            const battleUnits = vals(s.battlePlayers).filter((u) => u && !u.leftCombat);
+            if (
+                a?.actionHrid?.startsWith("/actions/combat/") &&
+                battleUnits.length >= 2 &&
+                battleUnits.length <= 3 &&
+                battleUnits.some((u) => u.character?.id === myId)
+            ) {
+                return {
+                    mode: "battle",
+                    partyId: null,
+                    zone: { hrid: a.actionHrid, difficultyTier: Number(a.difficultyTier || 0) },
+                    units: battleUnits.map((u) => ({
+                        character: { id: u.character?.id },
+                        name: u.character?.name || String(u.character?.id || ""),
+                        slotLoadout: 0,
+                        combatAbilities: u.combatAbilities || [],
+                        combatConsumables: u.combatConsumables || [],
+                    })),
+                };
+            }
+            const info = s.partyInfo;
+            const party = info?.party;
+            if (party?.id) {
+                const partyUnits = vals(info.partySlotMap)
+                    .filter((slot) => slot?.characterID)
+                    .map((slot) => ({
+                        character: { id: slot.characterID },
+                        name: get(info.sharableCharacterMap, slot.characterID)?.name || String(slot.characterID),
+                        slotLoadout: slot.characterLoadoutID || 0,
+                    }));
+                if (partyUnits.length >= 2 && partyUnits.length <= 3 && partyUnits.some((u) => u.character.id === myId)) {
+                    return {
+                        mode: "party",
+                        partyId: party.id,
+                        zone: {
+                            hrid: party.actionHrid?.startsWith("/actions/combat/") ? party.actionHrid : "",
+                            difficultyTier: Number(party.difficultyTier || 0),
+                        },
+                        units: partyUnits,
+                    };
+                }
+            }
+            return null;
+        }
+        state.getCurrentPartySimInfo = () => {
+            const currentGame = game || findGame();
+            const s = currentGame?.state;
+            if (!s) return { inParty: false, partySize: 0, zoneHrid: "", difficultyTier: 0, members: [], missingNames: [] };
+            game = currentGame;
+            const prevHide = state.hideCombatSimulation;
+            state.hideCombatSimulation = false;
+            try { observePartyViews(); } finally { state.hideCombatSimulation = prevHide; }
+            const ctx = resolveLivePartyContext(s);
+            if (!ctx) return { inParty: false, partySize: 0, zoneHrid: "", difficultyTier: 0, members: [], missingNames: [] };
+            const myId = s.character.id;
+            const members = [];
+            const missingNames = [];
+            for (const u of ctx.units) {
+                const id = u.character.id;
+                const isSelf = id === myId;
+                let ready = isSelf;
+                let partial = false;
+                if (!isSelf) {
+                    let saved;
+                    try { saved = JSON.parse(localStorage.getItem(prefix + id)); } catch {}
+                    const p = forSimulation(saved, ctx.partyId);
+                    const age = Date.now() - (p?.time || 0);
+                    const hasFreshLocal = Boolean(p?.id === id && Number.isFinite(age) && age >= 0 && age <= cacheAge && (!ctx.partyId || p.slotLoadout === u.slotLoadout));
+                    const peer = publicMember(s, id);
+                    if (hasFreshLocal) {
+                        ready = true;
+                    } else if (peer) {
+                        ready = true;
+                        partial = true;
+                    } else {
+                        missingNames.push(u.name || String(id));
+                    }
+                }
+                members.push({ id, name: u.name || String(id), isSelf, ready, partial });
+            }
+            return {
+                inParty: true,
+                mode: ctx.mode,
+                partyId: ctx.partyId,
+                partySize: ctx.units.length,
+                zoneHrid: ctx.zone?.hrid || "",
+                difficultyTier: Number(ctx.zone?.difficultyTier || 0),
+                members,
+                missingNames,
+            };
+        };
+        state.collectCurrentPartyForSim = async () => {
+            const currentGame = game || findGame();
+            const s = currentGame?.state;
+            if (!s) throw Error("等待游戏角色数据同步后再试");
+            game = currentGame;
+            const prevHide = state.hideCombatSimulation;
+            state.hideCombatSimulation = false;
+            try { observePartyViews(); } finally { state.hideCombatSimulation = prevHide; }
+            const ctx = resolveLivePartyContext(s);
+            if (!ctx) throw Error("未检测到当前 2P/3P 队伍（请先在游戏内加入 2–3 人队伍或进入组队战斗）");
+            const ids = teamIds(ctx);
+            if (!ids || ids.length < 2 || ids.length > 3) {
+                throw Error("当前队伍人数需为 2 人或 3 人");
+            }
+            const requestedAt = Date.now();
+            channel?.postMessage({ refresh: ids.filter((id) => id !== getCurrentCharacterId()) });
+            await new Promise((r) => setTimeout(r, 160));
+            const s2 = (game || findGame())?.state || s;
+            const own = sync(s2, true);
+            if (!own) throw Error("等待当前角色战斗数据同步后再试");
+            const missing = [];
+            const people = [];
+            const members = [];
+            let selfIndex = 0;
+            for (const u of ctx.units) {
+                const id = u.character.id;
+                let saved;
+                if (id === own.id) saved = { ...own, time: Date.now() };
+                else try { saved = JSON.parse(localStorage.getItem(prefix + id)); } catch {}
+                let p = forSimulation(saved, ctx.partyId);
+                const peer = id !== own.id && publicMember(s2, id);
+                if (id !== own.id && (!p || (ctx.partyId && p.slotLoadout !== u.slotLoadout) || (peer && p.time < requestedAt))) {
+                    const record = await readCache(id);
+                    if (!saved || (record && sameCombatInput(saved, record.person))) {
+                        p = cachedMember(record, ctx.partyId, u.slotLoadout);
+                    } else if (peer) {
+                        p = null;
+                    }
+                }
+                const age = Date.now() - (p?.time || 0);
+                if (
+                    p?.id !== id ||
+                    !Number.isFinite(age) || age < 0 || age > cacheAge ||
+                    (ctx.partyId ? p.slotLoadout !== u.slotLoadout : false)
+                ) {
+                    if (peer) {
+                        if (id === own.id) selfIndex = people.length;
+                        people.push({ ...peer, partyId: ctx.partyId });
+                        members.push(peer.name || u.name || String(id));
+                    } else {
+                        missing.push(u.name || String(id));
+                    }
+                    continue;
+                }
+                if (id === own.id) selfIndex = people.length;
+                people.push(p);
+                members.push(p.name || u.name || String(id));
+            }
+            if (missing.length) {
+                throw Error("缺少队友配装数据：" + missing.join("、") + "。请在游戏「我的队伍」中点击查看其资料与配装（或在同一浏览器切号登录同步）后重试。");
+            }
+            return {
+                partySize: people.length,
+                partyId: ctx.partyId,
+                zone: ctx.zone,
+                people: JSON.parse(JSON.stringify(people)),
+                selfIndex,
+                members,
+                now: Date.now(),
+            };
+        };
         async function makeWorker() {`,
     "wasm-expose-worker-factory"
+);
+
+code = replaceExact(
+    code,
+    `            function importButton() {
+                if (stale || !report.fragment || planView) return "";
+                const reason = importBlockReason();
+                const count = displayedComparison().count;
+                const label = report.imported === displayedComparison() ? "已导入 " + count + " 人" : "导入时间面板";
+                const title = reason || "覆盖 " + count + " 个完整角色的" + itemName(report.fragment) + "产量和吃喝消耗";
+                return '<button type="button" class="import" data-a="import" title="' + escape(title) + '"' +
+                    (reason ? " disabled" : "") + ">" + label + "</button>";
+            }`,
+    `            function importPartyEphFromFloatingReport(silent = false) {
+                if (!report || stale || planView) return false;
+                const out = report.results?.[mode];
+                const pCount = report.people?.length || 0;
+                if (!out || out.dungeon || pCount < 2 || pCount > 3) return false;
+                const zHrid = report.zone?.hrid || "";
+                const zAction = state.actionDetailMap?.[zHrid];
+                if (!zAction || zAction.type !== "/action_types/combat" || zAction.combatZoneInfo?.isDungeon) return false;
+                const myId = getCurrentCharacterId();
+                const selfIdx = Math.max(0, report.people.findIndex((p) => p?.id === myId));
+                const pSelf = out.people?.[selfIdx] || out.people?.[0] || {};
+                const usedObj = pSelf.used || {};
+                const actualConsumables = Object.keys(usedObj)
+                    .filter((k) => Number(usedObj[k] || 0) > 0)
+                    .map((k) => ({ itemHrid: k, perHour: Math.round(Number(usedObj[k]) * 100) / 100 }));
+                const drm = Number(pSelf.dropRateMultiplier ?? 1);
+                const rfm = Number(pSelf.rareFindMultiplier ?? 1);
+                const cdq = Number(pSelf.quantity ?? 0);
+                const levelGap = Number(pSelf.debuffOnLevelGap ?? 0);
+                const selfDeaths = Math.max(0, Number(pSelf.deaths || 0));
+                const teamMaxDeaths = Math.max(
+                    selfDeaths,
+                    ...(out.people || []).map((p) => Math.max(0, Number(p?.deaths || 0)))
+                );
+                const ok = typeof applyPartySimResultToZone === "function" && applyPartySimResultToZone(
+                    zHrid,
+                    getZoneMaxPartySize(zAction),
+                    pCount,
+                    Number(report.zone?.difficultyTier || 0),
+                    {
+                        encountersPerHour: Number(out.eph || 0),
+                        deathsPerHour: selfDeaths,
+                        teamMaxDeathsPerHour: teamMaxDeaths,
+                        simulatedHours: 100,
+                        actualConsumables,
+                        dropRatePct: Number.isFinite(drm) ? Math.max(0, (drm - 1) * 100) : 0,
+                        rareFindPct: Number.isFinite(rfm) ? Math.max(0, (rfm - 1) * 100) : 0,
+                        dropQtyPct: Number.isFinite(cdq) ? Math.max(0, cdq * 100) : 0,
+                        debuffOnLevelGap: Number.isFinite(levelGap) ? levelGap : 0,
+                    },
+                    {
+                        source: "floating_sim",
+                        partyMembers: report.people.map((p) => p?.name || String(p?.id || "")),
+                        loadoutName: pCount + "P 悬浮窗模拟",
+                        simHours: 100,
+                    }
+                );
+                if (ok) {
+                    report.partyEphImportedKey = mode + ":" + zHrid + ":" + Number(report.zone?.difficultyTier || 0);
+                    if (!silent) {
+                        rerenderTimeCalculatorPanel();
+                        paint();
+                    }
+                }
+                return ok;
+            }
+            function partyEphImportButton() {
+                if (stale || planView || !report) return "";
+                const out = report.results?.[mode];
+                const pCount = report.people?.length || 0;
+                if (!out || out.dungeon || pCount < 2 || pCount > 3 || !(Number(out.eph || 0) > 0)) return "";
+                const zHrid = report.zone?.hrid || "";
+                const zAction = state.actionDetailMap?.[zHrid];
+                if (!zAction || zAction.type !== "/action_types/combat" || zAction.combatZoneInfo?.isDungeon) return "";
+                const tier = Number(report.zone?.difficultyTier || 0);
+                const doneKey = mode + ":" + zHrid + ":" + tier;
+                const isDone = report.partyEphImportedKey === doneKey;
+                const label = isDone ? ("已写入 " + pCount + "P") : ("写入 " + pCount + "P 战斗配置");
+                const title = "将当前 " + pCount + "P T" + tier + " 模拟 EPH、吃喝与掉落加成写入 ICTime Plus「战斗配置」的 " + pCount + "P 槽位";
+                return '<button type="button" class="import" data-a="importPartyEph" title="' + escape(title) + '">' + label + "</button>";
+            }
+            function importButton() {
+                const partyBtn = partyEphImportButton();
+                if (stale || !report.fragment || planView) return partyBtn;
+                const reason = importBlockReason();
+                const count = displayedComparison().count;
+                const label = report.imported === displayedComparison() ? "已导入 " + count + " 人" : "导入时间面板";
+                const title = reason || "覆盖 " + count + " 个完整角色的" + itemName(report.fragment) + "产量和吃喝消耗";
+                return partyBtn + '<button type="button" class="import" data-a="import" title="' + escape(title) + '"' +
+                    (reason ? " disabled" : "") + ">" + label + "</button>";
+            }`,
+    "wasm-floating-party-import-button"
+);
+
+code = replaceExact(
+    code,
+    `                } else if (a === "import") {
+                    importCombatResults();
+                    return;`,
+    `                } else if (a === "importPartyEph") {
+                    importPartyEphFromFloatingReport(false);
+                    return;
+                } else if (a === "import") {
+                    importPartyEphFromFloatingReport(true);
+                    importCombatResults();
+                    return;`,
+    "wasm-floating-party-import-click"
 );
 
 code = replaceExact(

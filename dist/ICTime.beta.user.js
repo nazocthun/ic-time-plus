@@ -3,7 +3,7 @@
 // @name:en      ICTime Plus (Beta)
 // @name:zh-CN   ICTime Plus 铁牛时间与稀有链计算 (Beta)
 // @namespace    https://github.com/nazocthun/ic-time-plus#beta
-// @version      2.1.0-beta.1
+// @version      2.1.0-beta.2
 // @description  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:en  Show item time cost, rare transmutation chains, and IronCow helper info in Milky Way Idle (MIT refactored fork).
 // @description:zh-CN  在 Milky Way Idle 中显示物品时间成本、稀有转化链规划与铁牛辅助信息（MIT 重构增强版）。
@@ -1269,7 +1269,7 @@
 		return;
 	}
 
-	window.__ICTIME_VERSION__ = "2.1.0-beta.1";
+	window.__ICTIME_VERSION__ = "2.1.0-beta.2";
 	const isZh = true;
 	const previousController = window.__ICTIME_CONTROLLER__;
 	if (previousController && typeof previousController.shutdown === "function") {
@@ -4639,11 +4639,15 @@
 	}
 
 	function normalizePartyManualSlot(raw) {
-		return {
+		const slot = {
 			eph: Math.max(0, Number(raw?.eph || 0)),
 			tier: Math.max(0, Math.min(MAX_COMBAT_DIFFICULTY_TIER, Math.floor(Number(raw?.tier || 0)))),
 			consumables: Array.isArray(raw?.consumables) ? normalizeConsumableList(raw.consumables) : null,
 		};
+		if (raw?.simMeta && typeof raw.simMeta === "object") {
+			slot.simMeta = raw.simMeta;
+		}
+		return slot;
 	}
 
 	function normalizeCombatZoneEntry(raw, maxPartySize = 3) {
@@ -4676,7 +4680,7 @@
 					const rawP = raw.parties[pKey];
 					if (rawP && typeof rawP === "object") {
 						const normP = normalizePartyManualSlot(rawP);
-						if (normP.eph > 0 || Array.isArray(normP.consumables)) {
+						if (normP.eph > 0 || Array.isArray(normP.consumables) || normP.simMeta) {
 							parties[pKey] = normP;
 						}
 					}
@@ -4710,7 +4714,7 @@
 		}
 		for (const pKey of ["2", "3"]) {
 			const pCfg = entry.parties[pKey];
-			if (pCfg && (Number(pCfg.eph || 0) > 0 || Array.isArray(pCfg.consumables))) return false;
+			if (pCfg && (Number(pCfg.eph || 0) > 0 || Array.isArray(pCfg.consumables) || pCfg.simMeta)) return false;
 		}
 		return true;
 	}
@@ -5351,13 +5355,16 @@
 		const dropRateMult = 1 + Math.max(0, dropRatePct) / 100;
 		const dropQtyMult = 1 + Math.max(0, dropQtyPct) / 100;
 		const rareFindMult = 1 + Math.max(0, rareFindPct) / 100;
+		const levelGapMult = hasSimBuffs && Number.isFinite(Number(zoneCfg.simMeta?.debuffOnLevelGap))
+			? Math.max(0.1, 1 + Number(zoneCfg.simMeta.debuffOnLevelGap))
+			: 1;
 		const tierMult = 1 + 0.1 * tier;
 
 		const expectedMonsters = computeZoneExpectedMonstersPerEncounter(zoneAction);
 		for (const [mHrid, killsPerEnc] of expectedMonsters.entries()) {
 			const monster = monsters[mHrid];
 			if (!monster || !(killsPerEnc > 0)) continue;
-			const killsPerHour = (eph * killsPerEnc) / partySize;
+			const killsPerHour = ((eph * killsPerEnc) / partySize) * levelGapMult;
 
 			if (Array.isArray(monster.dropTable)) {
 				for (let i = 0; i < monster.dropTable.length; i += 1) {
@@ -5467,7 +5474,7 @@
 						tier,
 						partySize: pSize,
 						consumables: pCfg.consumables,
-						simMeta: null,
+						simMeta: pCfg.simMeta || null,
 					});
 				}
 			}
@@ -5544,6 +5551,69 @@
 
 		state.combatDropPlanMapCache = bestMap;
 		return bestMap;
+	}
+
+	function applyPartySimResultToZone(zoneHrid, maxPartySize, partySize, tier, simRes, meta = {}) {
+		const pSize = Math.floor(Number(partySize || 0));
+		if (pSize !== 2 && pSize !== 3) return false;
+		const zoneAction = state.actionDetailMap?.[zoneHrid];
+		const resolvedMaxParty = Math.max(
+			Number(maxPartySize || 0),
+			zoneAction ? getZoneMaxPartySize(zoneAction) : 3
+		);
+		if (resolvedMaxParty < pSize) return false;
+		const maxDifficulty = Math.max(0, Number(zoneAction?.maxDifficulty ?? MAX_COMBAT_DIFFICULTY_TIER));
+		const safeTier = Math.max(0, Math.min(maxDifficulty, Math.floor(Number(tier || 0))));
+		const eph = Math.round(Math.max(0, Number(simRes?.encountersPerHour ?? simRes?.eph ?? 0)) * 10) / 10;
+		if (!(eph > 0)) return false;
+
+		const entry = ensureCombatZoneEntry(zoneHrid, resolvedMaxParty);
+		const normCons = Array.isArray(simRes?.actualConsumables)
+			? normalizeConsumableList(simRes.actualConsumables)
+			: null;
+		const partyMembers = Array.isArray(meta.partyMembers)
+			? meta.partyMembers.map((x) => String(x || "").trim()).filter(Boolean)
+			: [];
+		const consInfo = computeCombatConsumablesSecondsPerHour(normCons || []);
+		const dropRatePct = Math.round(Math.max(0, Number(simRes?.dropRatePct || 0)) * 100) / 100;
+		const dropQtyPct = Math.round(Math.max(0, Number(simRes?.dropQtyPct || 0)) * 100) / 100;
+		const rareFindPct = Math.round(Math.max(0, Number(simRes?.rareFindPct || 0)) * 100) / 100;
+		const debuffOnLevelGap = Number.isFinite(Number(simRes?.debuffOnLevelGap))
+			? Math.round(Number(simRes.debuffOnLevelGap) * 10000) / 10000
+			: 0;
+		const deathsPerHour = Math.round(Math.max(0, Number(simRes?.deathsPerHour || 0)) * 1000) / 1000;
+		const teamMaxDeathsPerHour = Math.round(
+			Math.max(deathsPerHour, Number(simRes?.teamMaxDeathsPerHour || 0)) * 1000
+		) / 1000;
+
+		entry.parties[String(pSize)] = {
+			eph,
+			tier: safeTier,
+			consumables: normCons,
+			simMeta: {
+				allUnsafe: false,
+				source: String(meta.source || "party_sim"),
+				partySize: pSize,
+				partyMembers,
+				loadoutName: String(meta.loadoutName || `${pSize}P 队伍模拟`),
+				deathsPerHour,
+				teamMaxDeathsPerHour,
+				simHours: Math.max(1, Math.round(Number(meta.simHours || simRes?.simulatedHours || 24))),
+				optMode: String(meta.optMode || "ironcow_time"),
+				dropRatePct,
+				dropQtyPct,
+				rareFindPct,
+				debuffOnLevelGap,
+				effectiveHourSec: Math.round(3600 + consInfo.totalSeconds),
+				comparedCount: Number(meta.comparedCount || 1),
+				summary: Array.isArray(meta.summary) ? meta.summary : [],
+				updatedAt: Date.now(),
+			},
+		};
+		if (meta.save !== false) {
+			saveCombatEphConfig();
+		}
+		return true;
 	}
 
 	function getCombatZoneDropTimePlan(itemHrid) {
@@ -6333,15 +6403,19 @@
 			entry.worker.addEventListener("error", onErr);
 
 			const nowMs = Date.now();
-			const hasActiveSeals = Boolean(
-				job.payload.playerDto?.buffs?.some((b) => b.key === "seal" && b.end > nowMs)
+			const simPeople = Array.isArray(job.payload.people) && job.payload.people.length > 0
+				? job.payload.people
+				: [job.payload.playerDto];
+			const hasActiveSeals = simPeople.some((p) =>
+				Array.isArray(p?.buffs) && p.buffs.some((b) => b.key === "seal" && b.end > nowMs)
 			);
 			const hours = Math.max(1, Math.round((Number(job.payload.simulationSeconds) || 86400) / 3600));
 			entry.worker.postMessage({
 				ictimePlusZone: true,
 				requestId: reqId,
+				selfIndex: Number.isInteger(job.payload.selfIndex) ? job.payload.selfIndex : 0,
 				simPayload: {
-					people: [job.payload.playerDto],
+					people: simPeople,
 					zone: {
 						hrid: job.payload.zoneHrid,
 						difficultyTier: Math.max(0, Math.floor(Number(job.payload.difficultyTier) || 0)),
@@ -6493,10 +6567,14 @@
 		if (!simRes || simRes.error) return false;
 		if (!(Number(simRes.encounters || 0) > 0)) return true;
 		const limit = Math.max(0, Number(maxDeathsPerHour || 0));
+		const effDeaths = Math.max(
+			Number(simRes.deathsPerHour || 0),
+			Number(simRes.teamMaxDeathsPerHour || 0)
+		);
 		if (limit <= 0) {
-			return Number(simRes.deathsPerHour || 0) > 1e-9;
+			return effDeaths > 1e-9;
 		}
-		return Number(simRes.deathsPerHour || 0) >= limit - 1e-9;
+		return effDeaths >= limit - 1e-9;
 	}
 
 	async function runCombatSimForZones({
@@ -6693,6 +6771,209 @@
 			const pruneTxt = prunedJobs > 0 ? `，剪枝跳过 ${prunedJobs} 项高层` : "";
 			combatSimRunState.lastSummaryText = `模拟完成（${preparedSources.length} 套配装 × ${resolvedSpecs.length} 图 × T0–T5）：${updatedZones} 图可用（${updatedTiers} 个安全难度档，${unsafeTiers} 个超死亡${pruneTxt}），2P/3P 未改动`;
 			return { updatedZones, updatedTiers, unsafeTiers, prunedJobs, cancelled: false };
+		} finally {
+			combatSimRunState.running = false;
+			if (typeof onProgress === "function") onProgress();
+		}
+	}
+
+	async function runCurrentPartyCombatSim({
+		zoneSpecs,
+		simHours = 24,
+		optMode = "ironcow_time",
+		maxDeathsPerHour = 0,
+		onProgress = null,
+	}) {
+		if (combatSimRunState.running) {
+			throw new Error("已有战斗模拟正在运行中");
+		}
+		if (!state.cachedInitClientData) {
+			throw new Error("等待游戏静态数据加载");
+		}
+		if (typeof state.collectCurrentPartyForSim !== "function") {
+			throw new Error("队伍数据采集模块尚未初始化，请稍候重试");
+		}
+		if (typeof hydrateFromReactState === "function") {
+			hydrateFromReactState({ refreshTooltips: false });
+		}
+
+		const party = await state.collectCurrentPartyForSim();
+		const partySize = Number(party?.partySize || 0);
+		if (partySize !== 2 && partySize !== 3) {
+			throw new Error(`当前队伍人数为 ${partySize}P，仅支持 2P 或 3P 队伍模拟`);
+		}
+
+		const resolvedSpecs = (zoneSpecs || [])
+			.filter((zSpec) => Math.max(1, Number(zSpec.maxPartySize || 1)) >= partySize)
+			.map((zSpec) => {
+				const maxTier = Math.min(MAX_COMBAT_DIFFICULTY_TIER, Math.max(0, Number(zSpec.maxTier ?? zSpec.tier ?? 0)));
+				const tiers = (Array.isArray(zSpec.tiers) && zSpec.tiers.length > 0
+					? zSpec.tiers.map((x) => Math.min(MAX_COMBAT_DIFFICULTY_TIER, Math.max(0, Math.floor(Number(x)))))
+					: Array.from({ length: maxTier + 1 }, (_, i) => i)
+				).sort((a, b) => a - b);
+				return {
+					...zSpec,
+					maxPartySize: Math.max(partySize, Number(zSpec.maxPartySize || 3)),
+					tiers,
+				};
+			});
+
+		if (resolvedSpecs.length === 0) {
+			throw new Error(`没有支持 ${partySize}P 组队的战斗地图可模拟`);
+		}
+
+		await ensureCombatSimWorkerPool();
+
+		const totalJobs = resolvedSpecs.reduce((acc, z) => acc + z.tiers.length, 0);
+		const memberLabel = (party.members || []).join(" / ");
+		combatSimRunState.running = true;
+		combatSimRunState.cancelled = false;
+		combatSimRunState.done = 0;
+		combatSimRunState.total = totalJobs;
+		combatSimRunState.currentLabel = `${partySize}P 队伍准备中...`;
+		if (typeof onProgress === "function") onProgress();
+
+		const simSeconds = Math.max(3600, Math.round(Number(simHours || 24) * 3600));
+		let lastProgressTs = 0;
+		const notifyProgress = (force = false) => {
+			if (typeof onProgress !== "function") return;
+			const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+			if (!force && now - lastProgressTs < 80) return;
+			lastProgressTs = now;
+			onProgress();
+		};
+
+		const resultsByZone = new Map();
+		for (const zSpec of resolvedSpecs) {
+			resultsByZone.set(zSpec.zoneHrid, []);
+		}
+
+		let prunedJobs = 0;
+		try {
+			const chains = resolvedSpecs.map((zSpec) => (async () => {
+				for (let idx = 0; idx < zSpec.tiers.length; idx += 1) {
+					if (combatSimRunState.cancelled) break;
+					const tier = zSpec.tiers[idx];
+					const jobLabel = `${partySize}P · ${zSpec.zoneName} T${tier}`;
+					let simRes = null;
+					try {
+						const res = await runSimJobInPool({
+							zoneHrid: zSpec.zoneHrid,
+							difficultyTier: tier,
+							simulationSeconds: simSeconds,
+							people: party.people,
+							selfIndex: party.selfIndex,
+						});
+						const effDeaths = Math.max(
+							Number(res.deathsPerHour || 0),
+							Number(res.teamMaxDeathsPerHour || 0)
+						);
+						simRes = {
+							...res,
+							tier,
+							deathsPerHour: effDeaths,
+							selfDeathsPerHour: Number(res.deathsPerHour || 0),
+							sourceId: `party_${partySize}p_T${tier}`,
+							sourceName: `${partySize}P T${tier}`,
+						};
+						resultsByZone.get(zSpec.zoneHrid).push(simRes);
+					} catch (err) {
+						if (!combatSimRunState.cancelled) {
+							resultsByZone.get(zSpec.zoneHrid).push({
+								tier,
+								sourceId: `party_${partySize}p_T${tier}`,
+								sourceName: `${partySize}P T${tier}`,
+								error: err?.message || String(err),
+								encountersPerHour: 0,
+								deathsPerHour: Infinity,
+							});
+						}
+					} finally {
+						combatSimRunState.done += 1;
+						combatSimRunState.currentLabel = jobLabel;
+						notifyProgress(combatSimRunState.done >= totalJobs);
+					}
+
+					if (!combatSimRunState.cancelled && shouldPruneHigherTiers(simRes, maxDeathsPerHour)) {
+						const dStr = Math.round(Number(simRes.deathsPerHour || 0) * 100) / 100;
+						const pruneReason = !(Number(simRes.encounters || 0) > 0)
+							? `T${tier} 无法通关，剪枝跳过高层`
+							: `T${tier} 队伍最高死亡 ${dStr}/h 达上限，剪枝跳过高层`;
+						for (let rem = idx + 1; rem < zSpec.tiers.length; rem += 1) {
+							const remTier = zSpec.tiers[rem];
+							resultsByZone.get(zSpec.zoneHrid).push({
+								tier: remTier,
+								sourceId: `party_${partySize}p_T${remTier}`,
+								sourceName: `${partySize}P T${remTier}`,
+								error: pruneReason,
+								encountersPerHour: 0,
+								deathsPerHour: Infinity,
+							});
+							prunedJobs += 1;
+							combatSimRunState.done += 1;
+							combatSimRunState.currentLabel = `${partySize}P · ${zSpec.zoneName} T${remTier} (剪枝跳过)`;
+							notifyProgress(combatSimRunState.done >= totalJobs);
+						}
+						break;
+					}
+				}
+			})());
+			await Promise.all(chains);
+			notifyProgress(true);
+
+			if (combatSimRunState.cancelled) {
+				combatSimRunState.lastSummaryText = `${partySize}P 队伍模拟已中止（完成 ${combatSimRunState.done}/${totalJobs}）`;
+				return { partySize, updatedZones: 0, unsafeZones: 0, prunedJobs, cancelled: true };
+			}
+
+			let updatedZones = 0;
+			let unsafeZones = 0;
+			for (const zSpec of resolvedSpecs) {
+				const tierResults = resultsByZone.get(zSpec.zoneHrid) || [];
+				const pick = pickBestLoadoutResult(tierResults, optMode, maxDeathsPerHour);
+				if (pick.winner) {
+					const w = pick.winner;
+					const compactSummary = (pick.ranked || []).map((r) => ({
+						sourceId: r.sourceId,
+						sourceName: r.sourceName,
+						eph: Math.round((r.encountersPerHour || 0) * 10) / 10,
+						deathsPerHour: Math.round((r.deathsPerHour || 0) * 1000) / 1000,
+						effectiveHourSec: Math.round(r.effectiveHourSec || 3600),
+						ironCowScore: Number.isFinite(r.ironCowScore) ? r.ironCowScore : null,
+						safe: Boolean(r.safe),
+						error: r.error || "",
+					}));
+					applyPartySimResultToZone(
+						zSpec.zoneHrid,
+						zSpec.maxPartySize,
+						partySize,
+						w.tier,
+						{
+							...w,
+							deathsPerHour: w.selfDeathsPerHour ?? w.deathsPerHour,
+							teamMaxDeathsPerHour: w.teamMaxDeathsPerHour ?? w.deathsPerHour,
+						},
+						{
+							source: "party_sim",
+							partyMembers: party.members,
+							loadoutName: `${partySize}P 队伍模拟`,
+							simHours,
+							optMode,
+							comparedCount: compactSummary.length,
+							summary: compactSummary,
+							save: false,
+						}
+					);
+					updatedZones += 1;
+				} else {
+					unsafeZones += 1;
+				}
+			}
+
+			saveCombatEphConfig();
+			const pruneTxt = prunedJobs > 0 ? `，剪枝跳过 ${prunedJobs} 项高层` : "";
+			combatSimRunState.lastSummaryText = `${partySize}P 队伍模拟完成（${memberLabel} · ${resolvedSpecs.length} 图）：${updatedZones} 图已写入 ${partySize}P${unsafeZones > 0 ? `，${unsafeZones} 图全阶超死亡` : ""}${pruneTxt}，1P 未改动`;
+			return { partySize, updatedZones, unsafeZones, prunedJobs, cancelled: false };
 		} finally {
 			combatSimRunState.running = false;
 			if (typeof onProgress === "function") onProgress();
@@ -9098,6 +9379,32 @@
 			if (host?.isConnected) renderCombatEphSubPanel(host);
 		}
 
+		async function triggerPartyBatchSim(targetZones) {
+			if (combatSimRunState.running) return;
+			if (typeof runCurrentPartyCombatSim !== "function") return;
+			const zoneSpecs = targetZones.map((z) => ({
+				zoneHrid: z.hrid,
+				zoneName: z.displayName,
+				maxPartySize: z.maxPartySize,
+				maxTier: Math.min(MAX_COMBAT_DIFFICULTY_TIER, z.maxDifficulty),
+			}));
+			if (zoneSpecs.length === 0) return;
+			combatSimRunState.lastSummaryText = "";
+			setTimeout(() => renderCombatEphSubPanel(host), 0);
+			try {
+				await runCurrentPartyCombatSim({
+					zoneSpecs,
+					simHours: combatEphState.simHours || 24,
+					optMode: combatEphState.simOptMode || "ironcow_time",
+					maxDeathsPerHour: combatEphState.simMaxDeathsPerHour ?? 0,
+					onProgress: () => combatEphUiState._liveProgressUpdater?.(),
+				});
+			} catch (err) {
+				combatSimRunState.lastSummaryText = `⚠️ ${err?.message || String(err)}`;
+			}
+			if (host?.isConnected) renderCombatEphSubPanel(host);
+		}
+
 		const simHeaderRow = document.createElement("div");
 		simHeaderRow.style.cssText = "display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;";
 
@@ -9293,6 +9600,77 @@
 
 		simCtrlRow.appendChild(progBox);
 		simCard.appendChild(simCtrlRow);
+
+		// Current Party 2P / 3P Simulation Row (based on live party)
+		const partyInfo = typeof state.getCurrentPartySimInfo === "function"
+			? state.getCurrentPartySimInfo()
+			: { inParty: false, partySize: 0, zoneHrid: "", difficultyTier: 0, members: [], missingNames: [] };
+		const partyRow = document.createElement("div");
+		partyRow.style.cssText = "display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:6px;background:rgba(240,180,41,0.06);border:1px solid rgba(240,180,41,0.24);";
+
+		const partyStatusBox = document.createElement("div");
+		partyStatusBox.style.cssText = "display:flex;flex-direction:column;gap:2px;font-size:11px;min-width:180px;flex:1;";
+		const partyZoneObj = partyInfo.zoneHrid ? zones.find((z) => z.hrid === partyInfo.zoneHrid && z.maxPartySize >= partyInfo.partySize) : null;
+		if (partyInfo.inParty && (partyInfo.partySize === 2 || partyInfo.partySize === 3)) {
+			const memberChips = partyInfo.members.map((m) => {
+				const color = m.isSelf ? "#79b8ff" : (m.ready ? "#aff5b4" : "#ff9492");
+				const suffix = m.isSelf ? "(我)" : (m.ready ? (m.partial ? "(公开)" : "") : "(缺配装)");
+				return `<span style="color:${color};font-weight:${m.isSelf ? "700" : "500"};">${escapeRcHtml(m.name)}${suffix}</span>`;
+			}).join(" · ");
+			const curZoneTxt = partyZoneObj
+				? ` · 当前图：${escapeRcHtml(partyZoneObj.displayName)} T${partyInfo.difficultyTier}`
+				: "";
+			const missingHint = partyInfo.missingNames.length > 0
+				? `<div style="font-size:10px;color:#ff9492;">请在「我的队伍」点击查看 ${escapeRcHtml(partyInfo.missingNames.join("、"))} 的资料与配装（或切号登录）</div>`
+				: `<div style="font-size:10px;color:#8b949e;">基于当前 ${partyInfo.partySize}P 队伍模拟 T0–T5 并择优写入 ${partyInfo.partySize}P 槽位（绝不覆盖 1P）</div>`;
+			partyStatusBox.innerHTML = `<div style="color:#f0b429;font-weight:700;">当前队伍 ${partyInfo.partySize}P：${memberChips}${curZoneTxt}</div>${missingHint}`;
+		} else {
+			partyStatusBox.innerHTML = `<div style="color:#f0b429;font-weight:700;">队伍模拟（2P / 3P）</div><div style="font-size:10px;color:#8b949e;">未检测到 2–3 人队伍 · 加入队伍或进入组队战斗后可一键写入 2P/3P，也可在原版悬浮窗点「写入 2P/3P」</div>`;
+		}
+
+		const partyBtnGroup = document.createElement("div");
+		partyBtnGroup.style.cssText = "display:flex;flex-wrap:wrap;gap:6px;align-items:center;";
+		const canRunParty = !combatSimRunState.running && partyInfo.inParty && (partyInfo.partySize === 2 || partyInfo.partySize === 3);
+
+		if (partyZoneObj) {
+			const simPartyCurBtn = document.createElement("button");
+			simPartyCurBtn.type = "button";
+			simPartyCurBtn.disabled = !canRunParty;
+			simPartyCurBtn.textContent = `模拟 ${partyInfo.partySize}P 当前图 (${partyZoneObj.displayName})`;
+			simPartyCurBtn.style.cssText = `padding:4px 9px;border-radius:6px;font-size:11px;font-weight:700;cursor:${canRunParty ? "pointer" : "not-allowed"};border:1px solid rgba(240,180,41,0.55);background:${canRunParty ? "rgba(240,180,41,0.18)" : "#1a1d2a"};color:${canRunParty ? "#f0b429" : "#6e7681"};`;
+			simPartyCurBtn.addEventListener("click", () => {
+				triggerPartyBatchSim([partyZoneObj]);
+			});
+			partyBtnGroup.appendChild(simPartyCurBtn);
+		}
+
+		const simPartyPlanetsBtn = document.createElement("button");
+		simPartyPlanetsBtn.type = "button";
+		simPartyPlanetsBtn.disabled = !canRunParty;
+		simPartyPlanetsBtn.textContent = canRunParty
+			? `模拟 ${partyInfo.partySize}P · ${mainPlanetCount} 主星球`
+			: "模拟当前队伍 (2P/3P)";
+		simPartyPlanetsBtn.title = canRunParty
+			? `用当前 ${partyInfo.partySize}P 队伍批量模拟全部 ${mainPlanetCount} 个主星球的 T0–T5，并择优写入 ${partyInfo.partySize}P`
+			: "请先在游戏内组建 2–3 人队伍或进入组队战斗";
+		simPartyPlanetsBtn.style.cssText = `padding:4px 9px;border-radius:6px;font-size:11px;font-weight:700;cursor:${canRunParty ? "pointer" : "not-allowed"};border:1px solid rgba(240,180,41,0.5);background:${canRunParty ? "rgba(240,180,41,0.14)" : "#1a1d2a"};color:${canRunParty ? "#f8d477" : "#6e7681"};`;
+		simPartyPlanetsBtn.addEventListener("click", () => {
+			triggerPartyBatchSim(zones.filter((z) => z.isMainPlanet));
+		});
+		partyBtnGroup.appendChild(simPartyPlanetsBtn);
+
+		const refreshPartyBtn = document.createElement("button");
+		refreshPartyBtn.type = "button";
+		refreshPartyBtn.disabled = combatSimRunState.running;
+		refreshPartyBtn.textContent = "检测队伍";
+		refreshPartyBtn.style.cssText = "padding:4px 8px;border-radius:6px;font-size:11px;cursor:pointer;border:1px solid rgba(255,255,255,0.16);background:#10131f;color:#c9d1d9;";
+		refreshPartyBtn.addEventListener("click", () => {
+			renderCombatEphSubPanel(host);
+		});
+		partyBtnGroup.appendChild(refreshPartyBtn);
+
+		partyRow.append(partyStatusBox, partyBtnGroup);
+		simCard.appendChild(partyRow);
 		host.appendChild(simCard);
 
 		// =====================================================================
@@ -9914,8 +10292,32 @@
 							pRow.style.cssText = "display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:11px;";
 
 							const pBadge = document.createElement("span");
-							pBadge.style.cssText = "padding:1px 6px;border-radius:4px;font-size:10px;font-weight:700;background:rgba(240,180,41,0.14);color:#f0b429;border:1px solid rgba(240,180,41,0.35);white-space:nowrap;";
-							pBadge.textContent = isZh ? `${pSize}P 手动` : `${pSize}P Manual`;
+							const pSm = pCfg.simMeta;
+							const isPartySimulated = Boolean(pSm && !pSm.allUnsafe);
+							pBadge.style.cssText = isPartySimulated
+								? "padding:1px 6px;border-radius:4px;font-size:10px;font-weight:700;background:rgba(63,185,80,0.16);color:#aff5b4;border:1px solid rgba(63,185,80,0.4);white-space:nowrap;"
+								: "padding:1px 6px;border-radius:4px;font-size:10px;font-weight:700;background:rgba(240,180,41,0.14);color:#f0b429;border:1px solid rgba(240,180,41,0.35);white-space:nowrap;";
+							pBadge.textContent = isPartySimulated
+								? (pSm.source === "floating_sim" ? `${pSize}P 悬浮窗` : `${pSize}P 队伍模拟`)
+								: `${pSize}P 手动`;
+							if (isPartySimulated) {
+								const tipLines = [];
+								if (Array.isArray(pSm.partyMembers) && pSm.partyMembers.length > 0) {
+									tipLines.push(`队伍成员: ${pSm.partyMembers.join(" / ")}`);
+								}
+								tipLines.push(`死亡: 自己 ${pSm.deathsPerHour || 0}/h · 全队最高 ${pSm.teamMaxDeathsPerHour ?? pSm.deathsPerHour ?? 0}/h`);
+								tipLines.push(`已应用加成: 掉落率 +${pSm.dropRatePct || 0}% · 掉落数量 +${pSm.dropQtyPct || 0}% · 稀有 +${pSm.rareFindPct || 0}%`);
+								if (Number(pSm.debuffOnLevelGap || 0) < -1e-4) {
+									tipLines.push(`等级差掉落惩罚: ${Math.round(Number(pSm.debuffOnLevelGap) * 1000) / 10}%`);
+								}
+								for (const s of (pSm.summary || [])) {
+									tipLines.push(s.error
+										? `${s.sourceName}: ${s.error}`
+										: `${s.sourceName}: ${s.eph} EPH · 死${s.deathsPerHour}/h · 1h折${formatAutoDuration(s.effectiveHourSec)}${s.safe ? "" : " [超死亡]"}`
+									);
+								}
+								pBadge.title = tipLines.join("\n");
+							}
 
 							const pTierSel = document.createElement("select");
 							pTierSel.style.cssText = "padding:2px 4px;border-radius:4px;border:1px solid rgba(255,255,255,0.16);background:#10131f;color:#c9d1d9;font-size:10px;";
@@ -9932,6 +10334,7 @@
 									eph: pEph,
 									tier: Number(pTierSel.value || 0),
 									consumables: pCfg.consumables ?? null,
+									simMeta: null,
 								};
 								pruneCombatZoneEntry(z.hrid, z.maxPartySize);
 								saveCombatEphConfig();
@@ -9954,6 +10357,7 @@
 										eph: v,
 										tier: pTier,
 										consumables: pCfg.consumables ?? null,
+										simMeta: null,
 									};
 								} else {
 									delete entry.parties[pKey];
@@ -9993,7 +10397,7 @@
 									? topP.map(([h, dph]) => `<span class="ict-drop-chip">${escapeRcHtml(getSafePanelItemName(h))} <strong style="color:#f0b429;">${fmtRcNum(dph, 2)}/h</strong> <span style="color:#3fb950;">(${formatAutoDuration(pEffHourSec / dph)})</span></span>`).join("")
 									: `<span>${isZh ? "已生效" : "Active"}</span>`;
 							} else {
-								pDropPreview.textContent = isZh ? "手填组队（不参与自动模拟）" : "Manual party (preserved across auto-sim)";
+								pDropPreview.textContent = "可手填、基于当前队伍一键模拟，或从原版悬浮窗写入（1P 模拟不覆盖）";
 							}
 
 							pRow.append(pBadge, pTierSel, pEphInp, pConsBtn, pDropPreview);
@@ -10009,6 +10413,7 @@
 											eph: pEph,
 											tier: pTier,
 											consumables: normList,
+											simMeta: pCfg.simMeta || null,
 										};
 									},
 									() => {
@@ -30420,12 +30825,14 @@ DEALINGS IN THE SOFTWARE.
 					if (data.wasm) { self.payload = data; archive = data.data; return; }
 					if (data.task) self.combatData ??= await archive.text();
 					if (data.ictimePlusZone) {
-						const { requestId, simPayload } = data;
+						const { requestId, simPayload, selfIndex } = data;
 						try {
 							const resMap = await self.simulate(simPayload);
 							const out = resMap[simPayload.only || "off"];
-							const p0 = out?.people?.[0] || {};
-							const usedObj = p0.used || {};
+							const peopleOut = Array.isArray(out?.people) ? out.people : [];
+							const idx = Number.isInteger(selfIndex) && selfIndex >= 0 && selfIndex < peopleOut.length ? selfIndex : 0;
+							const pSelf = peopleOut[idx] || peopleOut[0] || {};
+							const usedObj = pSelf.used || {};
 							const actualConsumables = [];
 							for (const chrid of Object.keys(usedObj)) {
 								const rate = Number(usedObj[chrid] || 0);
@@ -30433,22 +30840,32 @@ DEALINGS IN THE SOFTWARE.
 									actualConsumables.push({ itemHrid: chrid, perHour: Math.round(rate * 100) / 100 });
 								}
 							}
-							const drm = Number(p0.dropRateMultiplier ?? 1);
-							const rfm = Number(p0.rareFindMultiplier ?? 1);
-							const cdq = Number(p0.quantity ?? 0);
-							const simTimeNs = Number(p0.simulatedTime || 0);
+							const drm = Number(pSelf.dropRateMultiplier ?? 1);
+							const rfm = Number(pSelf.rareFindMultiplier ?? 1);
+							const cdq = Number(pSelf.quantity ?? 0);
+							const levelGap = Number(pSelf.debuffOnLevelGap ?? 0);
+							const simTimeNs = Number(pSelf.simulatedTime || 0);
 							const simHoursOut = simTimeNs > 0 ? simTimeNs / 36e11 : Number(simPayload.hours || 24);
+							const selfDeaths = Math.max(0, Number(pSelf.deaths || 0));
+							let teamMaxDeaths = selfDeaths;
+							for (let pi = 0; pi < peopleOut.length; pi += 1) {
+								const pd = Math.max(0, Number(peopleOut[pi]?.deaths || 0));
+								if (pd > teamMaxDeaths) teamMaxDeaths = pd;
+							}
 							self.postMessage({
 								type: "zone_result",
 								requestId,
-								encounters: Math.max(0, Number(p0.encounters || 0)),
+								encounters: Math.max(0, Number(pSelf.encounters || 0)),
 								encountersPerHour: Math.max(0, Number(out?.eph || 0)),
-								deathsPerHour: Math.max(0, Number(p0.deaths || 0)),
+								deathsPerHour: selfDeaths,
+								teamMaxDeathsPerHour: teamMaxDeaths,
+								wipesPerHour: Math.max(0, Number(out?.wipes || 0)),
 								simulatedHours: simHoursOut,
 								actualConsumables,
 								dropRatePct: Number.isFinite(drm) ? Math.max(0, (drm - 1) * 100) : 0,
 								rareFindPct: Number.isFinite(rfm) ? Math.max(0, (rfm - 1) * 100) : 0,
 								dropQtyPct: Number.isFinite(cdq) ? Math.max(0, cdq * 100) : 0,
+								debuffOnLevelGap: Number.isFinite(levelGap) ? levelGap : 0,
 							});
 						} catch (zoneErr) {
 							self.postMessage({
@@ -30488,7 +30905,7 @@ DEALINGS IN THE SOFTWARE.
 			const rawWorkerJs = await archive.slice(js).text();
 			const patchedWorkerJs = rawWorkerJs.replace(
 				"H.quantity=c.combatDropQuantity[b]",
-				"H.quantity=c.combatDropQuantity[b],H.dropRateMultiplier=c.dropRateMultiplier?.[b]??1,H.rareFindMultiplier=c.rareFindMultiplier?.[b]??1,H.encounters=c.encounters||0,H.simulatedTime=c.simulatedTime||0"
+				"H.quantity=c.combatDropQuantity[b],H.dropRateMultiplier=c.dropRateMultiplier?.[b]??1,H.rareFindMultiplier=c.rareFindMultiplier?.[b]??1,H.debuffOnLevelGap=c.debuffOnLevelGap?.[b]??0,H.encounters=c.encounters||0,H.simulatedTime=c.simulatedTime||0"
 			);
 			const code = new Blob([patchedWorkerJs, "\nself.prepareCombatTask = ", prepareCombatTask.toString(),
 				";(", installCombatWorker.toString(), ")();"],
@@ -30499,6 +30916,172 @@ DEALINGS IN THE SOFTWARE.
 			return { code, data, wasm, binary };
 		}
 		state.createSharedWasmCombatWorker = () => makeWorker();
+		function resolveLivePartyContext(s) {
+			if (!s?.character?.id) return null;
+			const myId = s.character.id;
+			const a = s.characterActions?.[0];
+			const battleUnits = vals(s.battlePlayers).filter((u) => u && !u.leftCombat);
+			if (
+				a?.actionHrid?.startsWith("/actions/combat/") &&
+				battleUnits.length >= 2 &&
+				battleUnits.length <= 3 &&
+				battleUnits.some((u) => u.character?.id === myId)
+			) {
+				return {
+					mode: "battle",
+					partyId: null,
+					zone: { hrid: a.actionHrid, difficultyTier: Number(a.difficultyTier || 0) },
+					units: battleUnits.map((u) => ({
+						character: { id: u.character?.id },
+						name: u.character?.name || String(u.character?.id || ""),
+						slotLoadout: 0,
+						combatAbilities: u.combatAbilities || [],
+						combatConsumables: u.combatConsumables || [],
+					})),
+				};
+			}
+			const info = s.partyInfo;
+			const party = info?.party;
+			if (party?.id) {
+				const partyUnits = vals(info.partySlotMap)
+					.filter((slot) => slot?.characterID)
+					.map((slot) => ({
+						character: { id: slot.characterID },
+						name: get(info.sharableCharacterMap, slot.characterID)?.name || String(slot.characterID),
+						slotLoadout: slot.characterLoadoutID || 0,
+					}));
+				if (partyUnits.length >= 2 && partyUnits.length <= 3 && partyUnits.some((u) => u.character.id === myId)) {
+					return {
+						mode: "party",
+						partyId: party.id,
+						zone: {
+							hrid: party.actionHrid?.startsWith("/actions/combat/") ? party.actionHrid : "",
+							difficultyTier: Number(party.difficultyTier || 0),
+						},
+						units: partyUnits,
+					};
+				}
+			}
+			return null;
+		}
+		state.getCurrentPartySimInfo = () => {
+			const currentGame = game || findGame();
+			const s = currentGame?.state;
+			if (!s) return { inParty: false, partySize: 0, zoneHrid: "", difficultyTier: 0, members: [], missingNames: [] };
+			game = currentGame;
+			const prevHide = state.hideCombatSimulation;
+			state.hideCombatSimulation = false;
+			try { observePartyViews(); } finally { state.hideCombatSimulation = prevHide; }
+			const ctx = resolveLivePartyContext(s);
+			if (!ctx) return { inParty: false, partySize: 0, zoneHrid: "", difficultyTier: 0, members: [], missingNames: [] };
+			const myId = s.character.id;
+			const members = [];
+			const missingNames = [];
+			for (const u of ctx.units) {
+				const id = u.character.id;
+				const isSelf = id === myId;
+				let ready = isSelf;
+				let partial = false;
+				if (!isSelf) {
+					let saved;
+					try { saved = JSON.parse(localStorage.getItem(prefix + id)); } catch {}
+					const p = forSimulation(saved, ctx.partyId);
+					const age = Date.now() - (p?.time || 0);
+					const hasFreshLocal = Boolean(p?.id === id && Number.isFinite(age) && age >= 0 && age <= cacheAge && (!ctx.partyId || p.slotLoadout === u.slotLoadout));
+					const peer = publicMember(s, id);
+					if (hasFreshLocal) {
+						ready = true;
+					} else if (peer) {
+						ready = true;
+						partial = true;
+					} else {
+						missingNames.push(u.name || String(id));
+					}
+				}
+				members.push({ id, name: u.name || String(id), isSelf, ready, partial });
+			}
+			return {
+				inParty: true,
+				mode: ctx.mode,
+				partyId: ctx.partyId,
+				partySize: ctx.units.length,
+				zoneHrid: ctx.zone?.hrid || "",
+				difficultyTier: Number(ctx.zone?.difficultyTier || 0),
+				members,
+				missingNames,
+			};
+		};
+		state.collectCurrentPartyForSim = async () => {
+			const currentGame = game || findGame();
+			const s = currentGame?.state;
+			if (!s) throw Error("等待游戏角色数据同步后再试");
+			game = currentGame;
+			const prevHide = state.hideCombatSimulation;
+			state.hideCombatSimulation = false;
+			try { observePartyViews(); } finally { state.hideCombatSimulation = prevHide; }
+			const ctx = resolveLivePartyContext(s);
+			if (!ctx) throw Error("未检测到当前 2P/3P 队伍（请先在游戏内加入 2–3 人队伍或进入组队战斗）");
+			const ids = teamIds(ctx);
+			if (!ids || ids.length < 2 || ids.length > 3) {
+				throw Error("当前队伍人数需为 2 人或 3 人");
+			}
+			const requestedAt = Date.now();
+			channel?.postMessage({ refresh: ids.filter((id) => id !== getCurrentCharacterId()) });
+			await new Promise((r) => setTimeout(r, 160));
+			const s2 = (game || findGame())?.state || s;
+			const own = sync(s2, true);
+			if (!own) throw Error("等待当前角色战斗数据同步后再试");
+			const missing = [];
+			const people = [];
+			const members = [];
+			let selfIndex = 0;
+			for (const u of ctx.units) {
+				const id = u.character.id;
+				let saved;
+				if (id === own.id) saved = { ...own, time: Date.now() };
+				else try { saved = JSON.parse(localStorage.getItem(prefix + id)); } catch {}
+				let p = forSimulation(saved, ctx.partyId);
+				const peer = id !== own.id && publicMember(s2, id);
+				if (id !== own.id && (!p || (ctx.partyId && p.slotLoadout !== u.slotLoadout) || (peer && p.time < requestedAt))) {
+					const record = await readCache(id);
+					if (!saved || (record && sameCombatInput(saved, record.person))) {
+						p = cachedMember(record, ctx.partyId, u.slotLoadout);
+					} else if (peer) {
+						p = null;
+					}
+				}
+				const age = Date.now() - (p?.time || 0);
+				if (
+					p?.id !== id ||
+					!Number.isFinite(age) || age < 0 || age > cacheAge ||
+					(ctx.partyId ? p.slotLoadout !== u.slotLoadout : false)
+				) {
+					if (peer) {
+						if (id === own.id) selfIndex = people.length;
+						people.push({ ...peer, partyId: ctx.partyId });
+						members.push(peer.name || u.name || String(id));
+					} else {
+						missing.push(u.name || String(id));
+					}
+					continue;
+				}
+				if (id === own.id) selfIndex = people.length;
+				people.push(p);
+				members.push(p.name || u.name || String(id));
+			}
+			if (missing.length) {
+				throw Error("缺少队友配装数据：" + missing.join("、") + "。请在游戏「我的队伍」中点击查看其资料与配装（或在同一浏览器切号登录同步）后重试。");
+			}
+			return {
+				partySize: people.length,
+				partyId: ctx.partyId,
+				zone: ctx.zone,
+				people: JSON.parse(JSON.stringify(people)),
+				selfIndex,
+				members,
+				now: Date.now(),
+			};
+		};
 		async function makeWorker() {
 			const source = makeWorker.source ??= loadCombatEngine();
 			let bundle;
@@ -36539,13 +37122,85 @@ DEALINGS IN THE SOFTWARE.
 				const title = "打开战斗模拟器并导入全队" + (planView ? "优化配装" : "原配装");
 				return `<button type="button" class="simulator" data-a="simulator" title="${title}">打开模拟器</button>`;
 			}
+			function importPartyEphFromFloatingReport(silent = false) {
+				if (!report || stale || planView) return false;
+				const out = report.results?.[mode];
+				const pCount = report.people?.length || 0;
+				if (!out || out.dungeon || pCount < 2 || pCount > 3) return false;
+				const zHrid = report.zone?.hrid || "";
+				const zAction = state.actionDetailMap?.[zHrid];
+				if (!zAction || zAction.type !== "/action_types/combat" || zAction.combatZoneInfo?.isDungeon) return false;
+				const myId = getCurrentCharacterId();
+				const selfIdx = Math.max(0, report.people.findIndex((p) => p?.id === myId));
+				const pSelf = out.people?.[selfIdx] || out.people?.[0] || {};
+				const usedObj = pSelf.used || {};
+				const actualConsumables = Object.keys(usedObj)
+					.filter((k) => Number(usedObj[k] || 0) > 0)
+					.map((k) => ({ itemHrid: k, perHour: Math.round(Number(usedObj[k]) * 100) / 100 }));
+				const drm = Number(pSelf.dropRateMultiplier ?? 1);
+				const rfm = Number(pSelf.rareFindMultiplier ?? 1);
+				const cdq = Number(pSelf.quantity ?? 0);
+				const levelGap = Number(pSelf.debuffOnLevelGap ?? 0);
+				const selfDeaths = Math.max(0, Number(pSelf.deaths || 0));
+				const teamMaxDeaths = Math.max(
+					selfDeaths,
+					...(out.people || []).map((p) => Math.max(0, Number(p?.deaths || 0)))
+				);
+				const ok = typeof applyPartySimResultToZone === "function" && applyPartySimResultToZone(
+					zHrid,
+					getZoneMaxPartySize(zAction),
+					pCount,
+					Number(report.zone?.difficultyTier || 0),
+					{
+						encountersPerHour: Number(out.eph || 0),
+						deathsPerHour: selfDeaths,
+						teamMaxDeathsPerHour: teamMaxDeaths,
+						simulatedHours: 100,
+						actualConsumables,
+						dropRatePct: Number.isFinite(drm) ? Math.max(0, (drm - 1) * 100) : 0,
+						rareFindPct: Number.isFinite(rfm) ? Math.max(0, (rfm - 1) * 100) : 0,
+						dropQtyPct: Number.isFinite(cdq) ? Math.max(0, cdq * 100) : 0,
+						debuffOnLevelGap: Number.isFinite(levelGap) ? levelGap : 0,
+					},
+					{
+						source: "floating_sim",
+						partyMembers: report.people.map((p) => p?.name || String(p?.id || "")),
+						loadoutName: pCount + "P 悬浮窗模拟",
+						simHours: 100,
+					}
+				);
+				if (ok) {
+					report.partyEphImportedKey = mode + ":" + zHrid + ":" + Number(report.zone?.difficultyTier || 0);
+					if (!silent) {
+						rerenderTimeCalculatorPanel();
+						paint();
+					}
+				}
+				return ok;
+			}
+			function partyEphImportButton() {
+				if (stale || planView || !report) return "";
+				const out = report.results?.[mode];
+				const pCount = report.people?.length || 0;
+				if (!out || out.dungeon || pCount < 2 || pCount > 3 || !(Number(out.eph || 0) > 0)) return "";
+				const zHrid = report.zone?.hrid || "";
+				const zAction = state.actionDetailMap?.[zHrid];
+				if (!zAction || zAction.type !== "/action_types/combat" || zAction.combatZoneInfo?.isDungeon) return "";
+				const tier = Number(report.zone?.difficultyTier || 0);
+				const doneKey = mode + ":" + zHrid + ":" + tier;
+				const isDone = report.partyEphImportedKey === doneKey;
+				const label = isDone ? ("已写入 " + pCount + "P") : ("写入 " + pCount + "P 战斗配置");
+				const title = "将当前 " + pCount + "P T" + tier + " 模拟 EPH、吃喝与掉落加成写入 ICTime Plus「战斗配置」的 " + pCount + "P 槽位";
+				return '<button type="button" class="import" data-a="importPartyEph" title="' + escape(title) + '">' + label + "</button>";
+			}
 			function importButton() {
-				if (stale || !report.fragment || planView) return "";
+				const partyBtn = partyEphImportButton();
+				if (stale || !report.fragment || planView) return partyBtn;
 				const reason = importBlockReason();
 				const count = displayedComparison().count;
 				const label = report.imported === displayedComparison() ? "已导入 " + count + " 人" : "导入时间面板";
 				const title = reason || "覆盖 " + count + " 个完整角色的" + itemName(report.fragment) + "产量和吃喝消耗";
-				return '<button type="button" class="import" data-a="import" title="' + escape(title) + '"' +
+				return partyBtn + '<button type="button" class="import" data-a="import" title="' + escape(title) + '"' +
 					(reason ? " disabled" : "") + ">" + label + "</button>";
 			}
 
@@ -36862,7 +37517,11 @@ DEALINGS IN THE SOFTWARE.
 				} else if (a === "simulator") {
 					openSimulator();
 					return;
+				} else if (a === "importPartyEph") {
+					importPartyEphFromFloatingReport(false);
+					return;
 				} else if (a === "import") {
+					importPartyEphFromFloatingReport(true);
 					importCombatResults();
 					return;
 				} else if (a === "sealSettings" || a === "sealAll" || a === "sealNone" || a === "sealCancel" || a === "sealApply") {

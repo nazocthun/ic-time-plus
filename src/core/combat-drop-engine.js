@@ -172,11 +172,15 @@
     }
 
     function normalizePartyManualSlot(raw) {
-        return {
+        const slot = {
             eph: Math.max(0, Number(raw?.eph || 0)),
             tier: Math.max(0, Math.min(MAX_COMBAT_DIFFICULTY_TIER, Math.floor(Number(raw?.tier || 0)))),
             consumables: Array.isArray(raw?.consumables) ? normalizeConsumableList(raw.consumables) : null,
         };
+        if (raw?.simMeta && typeof raw.simMeta === "object") {
+            slot.simMeta = raw.simMeta;
+        }
+        return slot;
     }
 
     function normalizeCombatZoneEntry(raw, maxPartySize = 3) {
@@ -209,7 +213,7 @@
                     const rawP = raw.parties[pKey];
                     if (rawP && typeof rawP === "object") {
                         const normP = normalizePartyManualSlot(rawP);
-                        if (normP.eph > 0 || Array.isArray(normP.consumables)) {
+                        if (normP.eph > 0 || Array.isArray(normP.consumables) || normP.simMeta) {
                             parties[pKey] = normP;
                         }
                     }
@@ -243,7 +247,7 @@
         }
         for (const pKey of ["2", "3"]) {
             const pCfg = entry.parties[pKey];
-            if (pCfg && (Number(pCfg.eph || 0) > 0 || Array.isArray(pCfg.consumables))) return false;
+            if (pCfg && (Number(pCfg.eph || 0) > 0 || Array.isArray(pCfg.consumables) || pCfg.simMeta)) return false;
         }
         return true;
     }
@@ -884,13 +888,16 @@
         const dropRateMult = 1 + Math.max(0, dropRatePct) / 100;
         const dropQtyMult = 1 + Math.max(0, dropQtyPct) / 100;
         const rareFindMult = 1 + Math.max(0, rareFindPct) / 100;
+        const levelGapMult = hasSimBuffs && Number.isFinite(Number(zoneCfg.simMeta?.debuffOnLevelGap))
+            ? Math.max(0.1, 1 + Number(zoneCfg.simMeta.debuffOnLevelGap))
+            : 1;
         const tierMult = 1 + 0.1 * tier;
 
         const expectedMonsters = computeZoneExpectedMonstersPerEncounter(zoneAction);
         for (const [mHrid, killsPerEnc] of expectedMonsters.entries()) {
             const monster = monsters[mHrid];
             if (!monster || !(killsPerEnc > 0)) continue;
-            const killsPerHour = (eph * killsPerEnc) / partySize;
+            const killsPerHour = ((eph * killsPerEnc) / partySize) * levelGapMult;
 
             if (Array.isArray(monster.dropTable)) {
                 for (let i = 0; i < monster.dropTable.length; i += 1) {
@@ -1000,7 +1007,7 @@
                         tier,
                         partySize: pSize,
                         consumables: pCfg.consumables,
-                        simMeta: null,
+                        simMeta: pCfg.simMeta || null,
                     });
                 }
             }
@@ -1077,6 +1084,69 @@
 
         state.combatDropPlanMapCache = bestMap;
         return bestMap;
+    }
+
+    function applyPartySimResultToZone(zoneHrid, maxPartySize, partySize, tier, simRes, meta = {}) {
+        const pSize = Math.floor(Number(partySize || 0));
+        if (pSize !== 2 && pSize !== 3) return false;
+        const zoneAction = state.actionDetailMap?.[zoneHrid];
+        const resolvedMaxParty = Math.max(
+            Number(maxPartySize || 0),
+            zoneAction ? getZoneMaxPartySize(zoneAction) : 3
+        );
+        if (resolvedMaxParty < pSize) return false;
+        const maxDifficulty = Math.max(0, Number(zoneAction?.maxDifficulty ?? MAX_COMBAT_DIFFICULTY_TIER));
+        const safeTier = Math.max(0, Math.min(maxDifficulty, Math.floor(Number(tier || 0))));
+        const eph = Math.round(Math.max(0, Number(simRes?.encountersPerHour ?? simRes?.eph ?? 0)) * 10) / 10;
+        if (!(eph > 0)) return false;
+
+        const entry = ensureCombatZoneEntry(zoneHrid, resolvedMaxParty);
+        const normCons = Array.isArray(simRes?.actualConsumables)
+            ? normalizeConsumableList(simRes.actualConsumables)
+            : null;
+        const partyMembers = Array.isArray(meta.partyMembers)
+            ? meta.partyMembers.map((x) => String(x || "").trim()).filter(Boolean)
+            : [];
+        const consInfo = computeCombatConsumablesSecondsPerHour(normCons || []);
+        const dropRatePct = Math.round(Math.max(0, Number(simRes?.dropRatePct || 0)) * 100) / 100;
+        const dropQtyPct = Math.round(Math.max(0, Number(simRes?.dropQtyPct || 0)) * 100) / 100;
+        const rareFindPct = Math.round(Math.max(0, Number(simRes?.rareFindPct || 0)) * 100) / 100;
+        const debuffOnLevelGap = Number.isFinite(Number(simRes?.debuffOnLevelGap))
+            ? Math.round(Number(simRes.debuffOnLevelGap) * 10000) / 10000
+            : 0;
+        const deathsPerHour = Math.round(Math.max(0, Number(simRes?.deathsPerHour || 0)) * 1000) / 1000;
+        const teamMaxDeathsPerHour = Math.round(
+            Math.max(deathsPerHour, Number(simRes?.teamMaxDeathsPerHour || 0)) * 1000
+        ) / 1000;
+
+        entry.parties[String(pSize)] = {
+            eph,
+            tier: safeTier,
+            consumables: normCons,
+            simMeta: {
+                allUnsafe: false,
+                source: String(meta.source || "party_sim"),
+                partySize: pSize,
+                partyMembers,
+                loadoutName: String(meta.loadoutName || `${pSize}P 队伍模拟`),
+                deathsPerHour,
+                teamMaxDeathsPerHour,
+                simHours: Math.max(1, Math.round(Number(meta.simHours || simRes?.simulatedHours || 24))),
+                optMode: String(meta.optMode || "ironcow_time"),
+                dropRatePct,
+                dropQtyPct,
+                rareFindPct,
+                debuffOnLevelGap,
+                effectiveHourSec: Math.round(3600 + consInfo.totalSeconds),
+                comparedCount: Number(meta.comparedCount || 1),
+                summary: Array.isArray(meta.summary) ? meta.summary : [],
+                updatedAt: Date.now(),
+            },
+        };
+        if (meta.save !== false) {
+            saveCombatEphConfig();
+        }
+        return true;
     }
 
     function getCombatZoneDropTimePlan(itemHrid) {

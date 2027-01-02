@@ -805,6 +805,32 @@
             if (host?.isConnected) renderCombatEphSubPanel(host);
         }
 
+        async function triggerPartyBatchSim(targetZones) {
+            if (combatSimRunState.running) return;
+            if (typeof runCurrentPartyCombatSim !== "function") return;
+            const zoneSpecs = targetZones.map((z) => ({
+                zoneHrid: z.hrid,
+                zoneName: z.displayName,
+                maxPartySize: z.maxPartySize,
+                maxTier: Math.min(MAX_COMBAT_DIFFICULTY_TIER, z.maxDifficulty),
+            }));
+            if (zoneSpecs.length === 0) return;
+            combatSimRunState.lastSummaryText = "";
+            setTimeout(() => renderCombatEphSubPanel(host), 0);
+            try {
+                await runCurrentPartyCombatSim({
+                    zoneSpecs,
+                    simHours: combatEphState.simHours || 24,
+                    optMode: combatEphState.simOptMode || "ironcow_time",
+                    maxDeathsPerHour: combatEphState.simMaxDeathsPerHour ?? 0,
+                    onProgress: () => combatEphUiState._liveProgressUpdater?.(),
+                });
+            } catch (err) {
+                combatSimRunState.lastSummaryText = `⚠️ ${err?.message || String(err)}`;
+            }
+            if (host?.isConnected) renderCombatEphSubPanel(host);
+        }
+
         const simHeaderRow = document.createElement("div");
         simHeaderRow.style.cssText = "display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;";
 
@@ -1000,6 +1026,77 @@
 
         simCtrlRow.appendChild(progBox);
         simCard.appendChild(simCtrlRow);
+
+        // Current Party 2P / 3P Simulation Row (based on live party)
+        const partyInfo = typeof state.getCurrentPartySimInfo === "function"
+            ? state.getCurrentPartySimInfo()
+            : { inParty: false, partySize: 0, zoneHrid: "", difficultyTier: 0, members: [], missingNames: [] };
+        const partyRow = document.createElement("div");
+        partyRow.style.cssText = "display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:6px;background:rgba(240,180,41,0.06);border:1px solid rgba(240,180,41,0.24);";
+
+        const partyStatusBox = document.createElement("div");
+        partyStatusBox.style.cssText = "display:flex;flex-direction:column;gap:2px;font-size:11px;min-width:180px;flex:1;";
+        const partyZoneObj = partyInfo.zoneHrid ? zones.find((z) => z.hrid === partyInfo.zoneHrid && z.maxPartySize >= partyInfo.partySize) : null;
+        if (partyInfo.inParty && (partyInfo.partySize === 2 || partyInfo.partySize === 3)) {
+            const memberChips = partyInfo.members.map((m) => {
+                const color = m.isSelf ? "#79b8ff" : (m.ready ? "#aff5b4" : "#ff9492");
+                const suffix = m.isSelf ? "(我)" : (m.ready ? (m.partial ? "(公开)" : "") : "(缺配装)");
+                return `<span style="color:${color};font-weight:${m.isSelf ? "700" : "500"};">${escapeRcHtml(m.name)}${suffix}</span>`;
+            }).join(" · ");
+            const curZoneTxt = partyZoneObj
+                ? ` · 当前图：${escapeRcHtml(partyZoneObj.displayName)} T${partyInfo.difficultyTier}`
+                : "";
+            const missingHint = partyInfo.missingNames.length > 0
+                ? `<div style="font-size:10px;color:#ff9492;">请在「我的队伍」点击查看 ${escapeRcHtml(partyInfo.missingNames.join("、"))} 的资料与配装（或切号登录）</div>`
+                : `<div style="font-size:10px;color:#8b949e;">基于当前 ${partyInfo.partySize}P 队伍模拟 T0–T5 并择优写入 ${partyInfo.partySize}P 槽位（绝不覆盖 1P）</div>`;
+            partyStatusBox.innerHTML = `<div style="color:#f0b429;font-weight:700;">当前队伍 ${partyInfo.partySize}P：${memberChips}${curZoneTxt}</div>${missingHint}`;
+        } else {
+            partyStatusBox.innerHTML = `<div style="color:#f0b429;font-weight:700;">队伍模拟（2P / 3P）</div><div style="font-size:10px;color:#8b949e;">未检测到 2–3 人队伍 · 加入队伍或进入组队战斗后可一键写入 2P/3P，也可在原版悬浮窗点「写入 2P/3P」</div>`;
+        }
+
+        const partyBtnGroup = document.createElement("div");
+        partyBtnGroup.style.cssText = "display:flex;flex-wrap:wrap;gap:6px;align-items:center;";
+        const canRunParty = !combatSimRunState.running && partyInfo.inParty && (partyInfo.partySize === 2 || partyInfo.partySize === 3);
+
+        if (partyZoneObj) {
+            const simPartyCurBtn = document.createElement("button");
+            simPartyCurBtn.type = "button";
+            simPartyCurBtn.disabled = !canRunParty;
+            simPartyCurBtn.textContent = `模拟 ${partyInfo.partySize}P 当前图 (${partyZoneObj.displayName})`;
+            simPartyCurBtn.style.cssText = `padding:4px 9px;border-radius:6px;font-size:11px;font-weight:700;cursor:${canRunParty ? "pointer" : "not-allowed"};border:1px solid rgba(240,180,41,0.55);background:${canRunParty ? "rgba(240,180,41,0.18)" : "#1a1d2a"};color:${canRunParty ? "#f0b429" : "#6e7681"};`;
+            simPartyCurBtn.addEventListener("click", () => {
+                triggerPartyBatchSim([partyZoneObj]);
+            });
+            partyBtnGroup.appendChild(simPartyCurBtn);
+        }
+
+        const simPartyPlanetsBtn = document.createElement("button");
+        simPartyPlanetsBtn.type = "button";
+        simPartyPlanetsBtn.disabled = !canRunParty;
+        simPartyPlanetsBtn.textContent = canRunParty
+            ? `模拟 ${partyInfo.partySize}P · ${mainPlanetCount} 主星球`
+            : "模拟当前队伍 (2P/3P)";
+        simPartyPlanetsBtn.title = canRunParty
+            ? `用当前 ${partyInfo.partySize}P 队伍批量模拟全部 ${mainPlanetCount} 个主星球的 T0–T5，并择优写入 ${partyInfo.partySize}P`
+            : "请先在游戏内组建 2–3 人队伍或进入组队战斗";
+        simPartyPlanetsBtn.style.cssText = `padding:4px 9px;border-radius:6px;font-size:11px;font-weight:700;cursor:${canRunParty ? "pointer" : "not-allowed"};border:1px solid rgba(240,180,41,0.5);background:${canRunParty ? "rgba(240,180,41,0.14)" : "#1a1d2a"};color:${canRunParty ? "#f8d477" : "#6e7681"};`;
+        simPartyPlanetsBtn.addEventListener("click", () => {
+            triggerPartyBatchSim(zones.filter((z) => z.isMainPlanet));
+        });
+        partyBtnGroup.appendChild(simPartyPlanetsBtn);
+
+        const refreshPartyBtn = document.createElement("button");
+        refreshPartyBtn.type = "button";
+        refreshPartyBtn.disabled = combatSimRunState.running;
+        refreshPartyBtn.textContent = "检测队伍";
+        refreshPartyBtn.style.cssText = "padding:4px 8px;border-radius:6px;font-size:11px;cursor:pointer;border:1px solid rgba(255,255,255,0.16);background:#10131f;color:#c9d1d9;";
+        refreshPartyBtn.addEventListener("click", () => {
+            renderCombatEphSubPanel(host);
+        });
+        partyBtnGroup.appendChild(refreshPartyBtn);
+
+        partyRow.append(partyStatusBox, partyBtnGroup);
+        simCard.appendChild(partyRow);
         host.appendChild(simCard);
 
         // =====================================================================
@@ -1621,8 +1718,32 @@
                             pRow.style.cssText = "display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:11px;";
 
                             const pBadge = document.createElement("span");
-                            pBadge.style.cssText = "padding:1px 6px;border-radius:4px;font-size:10px;font-weight:700;background:rgba(240,180,41,0.14);color:#f0b429;border:1px solid rgba(240,180,41,0.35);white-space:nowrap;";
-                            pBadge.textContent = isZh ? `${pSize}P 手动` : `${pSize}P Manual`;
+                            const pSm = pCfg.simMeta;
+                            const isPartySimulated = Boolean(pSm && !pSm.allUnsafe);
+                            pBadge.style.cssText = isPartySimulated
+                                ? "padding:1px 6px;border-radius:4px;font-size:10px;font-weight:700;background:rgba(63,185,80,0.16);color:#aff5b4;border:1px solid rgba(63,185,80,0.4);white-space:nowrap;"
+                                : "padding:1px 6px;border-radius:4px;font-size:10px;font-weight:700;background:rgba(240,180,41,0.14);color:#f0b429;border:1px solid rgba(240,180,41,0.35);white-space:nowrap;";
+                            pBadge.textContent = isPartySimulated
+                                ? (pSm.source === "floating_sim" ? `${pSize}P 悬浮窗` : `${pSize}P 队伍模拟`)
+                                : `${pSize}P 手动`;
+                            if (isPartySimulated) {
+                                const tipLines = [];
+                                if (Array.isArray(pSm.partyMembers) && pSm.partyMembers.length > 0) {
+                                    tipLines.push(`队伍成员: ${pSm.partyMembers.join(" / ")}`);
+                                }
+                                tipLines.push(`死亡: 自己 ${pSm.deathsPerHour || 0}/h · 全队最高 ${pSm.teamMaxDeathsPerHour ?? pSm.deathsPerHour ?? 0}/h`);
+                                tipLines.push(`已应用加成: 掉落率 +${pSm.dropRatePct || 0}% · 掉落数量 +${pSm.dropQtyPct || 0}% · 稀有 +${pSm.rareFindPct || 0}%`);
+                                if (Number(pSm.debuffOnLevelGap || 0) < -1e-4) {
+                                    tipLines.push(`等级差掉落惩罚: ${Math.round(Number(pSm.debuffOnLevelGap) * 1000) / 10}%`);
+                                }
+                                for (const s of (pSm.summary || [])) {
+                                    tipLines.push(s.error
+                                        ? `${s.sourceName}: ${s.error}`
+                                        : `${s.sourceName}: ${s.eph} EPH · 死${s.deathsPerHour}/h · 1h折${formatAutoDuration(s.effectiveHourSec)}${s.safe ? "" : " [超死亡]"}`
+                                    );
+                                }
+                                pBadge.title = tipLines.join("\n");
+                            }
 
                             const pTierSel = document.createElement("select");
                             pTierSel.style.cssText = "padding:2px 4px;border-radius:4px;border:1px solid rgba(255,255,255,0.16);background:#10131f;color:#c9d1d9;font-size:10px;";
@@ -1639,6 +1760,7 @@
                                     eph: pEph,
                                     tier: Number(pTierSel.value || 0),
                                     consumables: pCfg.consumables ?? null,
+                                    simMeta: null,
                                 };
                                 pruneCombatZoneEntry(z.hrid, z.maxPartySize);
                                 saveCombatEphConfig();
@@ -1661,6 +1783,7 @@
                                         eph: v,
                                         tier: pTier,
                                         consumables: pCfg.consumables ?? null,
+                                        simMeta: null,
                                     };
                                 } else {
                                     delete entry.parties[pKey];
@@ -1700,7 +1823,7 @@
                                     ? topP.map(([h, dph]) => `<span class="ict-drop-chip">${escapeRcHtml(getSafePanelItemName(h))} <strong style="color:#f0b429;">${fmtRcNum(dph, 2)}/h</strong> <span style="color:#3fb950;">(${formatAutoDuration(pEffHourSec / dph)})</span></span>`).join("")
                                     : `<span>${isZh ? "已生效" : "Active"}</span>`;
                             } else {
-                                pDropPreview.textContent = isZh ? "手填组队（不参与自动模拟）" : "Manual party (preserved across auto-sim)";
+                                pDropPreview.textContent = "可手填、基于当前队伍一键模拟，或从原版悬浮窗写入（1P 模拟不覆盖）";
                             }
 
                             pRow.append(pBadge, pTierSel, pEphInp, pConsBtn, pDropPreview);
@@ -1716,6 +1839,7 @@
                                             eph: pEph,
                                             tier: pTier,
                                             consumables: normList,
+                                            simMeta: pCfg.simMeta || null,
                                         };
                                     },
                                     () => {
